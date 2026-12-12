@@ -1,0 +1,91 @@
+# ADR index — approved baseline and revisions
+
+This is an index of decision summaries, not full standalone ADRs. Latest revised policy wins.
+
+- ADR-001: Cloudflare serverless
+- ADR-002: pnpm monorepo
+- ADR-003: 4 Workers with MCP
+- ADR-004: Public/admin domain separation
+- ADR-005: D1 source of truth
+- ADR-006: Analytics Engine
+- ADR-007: No initial cache
+- ADR-008: Atomic usage limits
+- ADR-009: Access/Managed OAuth/Service Token; dedicated MCP boundary
+- ADR-010: Environment isolation
+- ADR-011: Queues/Cron
+- ADR-012: R2 backup
+- ADR-013: Material 3 Expressive
+- ADR-014: Privacy-preserving analytics
+- ADR-015: UUIDv7
+- ADR-016: Configuration snapshots
+- ADR-017: Unified public URL reservation; no reuse
+- ADR-018: Revision optimistic lock
+- ADR-019: Transactional Outbox
+- ADR-020: Principal vs authorization
+- ADR-021: Analytics event schema
+- ADR-022: Retention/archive
+- ADR-023: Incremental migrations
+- ADR-024: Aliases
+- ADR-025: OpenAPI 3.1
+- ADR-026: Managed OAuth/PKCE/OS secret storage
+- ADR-027: Access JWT verification
+- ADR-028: RFC9457
+- ADR-029: ETag/If-Match 412/428
+- ADR-030: Idempotency-Key
+- ADR-031: Approximate rate vs exact usage limits
+- ADR-032: Adaptive password hashing
+- ADR-033: SSRF defense
+- ADR-034: Webhook signing/encryption
+- ADR-035: SDK
+- ADR-036: Privacy and secret-free logs
+- ADR-037: Feature security gates
+- ADR-038: Custom design system
+- ADR-039: Quick vs detailed creation
+- ADR-040: Adaptive layout
+- ADR-041: Multi-pane
+- ADR-042: URL query state
+- ADR-043: Visual rule editor
+- ADR-044: Undo/diff
+- ADR-045: Command palette
+- ADR-046: Themes
+- ADR-047: TanStack Query
+- ADR-048: PWA cache limits
+- ADR-049: WCAG 2.2 AA goal
+- ADR-050: Feature directories
+- ADR-051: Shared SDK
+- ADR-052: SwiftUI/App Intents/Share Extension
+- ADR-053: CLI
+- ADR-054: Raycast
+- ADR-055: Manifest V3
+- ADR-056: OS secret store
+- ADR-057: MCP
+- ADR-058: Dedicated MCP Worker/Access
+- ADR-059: Stateless Streamable HTTP
+- ADR-060: No direct MCP DB access
+- ADR-061: AI risk classification
+- ADR-062: Server-side owner approval
+- ADR-063: Least tool privilege
+- ADR-064: AI client independence
+- ADR-065: Phased client releases
+- ADR-066: Meaningful Issue/PR/worktree; avoid overfragmentation
+- ADR-067: Risk-based testing
+- ADR-068: No fixed coverage gate
+- ADR-069: Affected CI/time optimization
+- ADR-070: Environment separation
+- ADR-071: Risk-based automatic deploy
+- ADR-072: Public repo least-privilege secrets
+- ADR-073: Release manifest
+- ADR-074: Gradual delivery and safe rollback
+- ADR-075: Expand/Contract
+- ADR-076: Worker vs DB recovery
+- ADR-077: Performance/concurrency
+- ADR-078: Observability
+- ADR-079: Free quota/degradation
+- ADR-080: Layered backup
+- ADR-081: External monitoring
+- ADR-082: Runbooks
+- ADR-083: Outcome-based completion
+- ADR-084: Agent release authority with high-risk gates
+- ADR-085: Root cause and UX first
+- ADR-086: Minimize owner burden
+- ADR-087: Public/MIT
