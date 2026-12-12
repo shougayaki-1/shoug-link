@@ -21,3 +21,6 @@ Deliver a genuinely useful personal link manager, not green tests for their own 
 - R0/R1 automatic only after verified trusted release route. R2 owner approval once for exact release commit. R3 (DNS, billing, destructive production operations, privilege/secret changes) explicit approval. Initial public deployment needs approval. No automated DB restore or billing upgrade. Never grant yourself elevated access or modify gates to bypass approval.
 - If blocked by login/secret/approval, provide the smallest exact owner action needed without requesting secret values in chat. Continue independent local work.
 - Done means user outcome achieved, actual behavior checked, proportionate tests pass, risks/residual issues disclosed. State commit/PR and deployment status accurately.
+
+## Detailed design handoff
+Read docs/design/README.md and the relevant phase detail before starting each issue. The GitHub repository is the design source of truth; do not assume access to the original chat. Record significant implementation decisions, actual PoC evidence and deviations in the repository. Later approved revisions override earlier proposals. Keep public documentation free of personal data and live credentials.

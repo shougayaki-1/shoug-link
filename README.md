@@ -9,3 +9,7 @@ Design baseline: `docs/MASTER_SPEC.md`, `docs/ADR_INDEX.md`, `docs/IMPLEMENTATIO
 License: MIT.
 
 Status: planning / bootstrap; not yet deployed.
+
+## Detailed design
+
+See [docs/design/README.md](docs/design/README.md) for the full phase-by-phase implementation handoff, decision rationale, and verification backlog. Read the relevant design before working on an issue.
