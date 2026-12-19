@@ -5,13 +5,26 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/sandbox-exec ] || fail "macOS with sandbox-exec is required."
 node_path=$(command -v node) || fail "Node is not installed."
 wrangler_path=$(command -v wrangler) || fail "Wrangler is not installed."
-node_bin=$("$node_path" -p 'require("node:fs").realpathSync(process.execPath)')
-wrangler_js=$("$node_bin" -e 'console.log(require("node:fs").realpathSync(process.argv[1]))' "$wrangler_path")
+# Resolve symlinks with the system Perl in a clean environment. Neither Node
+# nor package JavaScript is executed before the network/filesystem sandbox.
+resolve() {
+  /usr/bin/env -i /usr/bin/perl -MCwd=abs_path -e '
+    my $p = abs_path($ARGV[0]) or die "Could not resolve executable path\n";
+    print "$p\n";
+  ' "$1"
+}
+case "$node_path:$wrangler_path" in
+  /*:/*) ;;
+  *) fail "Node and Wrangler must resolve to absolute executable paths." ;;
+esac
+node_bin=$(resolve "$node_path") || fail "Cannot resolve installed Node."
+wrangler_js=$(resolve "$wrangler_path") || fail "Cannot resolve installed Wrangler."
+case "$node_bin" in */bin/node) ;; *) fail "Unexpected Node installation structure." ;; esac
+case "$wrangler_js" in */wrangler/bin/wrangler.js) ;; *) fail "Unexpected Wrangler installation structure." ;; esac
+[ -x "$node_bin" ] && [ -f "$wrangler_js" ] || fail "Missing Node or Wrangler entry point."
 node_dir=${node_bin%/*}
 node_root=$(cd "$node_dir/.." && /bin/pwd -P)
 wrangler_root=$(cd "${wrangler_js%/*}/.." && /bin/pwd -P)
-mf=$("$node_bin" -e 'console.log(require.resolve("miniflare", {paths:[process.argv[1]]}))' "$wrangler_root") ||
-  fail "Wrangler must already ship a local Miniflare runtime."
 caller_home=$(cd "$HOME" && /bin/pwd -P)
 fixture=$(cd "$(dirname "$0")" && /bin/pwd -P)
 scratch=$(/usr/bin/mktemp -d /tmp/sl003-local-d1.XXXXXXXX)
@@ -66,7 +79,17 @@ set -eu
 d=$1
 node=$2
 wrangler=$3
-mf=$4
+wrangler_root=$4
+mf=$("$node" -e '
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const root = process.argv[1];
+  const pkg = JSON.parse(fs.readFileSync(path.join(root,"package.json"),"utf8"));
+  if (pkg.name !== "wrangler" || !pkg.dependencies?.miniflare) throw new Error("Expected installed Wrangler with bundled Miniflare");
+  const entry = fs.realpathSync(require.resolve("miniflare", {paths:[root]}));
+  if (!entry.startsWith(path.join(root,"node_modules","miniflare") + path.sep)) throw new Error("Miniflare must resolve inside installed Wrangler");
+  console.log(entry);
+' "$wrangler_root")
 wrangler_local() {
   action=$1
   shift
@@ -106,5 +129,5 @@ SCRIPT
 /usr/bin/sandbox-exec -D POC_DIR="$d" -D NODE_ROOT="$node_root" -D WRANGLER_ROOT="$wrangler_root" -D CALLER_HOME="$caller_home" -f "$d/local-only.sb" \
   /usr/bin/env -i PATH="$node_dir:/usr/bin:/bin" HOME="$d/home" TMPDIR="$d/tmp" XDG_STATE_HOME="$d/cache" XDG_CONFIG_HOME="$d/cache" XDG_CACHE_HOME="$d/cache" \
     WRANGLER_SEND_METRICS=false CLOUDFLARE_CF_FETCH_ENABLED=false CI=true \
-  /bin/sh "$d/restore.sh" "$d" "$node_bin" "$wrangler_js" "$mf"
+  /bin/sh "$d/restore.sh" "$d" "$node_bin" "$wrangler_js" "$wrangler_root"
 
