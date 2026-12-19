@@ -89,4 +89,4 @@ This is an index of decision summaries, not full standalone ADRs. Latest revised
 - ADR-085: Root cause and UX first
 - ADR-086: Minimize owner burden
 - ADR-087: Public/MIT
-- [ADR-088: MCP host naming and isolation](adr/ADR-088-mcp-domain-naming.md) (proposed; [#29](https://github.com/shougayaki-1/shoug-link/issues/29))
+- [ADR-088: サービス中心のMCPホスト命名と分離](adr/ADR-088-mcp-domain-naming.md)（提案、[#29](https://github.com/shougayaki-1/shoug-link/issues/29)）
