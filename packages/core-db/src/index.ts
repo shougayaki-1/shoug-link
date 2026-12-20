@@ -1,0 +1,182 @@
+type Value = string | number | null;
+export interface Statement {
+  bind(...values: Value[]): Statement;
+  first<T>(): Promise<T | null>;
+}
+export interface CoreD1 {
+  prepare(sql: string): Statement;
+  batch(statements: Statement[]): Promise<Array<{success: boolean; meta: {changes: number}}>>;
+}
+export type Scope = { actorId: string; idempotencyKey: string };
+export type CreateLink = { domainId: string; destinationUrl: string; slug?: string; title?: string; description?: string };
+type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: string; revision: number; status: 'active' | 'paused' | 'deleted'; updatedAt: number };
+type Failure = 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict';
+export class CoreError extends Error {
+  constructor(readonly code: Failure) { super(code); }
+}
+const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
+const DAY_MS = 86_400_000;
+
+function uuidV7(now: number) {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  let stamp = BigInt(now);
+  for (let i = 5; i >= 0; i--) { b[i] = Number(stamp & 255n); stamp >>= 8n; }
+  b[6] = ((b[6] ?? 0) & 15) | 0x70;
+  b[8] = ((b[8] ?? 0) & 63) | 0x80;
+  const s = Array.from(b, n => n.toString(16).padStart(2, '0')).join('');
+  return [s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join('-');
+}
+function randomSlug() {
+  let slug = '';
+  while (slug.length < 6) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(12))) {
+      if (byte < 252) slug += ALPHABET.charAt(byte % ALPHABET.length);
+      if (slug.length === 6) return slug;
+    }
+  }
+  return slug;
+}
+function normalizeSlug(value: string) {
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(value)) throw new CoreError('invalid-input');
+  return value.toLowerCase();
+}
+function normalizeDestination(value: string) {
+  if (value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value)) throw new CoreError('invalid-input');
+  let url: URL;
+  try { url = new URL(value); } catch { throw new CoreError('invalid-input'); }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
+      url.href.length > 4096) throw new CoreError('invalid-input');
+  return url.href;
+}
+
+const SNAPSHOT = `json_object('destinationUrl',l.destination_url,'title',l.title,'description',l.description,'status',l.status,
+ 'redirectStatus',l.redirect_status,'isFavorite',l.is_favorite,'startsAt',l.starts_at,'expiresAt',l.expires_at,
+ 'fallbackUrl',l.fallback_url,'queryPolicy',l.query_policy,'domainId',p.domain_id,'slug',p.normalized_slug,
+ 'primaryEnabled',p.enabled)`;
+
+export class CoreLinks {
+  constructor(private readonly db: CoreD1) {}
+  private s(sql: string, ...args: Value[]) { return this.db.prepare(sql).bind(...args); }
+  private first<T>(sql: string, ...args: Value[]) { return this.s(sql, ...args).first<T>(); }
+
+  private async replay(scope: Scope, operation: string, hash: string, now: number) {
+    const previous = await this.first<{request_hash: string; response_json: string}>(`SELECT i.request_hash,i.response_json FROM idempotency_keys i
+      JOIN principals a ON a.id=i.principal_id AND a.enabled=1
+      WHERE principal_id=? AND operation=? AND key=? AND expires_at>?`,
+    scope.actorId, operation, scope.idempotencyKey, now);
+    if (!previous) return null;
+    if (previous.request_hash !== hash) throw new CoreError('idempotency-conflict');
+    return JSON.parse(previous.response_json) as LinkResult;
+  }
+  private async digest(scope: Scope, value: unknown) {
+    if (!/^[!-~]{1,128}$/.test(scope.idempotencyKey)) throw new CoreError('invalid-input');
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
+    return Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('');
+  }
+  private guardKey(scope: Scope, operation: string, now: number) {
+    return this.s('DELETE FROM idempotency_keys WHERE principal_id=? AND operation=? AND key=? AND expires_at<=?',
+      scope.actorId, operation, scope.idempotencyKey, now);
+  }
+  private effects(scope: Scope, op: 'create' | 'delete' | 'restore', link: LinkResult, versionId: string, hash: string,
+    now: number, restoredFrom: number | null) {
+    const event = 'link.' + op;
+    // link_versions is the per-batch anchor: if its guarded INSERT was a no-op, all effects are no-ops.
+    return [
+      this.s(`INSERT INTO link_versions(id,link_id,version,snapshot_json,schema_version,change_type,change_summary,actor_id,restored_from_version,created_at)
+        SELECT ?,l.id,l.revision,${SNAPSHOT},1,?,?,?, ?,?
+        FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 WHERE l.id=? AND changes()=1`,
+      versionId, op, event, scope.actorId, restoredFrom, now, link.id),
+      this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,created_at)
+        SELECT ?,?,?,?,'applied',? FROM link_versions WHERE id=?`, uuidV7(now), scope.actorId, event, link.id, now, versionId),
+      this.s(`INSERT INTO outbox_events(id,event_type,resource_id,payload_json,created_at)
+        SELECT ?,?,?,json_object('schemaVersion',1,'linkId',?,'revision',?),? FROM link_versions WHERE id=?`, uuidV7(now), event, link.id, link.id, link.revision, now, versionId),
+      this.s(`INSERT INTO idempotency_keys(principal_id,operation,key,request_hash,response_json,expires_at)
+        SELECT ?,?,?,?,?,? FROM link_versions WHERE id=?`,
+      scope.actorId, op, scope.idempotencyKey, hash, JSON.stringify(link), now+DAY_MS, versionId),
+    ];
+  }
+  private async execute(statements: Statement[], changedIndex: number, expected: number[]) {
+    const results = await this.db.batch(statements);
+    if (results.length !== statements.length || results.some(x => !x.success)) throw new Error('Core D1 batch did not succeed');
+    const changed = results[changedIndex]?.meta.changes;
+    if (changed === 0) return false;
+    if (changed !== 1 || expected.some(i => results[i]?.meta.changes !== 1)) throw new Error('Core D1 effect mismatch');
+    return true;
+  }
+  async create(scope: Scope, incoming: CreateLink): Promise<LinkResult> {
+    const now = Date.now();
+    const url = normalizeDestination(incoming.destinationUrl);
+    const title = incoming.title?.trim() ?? '';
+    const description = incoming.description ?? null;
+    if (title.length > 512 || (description?.length ?? 0) > 4096) throw new CoreError('invalid-input');
+    const customSlug = incoming.slug === undefined ? null : normalizeSlug(incoming.slug);
+    const hash = await this.digest(scope, [incoming.domainId,url,title,description,customSlug]);
+    const replay = await this.replay(scope, 'create', hash, now);
+    if (replay) return replay;
+    const destinationHost = new URL(url).hostname.replace(/\.$/, '');
+    if (await this.first('SELECT id FROM domains WHERE hostname=?', destinationHost)) throw new CoreError('invalid-input');
+    for (let attempt = 0; attempt < (customSlug === null ? 6 : 1); attempt++) {
+      const slug = customSlug ?? randomSlug();
+      const link: LinkResult = {id: uuidV7(now), publicUrlId: uuidV7(now), domainId: incoming.domainId, slug, revision: 1, status: 'active', updatedAt: now};
+      try {
+        const changed = await this.execute([
+          this.guardKey(scope, 'create', now),
+          this.s(`INSERT INTO links(id,destination_url,title,description,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at)
+            SELECT ?,?,?,?,'active',302,0,'discard',1,?,? FROM domains d JOIN principals a ON a.id=? AND a.enabled=1
+            WHERE d.id=? AND d.status='active' AND d.verified_at IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?)`,
+          link.id, url, title, description, now, now, scope.actorId, incoming.domainId, destinationHost),
+          this.s(`INSERT INTO public_urls(id,link_id,domain_id,normalized_slug,is_primary,enabled,created_at)
+            SELECT ?,?,?,?,1,1,? WHERE changes()=1`,link.publicUrlId,link.id,link.domainId,slug,now),
+          ...this.effects(scope, 'create', link, uuidV7(now), hash, now, null),
+        ], 1, [2,3,4,5,6]);
+        if (!changed) throw new CoreError('ineligible');
+        return link;
+      } catch (error) {
+        const won = await this.replay(scope,'create',hash,now);
+        if (won) return won;
+        // Retry and classify only the reservation uniqueness constraint; unrelated provider errors propagate.
+        if (!(error instanceof Error) || !error.message.includes('UNIQUE constraint failed: public_urls.domain_id, public_urls.normalized_slug')) throw error;
+        if (customSlug !== null) throw new CoreError('slug-taken');
+      }
+    }
+    throw new CoreError('slug-exhausted');
+  }
+
+  async transition(scope: Scope, op: 'delete' | 'restore', id: string, revision: number): Promise<LinkResult> {
+    if (!Number.isSafeInteger(revision) || revision < 1 || revision === Number.MAX_SAFE_INTEGER) throw new CoreError('invalid-input');
+    const now = Date.now();
+    const hash = await this.digest(scope, [id,revision]);
+    const replay = await this.replay(scope, op, hash, now);
+    if (replay) return replay;
+    const old = await this.first<{id:string; domain_id:string; normalized_slug:string; revision:number; status:string; deleted_from_status:'active'|'paused'|null}>(`SELECT p.id,p.domain_id,p.normalized_slug,l.revision,l.status,l.deleted_from_status
+      FROM public_urls p JOIN links l ON l.id=p.link_id WHERE l.id=? AND p.is_primary=1`, id);
+    if (!old) throw new CoreError('not-found');
+    if (old.revision !== revision || (op === 'restore' ? old.status !== 'deleted' : old.status === 'deleted')) {
+      const won = await this.replay(scope, op, hash, now);
+      if (won) return won;
+      throw new CoreError('stale');
+    }
+    const deleting = op === 'delete';
+    const link: LinkResult = {id, publicUrlId: old.id, domainId: old.domain_id, slug: old.normalized_slug, revision: revision+1, status: deleting?'deleted':old.deleted_from_status ?? 'paused', updatedAt: now};
+    try {
+      const changed = await this.execute([
+        this.guardKey(scope,op,now),
+        this.s(`UPDATE links SET deleted_from_status=CASE WHEN ?=1 THEN status ELSE NULL END, status=?,deleted_at=?,updated_at=?,revision=revision+1
+          WHERE id=? AND revision=? AND status ${deleting ? '<>' : '='} 'deleted'
+          AND EXISTS (SELECT 1 FROM principals WHERE id=? AND enabled=1)
+          AND EXISTS (SELECT 1 FROM public_urls p JOIN domains d ON d.id=p.domain_id WHERE p.link_id=links.id AND p.is_primary=1
+            AND (?=1 OR (d.status='active' AND d.verified_at IS NOT NULL)))`,
+        deleting?1:0,link.status,deleting?now:null,now,id,revision,scope.actorId,deleting?1:0),
+        this.s('UPDATE public_urls SET enabled=?,deleted_at=? WHERE id=? AND changes()=1', link.status==='deleted'?0:1,deleting?now:null,old.id),
+        ...this.effects(scope,op,link,uuidV7(now),hash,now,null),
+      ],1,[2,3,4,5,6]);
+      if (!changed) throw new CoreError('stale');
+      return link;
+    } catch(error) {
+      const won = await this.replay(scope,op,hash,now);
+      if (won) return won;
+      throw error;
+    }
+  }
+}
