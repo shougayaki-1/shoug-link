@@ -5,11 +5,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { CoreLinks } from '../dist/index.js';
 
 const migrationRoot = new URL('../migrations/', import.meta.url);
-function fixture(t) {
+function applyMigration(db, name) {
+  db.exec(readFileSync(new URL(name, migrationRoot), 'utf8'));
+}
+
+function fixture(t, migrate = db => readdirSync(migrationRoot).sort().forEach(name => applyMigration(db, name))) {
   const db = new DatabaseSync(':memory:', {enableForeignKeyConstraints:true});
   t.after(() => db.close());
-  const migrations = readdirSync(migrationRoot).sort();
-  for (const name of migrations) db.exec(readFileSync(new URL(name,migrationRoot), 'utf8'));
+  migrate(db);
   db.exec(`INSERT INTO domains VALUES ('d1','short.test','active',1,123,123,123),
     ('d2','other.test','active',0,123,123,123),('d3','pending.test','pending',0,NULL,123,123);
     INSERT INTO principals VALUES ('fake-owner','owner',NULL,NULL,'Fixture owner',1,123,NULL),
@@ -97,4 +100,67 @@ test('later outbox error rolls back reservation, history and audit rather than l
   db.exec("CREATE TRIGGER fixture_no_events BEFORE INSERT ON outbox_events BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
   await assert.rejects(links.create(actor('fail'),sample),/fixture failure/);
   assert.deepEqual(counts(db),[0,0,0,0,0,0]);
+});
+
+
+test('staged migrations preserve existing identity, URL reservation and history before adding restore effects', async t => {
+  const linkId = '00000000-0000-7000-8000-000000000001';
+  const urlId = '00000000-0000-7000-8000-000000000002';
+  const originalVersions = [
+    { version: 1, snapshot_json: '{"status":"active","slug":"before-effects"}' },
+    { version: 2, snapshot_json: '{"status":"deleted","slug":"before-effects"}' },
+  ];
+  let beforeEffects;
+  const savedState = db => ({
+    domain: db.prepare("SELECT * FROM domains WHERE id='upgrade-domain'").get(),
+    principal: db.prepare("SELECT * FROM principals WHERE id='upgrade-owner'").get(),
+    link: db.prepare('SELECT * FROM links WHERE id=?').get(linkId),
+    reservation: db.prepare('SELECT * FROM public_urls WHERE id=?').get(urlId),
+    history: db.prepare('SELECT * FROM link_versions WHERE link_id=? ORDER BY version').all(linkId),
+  });
+  const { db, links } = fixture(t, db => {
+    applyMigration(db, '0001_identity.sql');
+    db.exec(`INSERT INTO domains VALUES ('upgrade-domain','upgrade.test','active',0,101,101,101);
+      INSERT INTO principals VALUES ('upgrade-owner','owner',NULL,NULL,'Upgrade fixture',1,101,NULL);`);
+    const identity = () => ({
+      domain: db.prepare("SELECT * FROM domains WHERE id='upgrade-domain'").get(),
+      principal: db.prepare("SELECT * FROM principals WHERE id='upgrade-owner'").get(),
+    });
+    const beforeLinks = identity();
+    applyMigration(db, '0002_links.sql');
+    assert.deepEqual(identity(), beforeLinks);
+    db.prepare(`INSERT INTO links
+      (id,destination_url,title,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at,deleted_at,deleted_from_status)
+      VALUES (?, 'https://target.test/existing', 'Before effects', 'deleted', 302, 0, 'discard', 2, 101, 202, 202, 'active')`).run(linkId);
+    db.prepare(`INSERT INTO public_urls (id,link_id,domain_id,normalized_slug,is_primary,enabled,created_at,deleted_at)
+      VALUES (?, ?, 'upgrade-domain', 'before-effects', 1, 0, 101, 202)`).run(urlId, linkId);
+    const history = db.prepare(`INSERT INTO link_versions
+      (id,link_id,version,snapshot_json,schema_version,change_type,change_summary,actor_id,created_at)
+      VALUES (?, ?, ?, ?, 1, ?, 'Synthetic pre-upgrade', 'upgrade-owner', ?)`);
+    for (const row of originalVersions) {
+      history.run(`00000000-0000-7000-8000-00000000000${row.version + 2}`, linkId, row.version,
+        row.snapshot_json, row.version === 1 ? 'create' : 'delete', row.version * 101);
+    }
+    beforeEffects = savedState(db);
+    applyMigration(db, '0003_effects.sql');
+  });
+
+  assert.deepEqual(savedState(db), beforeEffects);
+  assert.deepEqual(counts(db), [1, 1, 2, 0, 0, 0]);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  const scope = actor('restore-after-upgrade', 'upgrade-owner');
+  const restored = await links.transition(scope, 'restore', linkId, 2);
+  assert.deepEqual(
+    [restored.id, restored.publicUrlId, restored.domainId, restored.slug, restored.revision, restored.status],
+    [linkId, urlId, 'upgrade-domain', 'before-effects', 3, 'active'],
+  );
+  assert.deepEqual(savedState(db).history.slice(0, 2), beforeEffects.history);
+  assert.deepEqual(savedState(db).history.map(row => [row.version, row.change_type]), [
+    [1, 'create'], [2, 'delete'], [3, 'restore'],
+  ]);
+  assert.equal(savedState(db).reservation.enabled, 1);
+  assert.equal(savedState(db).reservation.deleted_at, null);
+  assert.deepEqual(await links.transition(scope, 'restore', linkId, 2), restored);
+  assert.deepEqual(counts(db), [1, 1, 3, 1, 1, 1]);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
