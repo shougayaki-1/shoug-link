@@ -37,17 +37,18 @@ function setup(t, opts={}) {
   class Stmt {
     constructor(sql, args=[]) {this.sql=sql;this.args=args;}
     bind(...args) {return new Stmt(this.sql,args);}
-    async first() {return db.prepare(this.sql).get(...this.args) ?? null;}
-    async all() {opts.beforeList?.(db);return {success:true,results:db.prepare(this.sql).all(...this.args)};}
+    async first() {const value=db.prepare(this.sql).get(...this.args)??null;await opts.afterFirst?.(this.sql,value);return value;}
+    async all() {await opts.beforeList?.(db);const results=db.prepare(this.sql).all(...this.args);await opts.afterList?.(results);return {success:true,results};}
   }
   const app = createExternalAdminApi(opts.config ?? config, {
     prepare(sql) {return new Stmt(sql);},
     async batch(statements) {
       batches++;
-      opts.beforeBatch?.(db);
+      if(opts.beforeBatch)await opts.beforeBatch(db);
       db.exec('BEGIN');
       try {
-        const result=statements.map(s=>({success:true,meta:{changes:db.prepare(s.sql).run(...s.args).changes}}));
+        const result=[];
+        for(const s of statements){if(opts.beforeStatement)await opts.beforeStatement(s.sql);result.push({success:true,meta:{changes:db.prepare(s.sql).run(...s.args).changes}});}
         db.exec('COMMIT');return result;
       } catch (error) {db.exec('ROLLBACK');throw error;}
     },
@@ -319,4 +320,82 @@ test('concurrent different edits allow one CAS; a late event failure rolls back 
   await problem(await patch(id,{title:'failed'},{'If-Match':`"sl-${id}-v2"`,'Idempotency-Key':'rollback'}),500,'unexpected_failure');
   assert.deepEqual(effects(db),[1,1,2,2,2,2]);assert.equal(db.prepare('SELECT revision FROM links').get().revision,2);
   assert.notEqual(db.prepare('SELECT title FROM links').get().title,'failed');
+});
+
+const soon=()=>Math.floor(Date.now()/1000)+2;
+async function waitExpiry(exp) {await new Promise(resolve=>setTimeout(resolve,Math.max(0,exp*1000-Date.now()+15)));}
+
+test('signed assertion must have an integral NumericDate',async t=>{
+  const {get}=setup(t);
+  const invalid=await signed({expires:Math.floor(Date.now()/1000)+30.5});
+  await problem(await get('/links',invalid),401,'access_required');
+});
+
+test('old POST cannot write after signed expiry during D1 admission-to-batch delay',async t=>{
+  const exp=soon();const jwt=await signed({expires:exp});
+  const {db,post,batches}=setup(t,{beforeBatch:()=>waitExpiry(exp)});
+  await problem(await post(secretFree,{},jwt),401,'access_required');
+  assert.equal(batches(),1);assert.deepEqual(effects(db),[0,0,0,0,0,0]);
+});
+
+test('PATCH expiry between guarded UPDATE and final idempotency effect rolls back the whole D1 batch',async t=>{
+  let exp=null;
+  const {db,post,patch,batches}=setup(t,{permissions:['links:create','links:read','links:update'],
+    async beforeStatement(sql){if(exp!==null&&sql.startsWith('INSERT INTO idempotency_keys'))await waitExpiry(exp);}});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  exp=soon();const jwt=await signed({expires:exp});
+  await problem(await patch(id,{title:'must not commit'},{'If-Match':tag},jwt),401,'access_required');
+  assert.equal(batches(),2);assert.deepEqual(effects(db),[1,1,1,1,1,1]);
+  assert.equal(db.prepare('SELECT revision FROM links').get().revision,1);
+});
+
+test('list expiry after the authorized read withholds data instead of empty or successful page',async t=>{
+  let exp=null;
+  const {db,post,get}=setup(t,{afterList:async()=>{if(exp!==null)await waitExpiry(exp);}});
+  assert.equal((await post()).status,201);
+  exp=soon();const jwt=await signed({expires:exp});
+  await problem(await get('/links',jwt),401,'access_required');
+  assert.deepEqual(effects(db),[1,1,1,1,1,1]);
+});
+
+test('edit committed while authorized but expired readback returns no data; fresh signed retry settles the original effect',async t=>{
+  let exp=null;
+  const {db,post,patch}=setup(t,{permissions:['links:create','links:read','links:update'],
+    async afterFirst(sql){if(exp!==null&&sql.includes('SELECT v.snapshot_json'))await waitExpiry(exp);}});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  exp=soon();const jwt=await signed({expires:exp});const body={title:'one retained edit'};
+  const denied=await patch(id,body,{'If-Match':tag},jwt);
+  assert.equal(denied.headers.get('ETag'),null);assert.equal(denied.headers.get('Location'),null);
+  await problem(denied,401,'access_required');
+  assert.deepEqual(effects(db),[1,1,2,2,2,2]);exp=null;
+  const retry=await patch(id,body,{'If-Match':tag},await signed());assert.equal(retry.status,200);
+  assert.equal((await retry.json()).title,'one retained edit');assert.deepEqual(effects(db),[1,1,2,2,2,2]);
+});
+
+test('expired edit idempotency key retained for stale or failed transaction and may be reused only after a successful current CAS',async t=>{
+  const {db,post,patch}=setup(t,{permissions:['links:create','links:read','links:update']});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  const first=await patch(id,{title:'old'},{'If-Match':tag});assert.equal(first.status,200);
+  const tag2=first.headers.get('ETag');
+  db.exec("UPDATE idempotency_keys SET expires_at=1 WHERE operation='admin-v1-edit'");
+  const keyRow=()=>({...db.prepare("SELECT * FROM idempotency_keys WHERE operation='admin-v1-edit'").get()});
+  const oldKey=keyRow();
+  await problem(await patch(id,{title:'stale'},{'If-Match':tag}),412,'revision_mismatch');assert.deepEqual(keyRow(),oldKey);
+  db.exec("CREATE TRIGGER synthetic_edit_final_failure BEFORE INSERT ON idempotency_keys WHEN NEW.operation='admin-v1-edit' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END");
+  await problem(await patch(id,{title:'failed'},{'If-Match':tag2}),500,'unexpected_failure');assert.deepEqual(keyRow(),oldKey);
+  assert.deepEqual(effects(db),[1,1,2,2,2,2]);db.exec('DROP TRIGGER synthetic_edit_final_failure');
+  const body={title:'reused after expiry'};const success=await patch(id,body,{'If-Match':tag2});assert.equal(success.status,200);
+  const row=keyRow();assert.notEqual(row.request_hash,oldKey.request_hash);assert.ok(row.expires_at>Date.now());
+  assert.deepEqual(await(await patch(id,body,{'If-Match':tag2})).json(),await success.json());assert.deepEqual(effects(db),[1,1,3,3,3,2]);
+});
+
+test('an asynchronously completed PATCH body after expiry cannot dispatch any mutation batch',async t=>{
+  const {db,post,app,batches}=setup(t,{permissions:['links:create','links:read','links:update']});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  const exp=soon();const jwt=await signed({expires:exp});
+  const body=new ReadableStream({async start(controller){await waitExpiry(exp);controller.enqueue(new TextEncoder().encode('{"title":"late body"}'));controller.close();}});
+  const response=await app.fetch(new Request(`${hostname}/links/${id}`,{method:'PATCH',body,duplex:'half',headers:{
+    authorization:'Bearer synthetic.token','cf-access-jwt-assertion':jwt,'Content-Type':'application/json','Idempotency-Key':'late-body','If-Match':tag,
+  }}));
+  await problem(response,401,'access_required');assert.equal(batches(),1);assert.deepEqual(effects(db),[1,1,1,1,1,1]);
 });

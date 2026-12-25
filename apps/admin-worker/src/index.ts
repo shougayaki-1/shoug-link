@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { JWTVerifyGetKey } from 'jose';
-import { CoreError, CoreLinks, normalizeDestination } from '@shoug-link/core-db';
+import { CoreError, CoreLinks, normalizeDestination, accessOwnerCurrent } from '@shoug-link/core-db';
 import type { AccessOwner, CoreD1, Statement } from '@shoug-link/core-db';
 import type { AdminProblem } from '@shoug-link/admin-contract';
 import { accessKeys, validAccessConfig, verifyOwnerAssertion } from './access.js';
@@ -95,6 +95,7 @@ async function filterFingerprint(value:unknown) {
   return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
 }
 const principalFilter = `a.type='owner' AND a.enabled=1 AND a.external_issuer=? AND a.external_subject=?
+  AND CAST(strftime('%s','now') AS INTEGER) < ?
   AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)`;
 
 export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey) {
@@ -121,14 +122,22 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     try {
       owner = await verifyOwnerAssertion(assertion,config,getVerificationKey ?? accessKeys(config.issuer));
     } catch { return problem(requestId,'unavailable','access_verification_unavailable'); }
-    if (!owner) return problem(requestId,'auth','access_required');
+    if (!owner||!accessOwnerCurrent(owner)) return problem(requestId,'auth','access_required');
     c.set('owner',owner);
-    return next();
+    await next();
+    // No settings or mutation receipt leaves the Worker after the verified
+    // assertion's exact expiry, including asynchronous body/DB reads.
+    if(!accessOwnerCurrent(owner)){
+      // Hono merges existing response headers on replacement by default.
+      // Discard the prior response completely, including resource ETag/Location.
+      c.res=undefined;
+      c.res=problem(requestId,'auth','access_required');
+    }
   });
 
   const principal = (owner: AccessOwner, action: OwnerAction) => db.prepare(
     `SELECT a.id FROM principals a WHERE ${principalFilter}`,
-  ).bind(owner.issuer,owner.subject,action).first<{id:string}>();
+  ).bind(owner.issuer,owner.subject,owner.expiresAtSeconds,action).first<{id:string}>();
 
   app.get(`${API}/links`, async c => {
     const requestId=c.get('requestId'),owner=c.get('owner');
@@ -162,7 +171,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
           AND (? IS NULL OR l.created_at<? OR (l.created_at=? AND l.id<?))
         ORDER BY l.created_at DESC,l.id DESC LIMIT ?)
       SELECT page.* FROM admitted LEFT JOIN page ON 1=1 ORDER BY page.created_at DESC,page.id DESC`)
-      .bind(owner.issuer,owner.subject,'links:read',status??null,status??null,domainId??null,domainId??null,
+      .bind(owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read',status??null,status??null,domainId??null,domainId??null,
         q??null,q??null,q??null,q??null,afterAt,afterAt,afterAt,afterId,limit+1).all<ListRow|{id:null}>();
     if(!result.success||!Array.isArray(result.results)||result.results.length>limit+1)throw new Error('Invalid list result');
     if(!result.results.length)return problem(requestId,'forbidden','links_read_denied');
@@ -188,7 +197,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     const row = await db.prepare(`SELECT l.id,p.normalized_slug AS slug,d.hostname,l.destination_url,l.status,l.revision,l.created_at
       FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 JOIN domains d ON d.id=p.domain_id
       WHERE l.id=? AND EXISTS (SELECT 1 FROM principals a WHERE ${principalFilter})`,
-    ).bind(id.data,owner.issuer,owner.subject,'links:read').first<LinkRow>();
+    ).bind(id.data,owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read').first<LinkRow>();
     return row ? linkResponse(row,200) : problem(requestId,'missing','not_found');
   });
 
@@ -230,7 +239,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     const row=await db.prepare(`SELECT v.snapshot_json,l.created_at FROM link_versions v JOIN links l ON l.id=v.link_id
       WHERE v.link_id=? AND v.version=? AND v.change_type='edit' AND EXISTS(SELECT 1 FROM principals a WHERE ${principalFilter} AND a.id=?
         AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read'))`)
-      .bind(receipt.id,receipt.revision,owner.issuer,owner.subject,'links:update',actor.id).first<{snapshot_json:string;created_at:number}>();
+      .bind(receipt.id,receipt.revision,owner.issuer,owner.subject,owner.expiresAtSeconds,'links:update',actor.id).first<{snapshot_json:string;created_at:number}>();
     if(!row)return problem(requestId,'forbidden','links_update_denied');
     const snapshot=editSnapshot.safeParse(JSON.parse(row.snapshot_json));
     if(!snapshot.success||!receipt.domainHostname||snapshot.data.status!==receipt.status||snapshot.data.domainId!==receipt.domainId||
@@ -244,6 +253,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     if (error instanceof RequestProblem) return problem(requestId,error.kind,error.code);
     if (error instanceof CoreError) {
       switch (error.code) {
+        case 'auth-expired':return problem(requestId,'auth','access_required');
         case 'forbidden':return problem(requestId,'forbidden',c.req.method==='PATCH'?'links_update_denied':'links_create_denied');
         case 'not-found':return problem(requestId,'missing','not_found');
         case 'stale':return problem(requestId,'stale','revision_mismatch');

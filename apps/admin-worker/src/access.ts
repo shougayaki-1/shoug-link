@@ -1,5 +1,6 @@
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
+import { accessOwnerCurrent } from '@shoug-link/core-db';
 import type { AccessOwner } from '@shoug-link/core-db';
 
 export type AccessConfig = { issuer: string; audience: string; origin: string; ownerSubject: string };
@@ -33,8 +34,9 @@ export async function verifyOwnerAssertion(jwt: string, config: AccessConfig, ge
     });
     const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
     if (audiences.length !== 1 || audiences[0] !== config.audience || payload.type !== 'app' ||
-      payload.sub !== config.ownerSubject) return null;
-    return {issuer:config.issuer,subject:config.ownerSubject};
+      payload.sub !== config.ownerSubject || typeof payload.exp!=='number') return null;
+    const owner={issuer:config.issuer,subject:config.ownerSubject,expiresAtSeconds:payload.exp};
+    return accessOwnerCurrent(owner)?owner:null;
   } catch (error) {
     if (error instanceof errors.JWTExpired || error instanceof errors.JWTClaimValidationFailed ||
       error instanceof errors.JWTInvalid || error instanceof errors.JWSInvalid ||
