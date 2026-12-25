@@ -20,15 +20,16 @@ type LinkStatus = 'active' | 'paused' | 'deleted';
 type LinkRow = { id: string; slug: string; hostname: string; destination_url: string; status: LinkStatus;
   revision: number; created_at: number };
 const problems = {
-  invalid:[400,'Invalid request'], auth:[401,'Authentication required'], forbidden:[403,'Permission missing'],
-  missing:[404,'Link not found'], conflict:[409,'Conflict'], tooLarge:[413,'Request body too large'],
-  media:[415,'Unsupported request media type'], input:[422,'Invalid input'], internal:[500,'Internal failure'],
-  unavailable:[503,'Temporarily unavailable'],
+  invalid:[400,'Bad Request','Invalid request'], auth:[401,'Unauthorized','Authentication required'],
+  forbidden:[403,'Forbidden','Permission missing'], missing:[404,'Not Found','Link not found'],
+  conflict:[409,'Conflict','Conflict'], tooLarge:[413,'Content Too Large','Request body too large'],
+  media:[415,'Unsupported Media Type','Unsupported request media type'], input:[422,'Unprocessable Content','Invalid input'],
+  internal:[500,'Internal Server Error','Internal failure'], unavailable:[503,'Service Unavailable','Temporarily unavailable'],
 } as const;
 
 function problem(requestId: string, kind: keyof typeof problems, code: string): Response {
-  const [status,title] = problems[kind];
-  const body: AdminProblem = {type:'about:blank',title,status,code,detail:title,requestId};
+  const [status,title,detail] = problems[kind];
+  const body: AdminProblem = {type:'about:blank',title,status,code,detail,requestId};
   return Response.json(body,{status,headers:{...safeHeaders,'Content-Type':'application/problem+json',
     ...(kind === 'auth' ? {'WWW-Authenticate':'Bearer'} : {})}});
 }
@@ -164,10 +165,16 @@ export function createExternalAdminApi(config: AccessConfig, db: CoreD1, getVeri
 
 type WorkerEnv = { CORE_DB?: CoreD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
   ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string };
+type WorkerContext = { access?: { aud?: string } };
 export default {
-  fetch(request: Request, env: WorkerEnv): Response | Promise<Response> {
+  fetch(request: Request, env: WorkerEnv, ctx?: WorkerContext): Response | Promise<Response> {
     if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER || !env.ACCESS_AUDIENCE) {
       return problem(crypto.randomUUID(),'unavailable','access_not_configured');
+    }
+    // This is the platform's per-invocation admission result, not a header or a JWT claim.
+    // Missing context (including Service Binding and Static Assets router paths) does not fall back.
+    if (ctx?.access?.aud !== env.ACCESS_AUDIENCE) {
+      return problem(crypto.randomUUID(),'auth','access_required');
     }
     return createExternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUDIENCE},env.CORE_DB).fetch(request);
   },

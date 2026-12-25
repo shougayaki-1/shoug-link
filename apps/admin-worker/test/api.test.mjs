@@ -76,6 +76,15 @@ test('Worker is closed when not configured, with no key or database call',async(
   await problem(response,503,'access_not_configured');
 });
 
+test('Configured Worker requires admission by the expected Access application',async()=>{
+  const env={ADMIN_API_ENABLED:'true',ADMIN_ORIGIN:config.origin,ACCESS_ISSUER:config.issuer,
+    ACCESS_AUDIENCE:config.audience,CORE_DB:{prepare(){assert.fail('DB called');}}};
+  const request=new Request(`${hostname}/links`,{headers:{'cf-access-jwt-assertion':assertion}});
+  for (const ctx of [undefined,{access:{aud:'b'.repeat(64)}}]) {
+    await problem(await worker.fetch(request,env,ctx),401,'access_required');
+  }
+});
+
 test('Hono + signed assertion + real SQLite create, read and immutable replay',async t=>{
   const {db,post,get}=setup(t);
   const [first,replay]=await Promise.all([post(),post()]);
