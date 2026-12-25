@@ -17,6 +17,8 @@ importers:
 
   packages/admin-contract: {}
 
+  packages/core-db: {}
+
   packages/repo-checks: {}
 
 packages:
