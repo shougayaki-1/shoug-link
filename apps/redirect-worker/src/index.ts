@@ -1,5 +1,5 @@
 interface ReadStatement {
-  bind(...values: string[]): ReadStatement;
+  bind(...values: (string | number)[]): ReadStatement;
   first<T>(): Promise<T | null>;
 }
 
@@ -8,6 +8,8 @@ interface Env {
 }
 
 interface PublicLink {
+  url_id: string;
+  revision: number | null;
   enabled: number;
   url_deleted_at: number | null;
   status: 'active' | 'paused' | 'deleted' | null;
@@ -18,15 +20,28 @@ interface PublicLink {
   query_policy: string;
 }
 
-const LOOKUP = `
-  SELECT p.enabled, p.deleted_at AS url_deleted_at, l.status,
-         l.deleted_at AS link_deleted_at, l.starts_at, l.expires_at,
-         l.destination_url, l.query_policy
+const RESERVATION = `
   FROM domains AS d
   JOIN public_urls AS p ON p.domain_id = d.id
   LEFT JOIN links AS l ON l.id = p.link_id
   WHERE d.hostname = ? AND d.status = 'active' AND d.verified_at IS NOT NULL
     AND p.normalized_slug = ?`;
+
+const LOOKUP = `
+  SELECT p.id AS url_id, l.revision, p.enabled, p.deleted_at AS url_deleted_at,
+         l.status, l.deleted_at AS link_deleted_at, l.starts_at, l.expires_at,
+         l.destination_url, l.query_policy
+  ${RESERVATION}`;
+
+const CONFIRM_LOCATION = `
+  SELECT 1 AS confirmed
+  ${RESERVATION}
+    AND p.id = ? AND l.revision = ? AND l.destination_url = ?
+    AND l.status = 'active' AND l.query_policy = 'discard' AND l.deleted_at IS NULL
+    AND p.enabled = 1 AND p.deleted_at IS NULL
+    AND (l.starts_at IS NULL OR l.starts_at <= ?)
+    AND (l.expires_at IS NULL OR l.expires_at > ?)
+    AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname = ?)`;
 
 const errors = {
   404: 'リンクが見つかりません。 / Link not found.',
@@ -83,7 +98,7 @@ export default {
     try {
       const link = await env.CORE_DB.prepare(LOOKUP).bind(url.hostname, slug).first<PublicLink>();
       if (!link) return failure(request, 404);
-      if (link.status === null) return failure(request, 503);
+      if (link.status === null || link.revision === null) return failure(request, 503);
 
       const now = Date.now();
       if (
@@ -100,11 +115,15 @@ export default {
       const destination = parseDestination(link.destination_url);
       if (!destination) return failure(request, 503);
 
-      // Include pending/disabled domains to prevent loops if they are activated later.
+      // Recheck the candidate and the loop guard in the same read, including all
+      // reserved hosts. Do not emit an old Location if the candidate changed.
       const destinationHost = destination.hostname.replace(/\.+$/, '');
-      const shortDomain = await env.CORE_DB.prepare('SELECT id FROM domains WHERE hostname = ?')
-        .bind(destinationHost).first();
-      if (shortDomain) return failure(request, 503);
+      const confirmationTime = Date.now();
+      const confirmation = await env.CORE_DB.prepare(CONFIRM_LOCATION).bind(
+        url.hostname, slug, link.url_id, link.revision, link.destination_url,
+        confirmationTime, confirmationTime, destinationHost,
+      ).first<{ confirmed: number }>();
+      if (confirmation?.confirmed !== 1) return failure(request, 503);
 
       const headers = publicHeaders();
       headers.set('Location', destination.href);

@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import worker from '../dist/index.js';
+import { CoreLinks } from '../../../packages/core-db/dist/index.js';
 
 const migrations = new URL('../../../packages/core-db/migrations/', import.meta.url);
 const originalTarget = 'https://target.test/article?keep=1#section';
@@ -18,6 +19,7 @@ function fixture(t) {
       ('primary','short.test','active',1,1,1,1),
       ('alternate','alt.test','active',0,1,1,1),
       ('pending','pending.test','pending',0,NULL,1,1);
+    INSERT INTO principals VALUES ('fake-owner','owner',NULL,NULL,'Fixture owner',1,1,NULL);
     INSERT INTO links
       (id,destination_url,title,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at)
     VALUES
@@ -29,27 +31,38 @@ function fixture(t) {
       ('pending-url','link','pending','test-id',0,1,1,NULL);
   `);
 
+  class Statement {
+    constructor(sql, values = []) { this.sql = sql; this.values = values; }
+    bind(...values) { return new Statement(this.sql, values); }
+    async first() { return db.prepare(this.sql).get(...this.values) ?? null; }
+  }
+
   const env = {
     CORE_DB: {
-      prepare(sql) {
-        return {
-          bind(...values) {
-            return {
-              async first() {
-                return db.prepare(sql).get(...values) ?? null;
-              },
-            };
-          },
-        };
+      prepare: sql => new Statement(sql),
+      async batch(statements) {
+        db.exec('BEGIN');
+        try {
+          const results = statements.map(({ sql, values }) => ({
+            success: true,
+            meta: { changes: db.prepare(sql).run(...values).changes },
+          }));
+          db.exec('COMMIT');
+          return results;
+        } catch (error) {
+          db.exec('ROLLBACK');
+          throw error;
+        }
       },
     },
   };
+  const core = new CoreLinks(env.CORE_DB);
 
   function request(path = '/test-id', init, origin = 'https://short.test') {
     return worker.fetch(new Request(origin + path, init), env);
   }
 
-  return { db, env, request };
+  return { core, db, env, request };
 }
 
 async function expectResponse(response, status, location = null) {
@@ -105,27 +118,58 @@ test('unregistered, noncanonical and inactive hosts cannot resolve a reservation
   await expectResponse(await request(), 404);
 });
 
-test('an edit, pause, delete and restoration are each visible on the next request', async t => {
-  const { db, request } = fixture(t);
+test('edits and genuine Core deletion/restoration are visible; a paused link stays paused when restored', async t => {
+  const { core, db, request } = fixture(t);
+  const transition = (op, revision) => core.transition({
+    actorId: 'fake-owner', idempotencyKey: `${op}-${revision}`,
+  }, op, 'link', revision);
+
   await expectResponse(await request(), 302, originalTarget);
   const changedTarget = 'https://new-target.test/edited';
   db.prepare("UPDATE links SET destination_url = ?, revision = 2 WHERE id = 'link'").run(changedTarget);
   await expectResponse(await request(), 302, changedTarget);
-  db.exec("UPDATE links SET status = 'paused' WHERE id = 'link'");
+
+  assert.equal((await transition('delete', 2)).status, 'deleted');
+  await expectResponse(await request(), 410);
+  assert.equal((await transition('restore', 3)).status, 'active');
+  await expectResponse(await request(), 302, changedTarget);
+
+  // The Admin pause route is not implemented yet; use a synthetic DB edit.
+  db.exec("UPDATE links SET status = 'paused', revision = 5 WHERE id = 'link'");
   const pausedHead = await expectResponse(await request('/test-id', { method: 'HEAD' }), 410);
   assert.equal(pausedHead.body, null);
-  db.exec(`
-    UPDATE links SET status = 'deleted', deleted_at = 2, deleted_from_status = 'paused' WHERE id = 'link';
-    UPDATE public_urls SET enabled = 0, deleted_at = 2 WHERE id = 'url';
-  `);
+  assert.equal((await transition('delete', 5)).status, 'deleted');
   await expectResponse(await request(), 410);
-  db.exec(`
-    UPDATE links SET status = 'active', deleted_at = NULL, deleted_from_status = NULL WHERE id = 'link';
-    UPDATE public_urls SET enabled = 1, deleted_at = NULL WHERE id = 'url';
-  `);
-  await expectResponse(await request(), 302, changedTarget);
+  assert.equal((await transition('restore', 6)).status, 'paused');
+  await expectResponse(await request(), 410);
+
+  db.exec("UPDATE links SET status = 'active', revision = 8 WHERE id = 'link'");
   db.exec("UPDATE public_urls SET enabled = 0 WHERE id = 'url'");
   await expectResponse(await request(), 410);
+});
+
+test('a pause or destination edit between reads does not emit a stale Location', async t => {
+  const { db, env, request } = fixture(t);
+  const prepare = env.CORE_DB.prepare;
+  let betweenReads = () => db.exec("UPDATE links SET status = 'paused', revision = 2 WHERE id = 'link'");
+  env.CORE_DB.prepare = sql => {
+    if (sql.includes('NOT EXISTS (SELECT 1 FROM domains')) {
+      const change = betweenReads;
+      betweenReads = null;
+      change?.();
+    }
+    return prepare(sql);
+  };
+  await expectResponse(await request(), 503);
+  await expectResponse(await request(), 410);
+
+  db.exec("UPDATE links SET status = 'active', revision = 3 WHERE id = 'link'");
+  const changedTarget = 'https://new-target.test/race';
+  betweenReads = () => db.prepare("UPDATE links SET destination_url = ?, revision = 4 WHERE id = 'link'")
+    .run(changedTarget);
+  const head = await expectResponse(await request('/test-id', { method: 'HEAD' }), 503);
+  assert.equal(head.body, null);
+  await expectResponse(await request(), 302, changedTarget);
 });
 
 test('start is inclusive and expiry is exclusive, including for HEAD', async t => {
@@ -186,7 +230,7 @@ test('source and destination-domain lookup failures produce generic 503 response
   const { env, request } = fixture(t);
   const originalPrepare = env.CORE_DB.prepare;
   env.CORE_DB.prepare = sql => {
-    if (sql.includes('SELECT id FROM domains')) throw new Error('fixture detail');
+    if (sql.includes('NOT EXISTS (SELECT 1 FROM domains')) throw new Error('fixture detail');
     return originalPrepare(sql);
   };
   const get = await expectResponse(await request(), 503);
