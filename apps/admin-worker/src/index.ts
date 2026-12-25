@@ -164,11 +164,12 @@ export function createExternalAdminApi(config: AccessConfig, db: CoreD1, getVeri
 }
 
 type WorkerEnv = { CORE_DB?: CoreD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
-  ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string };
+  ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string; ACCESS_OWNER_SUBJECT?: string };
 type WorkerContext = { access?: { aud?: string } };
 export default {
   fetch(request: Request, env: WorkerEnv, ctx?: WorkerContext): Response | Promise<Response> {
-    if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER || !env.ACCESS_AUDIENCE) {
+    if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
+      !env.ACCESS_AUDIENCE || !env.ACCESS_OWNER_SUBJECT) {
       return problem(crypto.randomUUID(),'unavailable','access_not_configured');
     }
     // This is the platform's per-invocation admission result, not a header or a JWT claim.
@@ -176,6 +177,7 @@ export default {
     if (ctx?.access?.aud !== env.ACCESS_AUDIENCE) {
       return problem(crypto.randomUUID(),'auth','access_required');
     }
-    return createExternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUDIENCE},env.CORE_DB).fetch(request);
+    return createExternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUDIENCE,
+      ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB).fetch(request);
   },
 };

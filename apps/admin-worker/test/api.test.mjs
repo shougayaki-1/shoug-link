@@ -6,8 +6,8 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { decodeAdminError } from '@shoug-link/admin-contract';
 import worker, { createExternalAdminApi, openapi } from '../dist/index.js';
 
-const config = {issuer:'https://synthetic.cloudflareaccess.com', origin:'https://admin.test',audience:'a'.repeat(64)};
 const owner = 'synthetic-owner';
+const config = {issuer:'https://synthetic.cloudflareaccess.com', origin:'https://admin.test',audience:'a'.repeat(64),ownerSubject:owner};
 const actorId = 'synthetic-principal';
 const keyId = 'synthetic-key';
 const primary = '00000000-0000-7000-8000-000000000001';
@@ -78,7 +78,7 @@ test('Worker is closed when not configured, with no key or database call',async(
 
 test('Configured Worker requires admission by the expected Access application',async()=>{
   const env={ADMIN_API_ENABLED:'true',ADMIN_ORIGIN:config.origin,ACCESS_ISSUER:config.issuer,
-    ACCESS_AUDIENCE:config.audience,CORE_DB:{prepare(){assert.fail('DB called');}}};
+    ACCESS_AUDIENCE:config.audience,ACCESS_OWNER_SUBJECT:owner,CORE_DB:{prepare(){assert.fail('DB called');}}};
   const request=new Request(`${hostname}/links`,{headers:{'cf-access-jwt-assertion':assertion}});
   for (const ctx of [undefined,{access:{aud:'b'.repeat(64)}}]) {
     await problem(await worker.fetch(request,env,ctx),401,'access_required');
@@ -116,8 +116,23 @@ test('JWT verification requires exact audience, issuer, expiry, assertion type, 
     {issuer:'https://other-synthetic.cloudflareaccess.com'},{expires:1},{type:'org'},{key:alternate.privateKey}]) {
     await problem(await post(secretFree,{},await signed(claims)),401,'access_required');
   }
-  await problem(await post(secretFree,{},await signed({subject:'not-an-owner'})),403,'links_create_denied');
+  await problem(await post(secretFree,{},await signed({subject:'not-an-owner'})),401,'access_required');
   assert.deepEqual(effects(db),[0,0,0,0,0,0]);
+});
+
+test('A second owner row and grants cannot extend the fixed Access subject',async t=>{
+  const {db,post,get,batches}=setup(t);
+  const first=await post();assert.equal(first.status,201);
+  const {id}=await first.json();
+  const secondSubject='synthetic-second-owner';
+  db.prepare(`INSERT INTO principals VALUES ('second-principal','owner',?,?,'Second',1,123,NULL)`)
+    .run(config.issuer,secondSubject);
+  db.exec(`INSERT INTO principal_permissions VALUES ('second-principal','links:read',123),
+    ('second-principal','links:create',123)`);
+  const secondJwt=await signed({subject:secondSubject});
+  await problem(await post(secretFree,{},secondJwt),401,'access_required');
+  await problem(await get(`/links/${id}`,secondJwt),401,'access_required');
+  assert.equal(batches(),1);assert.deepEqual(effects(db),[1,1,1,1,1,1]);
 });
 
 test('Unverified request authority and cross-origin credentials do not reach the write path',async t=>{

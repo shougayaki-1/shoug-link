@@ -2,11 +2,11 @@ import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
 import type { AccessOwner } from '@shoug-link/core-db';
 
-export type AccessConfig = { issuer: string; audience: string; origin: string };
+export type AccessConfig = { issuer: string; audience: string; origin: string; ownerSubject: string };
 
 export function validAccessConfig(config: AccessConfig): boolean {
   if (!/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/.test(config.issuer) ||
-    !/^[a-f0-9]{64}$/.test(config.audience)) return false;
+    !/^[a-f0-9]{64}$/.test(config.audience) || !/^[\w-]{1,128}$/.test(config.ownerSubject)) return false;
   try {
     const origin = new URL(config.origin);
     return origin.protocol === 'https:' && origin.origin === config.origin && origin.port === '' &&
@@ -29,12 +29,12 @@ export async function verifyOwnerAssertion(jwt: string, config: AccessConfig, ge
   try {
     const {payload} = await jwtVerify(jwt, getKey, {
       algorithms:['RS256'], issuer:config.issuer, audience:config.audience,
-      requiredClaims:['exp','sub'],
+      subject:config.ownerSubject, requiredClaims:['exp','sub'],
     });
     const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
     if (audiences.length !== 1 || audiences[0] !== config.audience || payload.type !== 'app' ||
-      typeof payload.sub !== 'string' || !/^[\w-]{1,128}$/.test(payload.sub)) return null;
-    return {issuer:config.issuer,subject:payload.sub};
+      payload.sub !== config.ownerSubject) return null;
+    return {issuer:config.issuer,subject:config.ownerSubject};
   } catch (error) {
     if (error instanceof errors.JWTExpired || error instanceof errors.JWTClaimValidationFailed ||
       error instanceof errors.JWTInvalid || error instanceof errors.JWSInvalid ||
