@@ -60,7 +60,9 @@ function setup(t, opts={}) {
   const get = (path, jwt=assertion) => app.request(hostname+path,{headers:auth(jwt)});
   const patch=(id,body,headers={},jwt=assertion)=>app.request(`${hostname}/links/${id}`,{method:'PATCH',
     body:JSON.stringify(body),headers:{...auth(jwt),'Content-Type':'application/json','Idempotency-Key':'edit-key-1',...headers}});
-  return {db,app,post,get,patch,batches:()=>batches};
+  const changeState=(id,op,headers={},jwt=assertion,extra={})=>app.request(`${hostname}/links/${id}${op==='restore'?'/restore':''}${extra.query??''}`,{method:op==='delete'?'DELETE':'POST',
+    headers:{...auth(jwt),'Idempotency-Key':`${op}-key-1`,...headers},...(extra.body===undefined?{}:{body:extra.body})});
+  return {db,app,post,get,patch,changeState,batches:()=>batches};
 }
 
 const effects = db => ['links','public_urls','link_versions','audit_logs','outbox_events','idempotency_keys']
@@ -188,9 +190,14 @@ test('Structured provider and transaction failures do not expose raw exceptions'
   assert.deepEqual(effects(db),[0,0,0,0,0,0]);
 });
 
-test('OpenAPI describes only implemented list/create/read/update and shares request schemas',()=>{
+test('OpenAPI describes only implemented list/create/read/update/delete/restore and shares request schemas',()=>{
   assert.equal(openapi.openapi,'3.1.0');
-  assert.deepEqual(Object.keys(openapi.paths),['/links','/links/{id}']);
+  assert.deepEqual(Object.keys(openapi.paths),['/links','/links/{id}','/links/{id}/restore']);
+  assert.deepEqual(Object.keys(openapi.paths['/links/{id}']),['get','patch','delete']);
+  for(const operation of [openapi.paths['/links/{id}'].delete,openapi.paths['/links/{id}/restore'].post]){
+    assert.ok(operation.parameters.some(p=>p.name==='If-Match'&&p.required));assert.ok(operation.parameters.some(p=>p.name==='Idempotency-Key'&&p.required));
+    assert.ok(operation.responses['412']);assert.ok(operation.responses['428']);assert.equal(operation.requestBody,undefined);
+  }
   assert.ok(openapi.paths['/links'].get.responses['200']);
   const patchOperation=openapi.paths['/links/{id}'].patch;
   assert.ok(patchOperation.responses['412']);assert.ok(patchOperation.responses['428']);
@@ -398,4 +405,128 @@ test('an asynchronously completed PATCH body after expiry cannot dispatch any mu
     authorization:'Bearer synthetic.token','cf-access-jwt-assertion':jwt,'Content-Type':'application/json','Idempotency-Key':'late-body','If-Match':tag,
   }}));
   await problem(response,401,'access_required');assert.equal(batches(),1);assert.deepEqual(effects(db),[1,1,1,1,1,1]);
+});
+
+const allLinkPermissions=['links:create','links:read','links:update','links:delete','links:restore'];
+const reservations=db=>db.prepare('SELECT id,link_id,domain_id,normalized_slug,is_primary FROM public_urls ORDER BY id').all();
+
+test('dedicated DELETE and restore keep all URL reservations and reproduce exact revisions/replays',async t=>{
+  const {db,post,get,patch,changeState}=setup(t,{permissions:allLinkPermissions});
+  const made=await post({...secretFree,slug:'permanent',title:'keep title'});assert.equal(made.status,201);
+  const initial=await made.json(),tag=made.headers.get('ETag');
+  db.prepare('INSERT INTO public_urls(id,link_id,domain_id,normalized_slug,is_primary,enabled,created_at) VALUES(?,?,?,?,0,1,123)')
+    .run('synthetic-alias-id',initial.id,secondary,'alias');
+  const reserved=reservations(db);
+  const [first,replay]=await Promise.all([changeState(initial.id,'delete',{'If-Match':tag}),changeState(initial.id,'delete',{'If-Match':tag})]);
+  assert.equal(first.status,200);assert.equal(replay.status,200);const deleted=await first.json();
+  assert.equal(deleted.status,'deleted');assert.equal(deleted.revision,2);assert.equal(deleted.shortUrl,initial.shortUrl);
+  assert.deepEqual(await replay.json(),deleted);assert.deepEqual(reservations(db),reserved);
+  assert.equal(db.prepare('SELECT enabled FROM public_urls WHERE is_primary=1').get().enabled,0);
+  assert.deepEqual((await(await get('/links')).json()).items,[]);
+  assert.equal((await(await get('/links?status=deleted')).json()).items[0].id,initial.id);
+  await problem(await post({destinationUrl:'https://example.test/reuse',slug:'permanent'},{'Idempotency-Key':'reuse'}),409,'slug_taken');
+  await problem(await patch(initial.id,{status:'active'},{'If-Match':first.headers.get('ETag')}),409,'link_deleted');
+  const restoredResponse=await changeState(initial.id,'restore',{'If-Match':first.headers.get('ETag'),'Idempotency-Key':'delete-key-1'});
+  assert.equal(restoredResponse.status,200);const restored=await restoredResponse.json();
+  assert.equal(restored.status,'active');assert.equal(restored.revision,3);assert.equal(restored.shortUrl,initial.shortUrl);assert.equal(restored.title,'keep title');
+  assert.deepEqual(reservations(db),reserved);assert.equal(db.prepare('SELECT enabled FROM public_urls WHERE is_primary=1').get().enabled,1);
+  assert.deepEqual(await(await changeState(initial.id,'delete',{'If-Match':tag})).json(),deleted);
+  assert.deepEqual(await(await changeState(initial.id,'restore',{'If-Match':first.headers.get('ETag'),'Idempotency-Key':'delete-key-1'})).json(),restored);
+  await problem(await changeState(initial.id,'delete',{'If-Match':restoredResponse.headers.get('ETag')}),409,'idempotency_conflict');
+  assert.deepEqual(effects(db),[1,2,3,3,3,3]);
+  const versions=db.prepare('SELECT version,change_type,snapshot_json FROM link_versions ORDER BY version').all();
+  assert.deepEqual(versions.map(x=>x.change_type),['create','delete','restore']);
+  assert.deepEqual(versions.map(x=>JSON.parse(x.snapshot_json).primaryEnabled),[1,0,1]);
+  assert.deepEqual(db.prepare('SELECT action FROM audit_logs ORDER BY rowid').all().map(x=>x.action),['link.create','link.delete','link.restore']);
+  assert.deepEqual(db.prepare('SELECT event_type FROM outbox_events ORDER BY rowid').all().map(x=>x.event_type),['link.create','link.delete','link.restore']);
+  assert.ok(db.prepare("SELECT response_json FROM idempotency_keys WHERE operation IN ('admin-v1-delete','admin-v1-restore')").all()
+    .every(x=>!x.response_json.includes('synthetic-private-value')&&!x.response_json.includes('keep title')));
+});
+
+test('restore preserves prior paused state, blocks disabled domain and current self-loop, never reserves a new slug',async t=>{
+  const {db,post,patch,changeState}=setup(t,{permissions:allLinkPermissions});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  const paused=await patch(id,{status:'paused'},{'If-Match':tag});assert.equal(paused.status,200);
+  const reserved=reservations(db);
+  db.prepare("UPDATE domains SET status='disabled' WHERE id=?").run(primary);
+  const deleted=await changeState(id,'delete',{'If-Match':paused.headers.get('ETag')});assert.equal(deleted.status,200);
+  const deletedTag=deleted.headers.get('ETag');const before=effects(db);
+  await problem(await changeState(id,'restore',{'If-Match':deletedTag}),422,'domain_unavailable');
+  assert.deepEqual(effects(db),before);
+  db.prepare("UPDATE domains SET status='active' WHERE id=?").run(primary);
+  db.prepare("INSERT INTO domains VALUES (?, 'example.test','active',0,123,123,123)").run('00000000-0000-7000-8000-000000000003');
+  await problem(await changeState(id,'restore',{'If-Match':deletedTag}),422,'invalid_link');assert.deepEqual(effects(db),before);
+  // Only this synthetic fixture is removed; never rewrite public reservations.
+  db.prepare("DELETE FROM domains WHERE hostname='example.test'").run();
+  const restored=await changeState(id,'restore',{'If-Match':deletedTag});assert.equal(restored.status,200);
+  assert.equal((await restored.json()).status,'paused');assert.deepEqual(reservations(db),reserved);
+  assert.equal(db.prepare('SELECT enabled FROM public_urls WHERE is_primary=1').get().enabled,1);
+});
+
+test('transition conditions require strong target revision, exact key and bodyless DELETE/restore, before no writes',async t=>{
+  const {db,post,changeState}=setup(t,{permissions:allLinkPermissions});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  await problem(await changeState(id,'delete'),428,'if_match_required');
+  await problem(await changeState(id,'restore'),428,'if_match_required');
+  for(const value of ['*',`W/${tag}`,`"sl-${secondary}-v1"`,'invalid'])await problem(await changeState(id,'delete',{'If-Match':value}),412,'revision_mismatch');
+  await problem(await changeState(id,'delete',{'If-Match':tag,'Idempotency-Key':''}),400,'idempotency_key_required');
+  await problem(await changeState(id,'delete',{'If-Match':tag},assertion,{body:'{}'}),400,'unexpected_body_or_query');
+  await problem(await changeState(id,'restore',{'If-Match':tag},assertion,{query:'?actor=other'}),400,'unexpected_body_or_query');
+  await problem(await changeState(id,'restore',{'If-Match':tag}),412,'revision_mismatch');
+  assert.deepEqual(effects(db),[1,1,1,1,1,1]);
+  const deleted=await changeState(id,'delete',{'If-Match':tag});assert.equal(deleted.status,200);
+  await problem(await changeState(id,'restore',{'If-Match':tag}),412,'revision_mismatch');
+  await problem(await changeState(id,'delete',{'If-Match':deleted.headers.get('ETag'),'Idempotency-Key':'new-delete'}),412,'revision_mismatch');
+  assert.deepEqual(effects(db),[1,1,2,2,2,2]);
+});
+
+test('delete and restore permissions are independent, fixed owner and late revoke remain fail-closed',async t=>{
+  let revoke=false;
+  const {db,post,changeState}=setup(t,{permissions:['links:create','links:read','links:delete'],
+    beforeBatch(db){if(revoke)db.exec("DELETE FROM principal_permissions WHERE permission='links:restore'");}});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  await problem(await changeState(id,'delete',{'If-Match':tag},await signed({subject:'not-the-owner'})),401,'access_required');
+  await problem(await changeState(id,'delete',{'If-Match':tag},await signed({audience:'b'.repeat(64)})),401,'access_required');
+  const deleted=await changeState(id,'delete',{'If-Match':tag});assert.equal(deleted.status,200);
+  const deletedTag=deleted.headers.get('ETag');
+  await problem(await changeState(id,'restore',{'If-Match':deletedTag}),403,'links_restore_denied');
+  db.prepare('INSERT INTO principal_permissions VALUES(?,?,123)').run(actorId,'links:restore');
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
+  await problem(await changeState(id,'restore',{'If-Match':deletedTag}),403,'links_restore_denied');
+  db.prepare('INSERT INTO principal_permissions VALUES(?,?,123)').run(actorId,'links:read');
+  revoke=true;await problem(await changeState(id,'restore',{'If-Match':deletedTag}),403,'links_restore_denied');
+  assert.deepEqual(effects(db),[1,1,2,2,2,2]);assert.equal(db.prepare('SELECT status FROM links').get().status,'deleted');
+  revoke=false;db.prepare('INSERT INTO principal_permissions VALUES(?,?,123)').run(actorId,'links:restore');
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:delete'");
+  const restored=await changeState(id,'restore',{'If-Match':deletedTag});assert.equal(restored.status,200);
+  await problem(await changeState(id,'delete',{'If-Match':tag}),403,'links_delete_denied');
+  assert.deepEqual(effects(db),[1,1,3,3,3,3]);
+});
+
+test('concurrent transitions use exact revision CAS, failure at late outbox rolls back link and reservation',async t=>{
+  const {db,post,changeState}=setup(t,{permissions:allLinkPermissions});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  const results=await Promise.all([changeState(id,'delete',{'If-Match':tag,'Idempotency-Key':'delete-a'}),changeState(id,'delete',{'If-Match':tag,'Idempotency-Key':'delete-b'})]);
+  assert.deepEqual(results.map(x=>x.status).sort(),[200,412]);
+  const deletedTag=results.find(x=>x.status===200).headers.get('ETag');const before=effects(db);
+  db.exec("CREATE TRIGGER synthetic_restore_failure BEFORE INSERT ON outbox_events WHEN NEW.event_type='link.restore' BEGIN SELECT RAISE(ABORT,'fixture rollback'); END");
+  await problem(await changeState(id,'restore',{'If-Match':deletedTag}),500,'unexpected_failure');
+  assert.deepEqual(effects(db),before);assert.equal(db.prepare('SELECT status FROM links').get().status,'deleted');
+  assert.equal(db.prepare('SELECT enabled FROM public_urls').get().enabled,0);
+  db.exec('DROP TRIGGER synthetic_restore_failure');
+  const pair=await Promise.all([changeState(id,'restore',{'If-Match':deletedTag,'Idempotency-Key':'restore-a'}),changeState(id,'restore',{'If-Match':deletedTag,'Idempotency-Key':'restore-b'})]);
+  assert.deepEqual(pair.map(x=>x.status).sort(),[200,412]);assert.deepEqual(effects(db),[1,1,3,3,3,3]);
+});
+
+test('restore assertion expiry before final batch completion rolls back reservation and all effects',async t=>{
+  let exp=null;
+  const {db,post,changeState}=setup(t,{permissions:allLinkPermissions,async beforeStatement(sql){if(exp!==null&&sql.startsWith('INSERT INTO idempotency_keys'))await waitExpiry(exp);}});
+  const made=await post();const {id}=await made.json();const deleted=await changeState(id,'delete',{'If-Match':made.headers.get('ETag')});
+  const before=effects(db),reserved=reservations(db);
+  const deletedTag=deleted.headers.get('ETag');exp=soon();const jwt=await signed({expires:exp});
+  await problem(await changeState(id,'restore',{'If-Match':deletedTag},jwt),401,'access_required');
+  assert.deepEqual(effects(db),before);assert.deepEqual(reservations(db),reserved);
+  assert.equal(db.prepare('SELECT revision FROM links').get().revision,2);assert.equal(db.prepare('SELECT enabled FROM public_urls').get().enabled,0);
+  exp=null;assert.equal((await changeState(id,'restore',{'If-Match':deletedTag},await signed())).status,200);
+  assert.deepEqual(effects(db),[1,1,3,3,3,3]);
 });

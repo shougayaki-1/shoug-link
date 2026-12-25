@@ -24,6 +24,9 @@ export class CoreError extends Error {
 }
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
 const DAY_MS = 86_400_000;
+const adminPermissions:Readonly<Record<string,string>>={
+  'admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
+};
 
 function uuidV7(now: number) {
   const b = crypto.getRandomValues(new Uint8Array(16));
@@ -69,14 +72,15 @@ export class CoreLinks {
 
   private async replay(scope: Scope | AdminCreateScope, operation: string, hash: string, now: number) {
     const proof = 'accessOwner' in scope ? scope.accessOwner : undefined;
-    if(proof)requireCurrentOwner(proof);
+    const permission=adminPermissions[operation];
+    if(proof){requireCurrentOwner(proof);if(!permission)throw new CoreError('forbidden');}
     const accessCondition = proof ? `AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)
-      ${operation === 'admin-v1-edit' ? "AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')" : ''}` : '';
+      ${operation !== 'admin-v1-create' ? "AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')" : ''}` : '';
     const previous = await this.first<{request_hash: string; response_json: string}>(`SELECT i.request_hash,i.response_json FROM idempotency_keys i
       JOIN principals a ON a.id=i.principal_id AND a.enabled=1
       WHERE principal_id=? AND operation=? AND key=? AND expires_at>? ${accessCondition}`,
-    scope.actorId, operation, scope.idempotencyKey, now, ...(proof ? [proof.issuer,proof.subject,proof.expiresAtSeconds,operation==='admin-v1-edit'?'links:update':'links:create'] : []));
+    scope.actorId, operation, scope.idempotencyKey, now, ...(proof ? [proof.issuer,proof.subject,proof.expiresAtSeconds,permission!] : []));
     if(proof)requireCurrentOwner(proof);
     if (!previous) return null;
     if (previous.request_hash !== hash) throw new CoreError('idempotency-conflict');
@@ -255,6 +259,81 @@ export class CoreLinks {
       const won=await this.replay(scope,operation,hash,now);if(won)return won;
       throw error;
     }
+  }
+
+  /** Dedicated external transitions preserve the established logical-delete
+   * reservation semantics, but repeat the exact authenticated owner,
+   * operation-specific permission, read grant and expiry in the D1 CAS. */
+  async adminTransition(scope:AdminCreateScope,op:'delete'|'restore',id:string,revision:number):Promise<LinkResult> {
+    requireCurrentOwner(scope.accessOwner);
+    if(!Number.isSafeInteger(revision)||revision<1||revision===Number.MAX_SAFE_INTEGER||
+       (op!=='delete'&&op!=='restore'))throw new CoreError('invalid-input');
+    const now=Date.now(),operation=op==='delete'?'admin-v1-delete':'admin-v1-restore';
+    const deleting=op==='delete';
+    const permission=deleting?'links:delete':'links:restore';
+    const accessCondition=`a.id=? AND a.enabled=1 AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
+      AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)
+      AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')`;
+    const accessValues=[scope.actorId,scope.accessOwner.issuer,scope.accessOwner.subject,scope.accessOwner.expiresAtSeconds,permission];
+    const authorized=()=>this.first(`SELECT 1 FROM principals a WHERE ${accessCondition}`,...accessValues);
+    if(!await authorized())throw new CoreError('forbidden');
+    const hash=await this.digest(scope,[id,revision]);
+    const replay=await this.replay(scope,operation,hash,now);if(replay)return replay;
+    const old=await this.first<{id:string;domain_id:string;normalized_slug:string;hostname:string;revision:number;status:string;
+      destination_url:string;deleted_from_status:'active'|'paused'|null;deleted_at:number|null;primary_deleted_at:number|null;enabled:number}>(
+      `SELECT p.id,p.domain_id,p.normalized_slug,d.hostname,l.revision,l.status,l.destination_url,
+        l.deleted_from_status,l.deleted_at,p.deleted_at AS primary_deleted_at,p.enabled
+      FROM public_urls p JOIN links l ON l.id=p.link_id JOIN domains d ON d.id=p.domain_id
+      WHERE l.id=? AND p.is_primary=1 AND EXISTS(SELECT 1 FROM principals a WHERE ${accessCondition})`,id,...accessValues);
+    if(!old){if(!await authorized())throw new CoreError('forbidden');throw new CoreError('not-found');}
+    if(old.revision!==revision||(deleting?old.status==='deleted':old.status!=='deleted')){
+      const won=await this.replay(scope,operation,hash,now);if(won)return won;
+      if(!await authorized())throw new CoreError('forbidden');
+      throw new CoreError('stale');
+    }
+    if(old.hostname.length>253||!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(old.hostname))
+      throw new CoreError('ineligible');
+    // Deleted rows are only restored to their exact captured active/paused
+    // state. Invalid reservation linkage or provenance never creates a new URL.
+    const prior=deleting?old.status:old.deleted_from_status;
+    if(prior!=='active'&&prior!=='paused')throw new CoreError('ineligible');
+    if(deleting?(old.enabled!==1||old.deleted_at!==null||old.primary_deleted_at!==null||old.deleted_from_status!==null):
+      (old.enabled!==0||old.deleted_at===null||old.primary_deleted_at!==old.deleted_at))throw new CoreError('ineligible');
+    // Deletion remains possible even if the old destination or domain is no
+    // longer eligible; restore must never reactivate a known self loop.
+    const host=deleting?null:new URL(normalizeDestination(old.destination_url)).hostname.replace(/\.$/,'');
+    if(host!==null&&await this.first('SELECT id FROM domains WHERE hostname=?',host))throw new CoreError('invalid-input');
+    const link:LinkResult={id,publicUrlId:old.id,domainId:old.domain_id,slug:old.normalized_slug,domainHostname:old.hostname,
+      revision:revision+1,status:deleting?'deleted':prior,updatedAt:now};
+    try{
+      requireCurrentOwner(scope.accessOwner);
+      const changed=await this.execute([
+        this.s(`UPDATE links SET deleted_from_status=CASE WHEN ?=1 THEN status ELSE NULL END,
+          status=?,deleted_at=?,updated_at=?,revision=revision+1
+          WHERE id=? AND revision=? AND status=? AND deleted_at IS ? AND deleted_from_status IS ?
+          AND (?=1 OR destination_url=?)
+          AND EXISTS(SELECT 1 FROM principals a WHERE ${accessCondition})
+          AND EXISTS(SELECT 1 FROM public_urls p JOIN domains d ON d.id=p.domain_id
+            WHERE p.link_id=links.id AND p.id=? AND p.is_primary=1 AND p.enabled=? AND p.deleted_at IS ?
+              AND d.id=? AND d.hostname=? AND (?=1 OR (d.status='active' AND d.verified_at IS NOT NULL)))
+          AND (?=1 OR NOT EXISTS(SELECT 1 FROM domains WHERE hostname=?))`,
+          deleting?1:0,link.status,deleting?now:null,now,id,revision,old.status,old.deleted_at,old.deleted_from_status,deleting?1:0,old.destination_url,
+          ...accessValues,old.id,old.enabled,old.primary_deleted_at,old.domain_id,old.hostname,deleting?1:0,deleting?1:0,host),
+        this.s('UPDATE public_urls SET enabled=?,deleted_at=? WHERE id=? AND changes()=1',deleting?0:1,deleting?now:null,old.id),
+        ...this.effects(scope,op,link,uuidV7(now),hash,now,null,operation,true),
+      ],0,[1,2,3,4,6]);
+      requireCurrentOwner(scope.accessOwner);
+      if(!changed){
+        if(!await authorized())throw new CoreError('forbidden');
+        const won=await this.replay(scope,operation,hash,now);if(won)return won;
+        const latest=await this.first<{revision:number;status:string}>(`SELECT l.revision,l.status FROM links l WHERE l.id=?
+          AND EXISTS(SELECT 1 FROM principals a WHERE ${accessCondition})`,id,...accessValues);
+        if(!latest)throw new CoreError('not-found');
+        if(latest.revision!==revision||latest.status!==old.status)throw new CoreError('stale');
+        throw new CoreError('ineligible');
+      }
+      return link;
+    }catch(error){const won=await this.replay(scope,operation,hash,now);if(won)return won;throw error;}
   }
 
   async transition(scope: Scope, op: 'delete' | 'restore', id: string, revision: number): Promise<LinkResult> {

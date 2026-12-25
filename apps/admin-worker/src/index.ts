@@ -5,7 +5,7 @@ import type { AccessOwner, CoreD1, Statement } from '@shoug-link/core-db';
 import type { AdminProblem } from '@shoug-link/admin-contract';
 import { accessKeys, validAccessConfig, verifyOwnerAssertion } from './access.js';
 import type { AccessConfig } from './access.js';
-import { createInput, editSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
+import { createInput, mutationSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
 export { openapi };
 
 const API = '/api/v1';
@@ -15,7 +15,7 @@ const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosnif
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
 type ApiContext = { requestId: string; owner: AccessOwner };
-type OwnerAction = 'links:read' | 'links:create' | 'links:update';
+type OwnerAction = 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
 type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
 type LinkStatus = 'active' | 'paused' | 'deleted';
@@ -217,6 +217,25 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
       status:receipt.status,revision:receipt.revision,created_at:receipt.updatedAt},201);
   });
 
+  // A mutation receipt points to an immutable version, not the possibly
+  // changed current row. Both operation and independent read authority must
+  // still belong to this exact actor before returning the stored settings.
+  const mutationResponse=async(requestId:string,owner:AccessOwner,actorId:string,
+    action:'links:update'|'links:delete'|'links:restore',changeType:'edit'|'delete'|'restore',
+    receipt:Awaited<ReturnType<CoreLinks['edit']>>)=>{
+    const row=await db.prepare(`SELECT v.snapshot_json,l.created_at FROM link_versions v JOIN links l ON l.id=v.link_id
+      WHERE v.link_id=? AND v.version=? AND v.change_type=? AND EXISTS(SELECT 1 FROM principals a WHERE ${principalFilter} AND a.id=?
+        AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read'))`)
+      .bind(receipt.id,receipt.revision,changeType,owner.issuer,owner.subject,owner.expiresAtSeconds,action,actorId)
+      .first<{snapshot_json:string;created_at:number}>();
+    if(!row)return problem(requestId,'forbidden',`links_${action.split(':')[1]}_denied`);
+    const snapshot=mutationSnapshot.safeParse(JSON.parse(row.snapshot_json));
+    if(!snapshot.success||!receipt.domainHostname||snapshot.data.status!==receipt.status||snapshot.data.domainId!==receipt.domainId||
+        snapshot.data.slug!==receipt.slug)throw new Error('Invalid mutation receipt');
+    return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:snapshot.data.destinationUrl,
+      status:receipt.status,revision:receipt.revision,created_at:row.created_at},200,{title:snapshot.data.title,description:snapshot.data.description});
+  };
+
   app.patch(`${API}/links/:id`,async c=>{
     const requestId=c.get('requestId'),owner=c.get('owner');
     const actor=await principal(owner,'links:update');
@@ -234,19 +253,27 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     const input=updateInput.safeParse(await readBody(c.req.raw));
     if(!input.success)return problem(requestId,'input','invalid_link');
     const receipt=await core.edit({actorId:actor.id,idempotencyKey,accessOwner:owner,requestId},id.data,revision,input.data);
-    // No URL or metadata is retained in the idempotency receipt. Read the
-    // specific immutable version, rechecking both grants and the fixed owner.
-    const row=await db.prepare(`SELECT v.snapshot_json,l.created_at FROM link_versions v JOIN links l ON l.id=v.link_id
-      WHERE v.link_id=? AND v.version=? AND v.change_type='edit' AND EXISTS(SELECT 1 FROM principals a WHERE ${principalFilter} AND a.id=?
-        AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read'))`)
-      .bind(receipt.id,receipt.revision,owner.issuer,owner.subject,owner.expiresAtSeconds,'links:update',actor.id).first<{snapshot_json:string;created_at:number}>();
-    if(!row)return problem(requestId,'forbidden','links_update_denied');
-    const snapshot=editSnapshot.safeParse(JSON.parse(row.snapshot_json));
-    if(!snapshot.success||!receipt.domainHostname||snapshot.data.status!==receipt.status||snapshot.data.domainId!==receipt.domainId||
-        snapshot.data.slug!==receipt.slug)throw new Error('Invalid edit receipt');
-    return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:snapshot.data.destinationUrl,
-      status:receipt.status,revision:receipt.revision,created_at:row.created_at},200,{title:snapshot.data.title,description:snapshot.data.description});
+    return mutationResponse(requestId,owner,actor.id,'links:update','edit',receipt);
   });
+
+  const transition=async(request:Request,requestId:string,owner:AccessOwner,rawId:string,op:'delete'|'restore')=>{
+    const action=op==='delete'?'links:delete':'links:restore';
+    const actor=await principal(owner,action);
+    if(!actor||(await principal(owner,'links:read'))?.id!==actor.id)return problem(requestId,'forbidden',`links_${op}_denied`);
+    const id=linkId.safeParse(rawId);
+    if(!id.success)return problem(requestId,'missing','not_found');
+    const match=request.headers.get('if-match');
+    if(match===null)return problem(requestId,'precondition','if_match_required');
+    const revision=parseRevision(match,id.data);
+    if(revision===null)return problem(requestId,'stale','revision_mismatch');
+    const idempotencyKey=request.headers.get('idempotency-key')??'';
+    if(!IDEMPOTENCY_KEY.test(idempotencyKey))return problem(requestId,'invalid','idempotency_key_required');
+    if(request.body!==null||new URL(request.url).search)return problem(requestId,'invalid','unexpected_body_or_query');
+    const receipt=await core.adminTransition({actorId:actor.id,idempotencyKey,accessOwner:owner,requestId},op,id.data,revision);
+    return mutationResponse(requestId,owner,actor.id,action,op,receipt);
+  };
+  app.delete(`${API}/links/:id`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'delete'));
+  app.post(`${API}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 
   app.onError((error,c) => {
     const requestId = c.get('requestId') ?? crypto.randomUUID();
@@ -254,7 +281,8 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     if (error instanceof CoreError) {
       switch (error.code) {
         case 'auth-expired':return problem(requestId,'auth','access_required');
-        case 'forbidden':return problem(requestId,'forbidden',c.req.method==='PATCH'?'links_update_denied':'links_create_denied');
+        case 'forbidden':return problem(requestId,'forbidden',c.req.method==='PATCH'?'links_update_denied':
+          c.req.method==='DELETE'?'links_delete_denied':c.req.path.endsWith('/restore')?'links_restore_denied':'links_create_denied');
         case 'not-found':return problem(requestId,'missing','not_found');
         case 'stale':return problem(requestId,'stale','revision_mismatch');
         case 'not-editable':return problem(requestId,'conflict','link_deleted');

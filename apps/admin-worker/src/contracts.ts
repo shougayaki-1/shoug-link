@@ -20,7 +20,7 @@ export const listInput = z.strictObject({
   status:z.enum(['active','paused','deleted']).optional(),domainId:linkId.optional(),
   cursor:z.string().min(1).max(140).optional(),
 });
-export const editSnapshot = z.object({destinationUrl:z.url(),status:z.enum(['active','paused']),
+export const mutationSnapshot = z.object({destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
   title:z.string(),description:z.string().nullable(),domainId:linkId,slug:z.string()});
 const link = z.strictObject({
   id:linkId, shortUrl:z.url(), slug:z.string(), destinationUrl:z.url(),
@@ -39,8 +39,17 @@ const failure = (description: string) => ({description, content:{'application/pr
   schema:z.toJSONSchema(problem, {target:'draft-2020-12'}),
 }}});
 const etag = {description:'Strong opaque revision tag.', schema:{type:'string'}};
+const transitionParams=[{name:'id',in:'path',required:true,schema:z.toJSONSchema(linkId)},
+  {name:'If-Match',in:'header',required:true,schema:{type:'string'},description:'Strong ETag from authorized read; wildcard is not allowed'},
+  {name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}];
 const authFailures = {'401':failure('Authentication required'), '403':failure('Permission missing'),
   '500':failure('Internal failure'), '503':failure('Temporarily unavailable')};
+const transitionResponses={
+  '200':{description:'Applied (or original authorized revision replayed)',content:json(detailedLink),headers:{ETag:etag}},
+  ...authFailures,'400':failure('Invalid request or unexpected request body/query'),'404':failure('Link not found'),
+  '409':failure('Idempotency conflict'),'412':failure('Stale revision or incompatible current state'),
+  '422':failure('Ineligible reservation, domain or input'),'428':failure('If-Match required'),
+};
 export const openapi = {
   openapi:'3.1.0', info:{title:'Shoug Link Admin API',version:'0.1.0-draft'}, servers:[{url:'/api/v1'}],
   components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
@@ -71,6 +80,10 @@ export const openapi = {
         ...authFailures,'400':failure('Invalid request'),'404':failure('Link not found'),'409':failure('Conflict'),
         '412':failure('Stale or invalid revision tag'),'413':failure('Request body too large'),'415':failure('Unsupported request media type'),
         '422':failure('Invalid input'),'428':failure('If-Match required')},
-    }},
+    },delete:{operationId:'deleteLink',summary:'Logically delete a link while preserving its URL reservation',
+      description:'No request body or query. Requires separate delete and read permissions.',parameters:transitionParams,responses:transitionResponses}},
+    '/links/{id}/restore':{post:{operationId:'restoreLink',summary:'Restore the exact preserved logical deletion',
+      description:'No request body or query. Requires separate restore and read permissions; restores original active/paused state.',
+      parameters:transitionParams,responses:transitionResponses}},
   },
 };
