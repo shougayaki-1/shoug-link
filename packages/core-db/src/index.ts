@@ -7,10 +7,12 @@ export interface CoreD1 {
   prepare(sql: string): Statement;
   batch(statements: Statement[]): Promise<Array<{success: boolean; meta: {changes: number}}>>;
 }
-export type Scope = { actorId: string; idempotencyKey: string };
-export type CreateLink = { domainId: string; destinationUrl: string; slug?: string; title?: string; description?: string };
-type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: string; revision: number; status: 'active' | 'paused' | 'deleted'; updatedAt: number };
-type Failure = 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict';
+export type AccessOwner = { issuer: string; subject: string };
+export type Scope = { actorId: string; idempotencyKey: string; requestId?: string };
+export type AdminCreateScope = Scope & { accessOwner: AccessOwner };
+export type CreateLink = { domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
+type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: string; revision: number; status: 'active' | 'paused' | 'deleted'; updatedAt: number; domainHostname?: string };
+type Failure = 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden';
 export class CoreError extends Error {
   constructor(readonly code: Failure) { super(code); }
 }
@@ -40,7 +42,7 @@ function normalizeSlug(value: string) {
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(value)) throw new CoreError('invalid-input');
   return value.toLowerCase();
 }
-function normalizeDestination(value: string) {
+export function normalizeDestination(value: string) {
   if (value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value)) throw new CoreError('invalid-input');
   let url: URL;
   try { url = new URL(value); } catch { throw new CoreError('invalid-input'); }
@@ -59,11 +61,14 @@ export class CoreLinks {
   private s(sql: string, ...args: Value[]) { return this.db.prepare(sql).bind(...args); }
   private first<T>(sql: string, ...args: Value[]) { return this.s(sql, ...args).first<T>(); }
 
-  private async replay(scope: Scope, operation: string, hash: string, now: number) {
+  private async replay(scope: Scope | AdminCreateScope, operation: string, hash: string, now: number) {
+    const proof = 'accessOwner' in scope ? scope.accessOwner : undefined;
+    const accessCondition = proof ? `AND a.type='owner' AND a.external_issuer=? AND a.external_subject=?
+      AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:create')` : '';
     const previous = await this.first<{request_hash: string; response_json: string}>(`SELECT i.request_hash,i.response_json FROM idempotency_keys i
       JOIN principals a ON a.id=i.principal_id AND a.enabled=1
-      WHERE principal_id=? AND operation=? AND key=? AND expires_at>?`,
-    scope.actorId, operation, scope.idempotencyKey, now);
+      WHERE principal_id=? AND operation=? AND key=? AND expires_at>? ${accessCondition}`,
+    scope.actorId, operation, scope.idempotencyKey, now, ...(proof ? [proof.issuer,proof.subject] : []));
     if (!previous) return null;
     if (previous.request_hash !== hash) throw new CoreError('idempotency-conflict');
     return JSON.parse(previous.response_json) as LinkResult;
@@ -78,7 +83,7 @@ export class CoreLinks {
       scope.actorId, operation, scope.idempotencyKey, now);
   }
   private effects(scope: Scope, op: 'create' | 'delete' | 'restore', link: LinkResult, versionId: string, hash: string,
-    now: number, restoredFrom: number | null) {
+    now: number, restoredFrom: number | null, idempotencyOperation: string = op) {
     const event = 'link.' + op;
     // link_versions is the per-batch anchor: if its guarded INSERT was a no-op, all effects are no-ops.
     return [
@@ -86,13 +91,13 @@ export class CoreLinks {
         SELECT ?,l.id,l.revision,${SNAPSHOT},1,?,?,?, ?,?
         FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 WHERE l.id=? AND changes()=1`,
       versionId, op, event, scope.actorId, restoredFrom, now, link.id),
-      this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,created_at)
-        SELECT ?,?,?,?,'applied',? FROM link_versions WHERE id=?`, uuidV7(now), scope.actorId, event, link.id, now, versionId),
+      this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,request_id,created_at)
+        SELECT ?,?,?,?,'applied',?,? FROM link_versions WHERE id=?`, uuidV7(now), scope.actorId, event, link.id, scope.requestId ?? null, now, versionId),
       this.s(`INSERT INTO outbox_events(id,event_type,resource_id,payload_json,created_at)
         SELECT ?,?,?,json_object('schemaVersion',1,'linkId',?,'revision',?),? FROM link_versions WHERE id=?`, uuidV7(now), event, link.id, link.id, link.revision, now, versionId),
       this.s(`INSERT INTO idempotency_keys(principal_id,operation,key,request_hash,response_json,expires_at)
         SELECT ?,?,?,?,?,? FROM link_versions WHERE id=?`,
-      scope.actorId, op, scope.idempotencyKey, hash, JSON.stringify(link), now+DAY_MS, versionId),
+      scope.actorId, idempotencyOperation, scope.idempotencyKey, hash, JSON.stringify(link), now+DAY_MS, versionId),
     ];
   }
   private async execute(statements: Statement[], changedIndex: number, expected: number[]) {
@@ -103,37 +108,54 @@ export class CoreLinks {
     if (changed !== 1 || expected.some(i => results[i]?.meta.changes !== 1)) throw new Error('Core D1 effect mismatch');
     return true;
   }
-  async create(scope: Scope, incoming: CreateLink): Promise<LinkResult> {
+  async create(scope: Scope | AdminCreateScope, incoming: CreateLink): Promise<LinkResult> {
     const now = Date.now();
+    const proof = 'accessOwner' in scope ? scope.accessOwner : undefined;
+    const operation = proof ? 'admin-v1-create' : 'create';
+    const accessCondition = proof ? `AND a.type='owner' AND a.external_issuer=? AND a.external_subject=?
+      AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:create')` : '';
+    const accessValues = proof ? [proof.issuer,proof.subject] : [];
     const url = normalizeDestination(incoming.destinationUrl);
     const title = incoming.title?.trim() ?? '';
     const description = incoming.description ?? null;
     if (title.length > 512 || (description?.length ?? 0) > 4096) throw new CoreError('invalid-input');
     const customSlug = incoming.slug === undefined ? null : normalizeSlug(incoming.slug);
     const hash = await this.digest(scope, [incoming.domainId,url,title,description,customSlug]);
-    const replay = await this.replay(scope, 'create', hash, now);
+    const replay = await this.replay(scope, operation, hash, now);
     if (replay) return replay;
+    const domain = await this.first<{id: string; hostname: string}>(`SELECT id,hostname FROM domains
+      WHERE status='active' AND verified_at IS NOT NULL AND (CASE WHEN ? IS NULL THEN is_default=1 ELSE id=? END)`,
+      incoming.domainId ?? null, incoming.domainId ?? null);
+    if (!domain || domain.hostname.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(domain.hostname)) {
+      throw new CoreError('ineligible');
+    }
     const destinationHost = new URL(url).hostname.replace(/\.$/, '');
     if (await this.first('SELECT id FROM domains WHERE hostname=?', destinationHost)) throw new CoreError('invalid-input');
     for (let attempt = 0; attempt < (customSlug === null ? 6 : 1); attempt++) {
       const slug = customSlug ?? randomSlug();
-      const link: LinkResult = {id: uuidV7(now), publicUrlId: uuidV7(now), domainId: incoming.domainId, slug, revision: 1, status: 'active', updatedAt: now};
+      const link: LinkResult = {id: uuidV7(now), publicUrlId: uuidV7(now), domainId: domain.id, slug, revision: 1, status: 'active', updatedAt: now, domainHostname: domain.hostname};
       try {
         const changed = await this.execute([
-          this.guardKey(scope, 'create', now),
+          proof ? this.s(`DELETE FROM idempotency_keys WHERE principal_id=? AND operation=? AND key=? AND expires_at<=?
+            AND EXISTS (SELECT 1 FROM principals a WHERE a.id=? AND a.enabled=1 ${accessCondition})`,
+            scope.actorId, operation, scope.idempotencyKey, now, scope.actorId, ...accessValues) : this.guardKey(scope, operation, now),
           this.s(`INSERT INTO links(id,destination_url,title,description,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at)
             SELECT ?,?,?,?,'active',302,0,'discard',1,?,? FROM domains d JOIN principals a ON a.id=? AND a.enabled=1
-            WHERE d.id=? AND d.status='active' AND d.verified_at IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?)`,
-          link.id, url, title, description, now, now, scope.actorId, incoming.domainId, destinationHost),
+            WHERE d.id=? AND d.hostname=? AND d.status='active' AND d.verified_at IS NOT NULL
+            AND (? IS NOT NULL OR d.is_default=1) AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?) ${accessCondition}`,
+          link.id, url, title, description, now, now, scope.actorId, domain.id, domain.hostname, incoming.domainId ?? null, destinationHost, ...accessValues),
           this.s(`INSERT INTO public_urls(id,link_id,domain_id,normalized_slug,is_primary,enabled,created_at)
             SELECT ?,?,?,?,1,1,? WHERE changes()=1`,link.publicUrlId,link.id,link.domainId,slug,now),
-          ...this.effects(scope, 'create', link, uuidV7(now), hash, now, null),
+          ...this.effects(scope, 'create', link, uuidV7(now), hash, now, null, operation),
         ], 1, [2,3,4,5,6]);
-        if (!changed) throw new CoreError('ineligible');
+        if (!changed) {
+          if (proof && !await this.first(`SELECT 1 FROM principals a WHERE a.id=? AND a.enabled=1 ${accessCondition}`,
+            scope.actorId, ...accessValues)) throw new CoreError('forbidden');
+          throw new CoreError('ineligible');
+        }
         return link;
       } catch (error) {
-        const won = await this.replay(scope,'create',hash,now);
+        const won = await this.replay(scope, operation, hash, now);
         if (won) return won;
         // Retry and classify only the reservation uniqueness constraint; unrelated provider errors propagate.
         if (!(error instanceof Error) || !error.message.includes('UNIQUE constraint failed: public_urls.domain_id, public_urls.normalized_slug')) throw error;
