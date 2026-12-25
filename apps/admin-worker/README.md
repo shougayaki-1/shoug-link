@@ -1,6 +1,8 @@
 # 管理API Workers側（#6、Draft）
 
 - `POST /api/v1/links`: 認可を通った `destinationUrl` を短縮リンクとして保存します。省略時は確認済み既定ドメイン、指定時は確認済みドメインのみ選択します。`Idempotency-Key` が必須で、同じ主体・操作・正規化済み入力は24時間以内に元の応答を返します。予約・履歴・監査・Outbox・冪等記録はCoreの同じバッチです。宛先は冪等記録に複製しません。
+- `GET /api/v1/links`: 現在も `links:read` がある本人だけが新規作成日時降順（同時刻はUUIDv7降順）で最大50件、`limit` 1–200、`cursor`で続き、`q`（タイトル・slug・宛先の文字列部分一致）、`status`、`domainId`の任意絞り込みを利用します。通常は削除済みを除外し、`status=deleted` だけでゴミ箱を選びます。カーソルは選択条件のダイジェスト付きで、条件を変更すると再検索が必要。件数・検索対象の推測、無権限を空の成功として返す処理はありません。一覧項目にタイトル、説明、個別ETagを含めます。フォルダ・タグ・任意ソート・ヘルスは後続仕様です。
+- `PATCH /api/v1/links/:id`: `links:update` と設定を返すための `links:read` が独立して必要。`destinationUrl`、`title`、`description`（明示nullでクリア）、`status`（active/pausedのみ、削除済みは復元の別経路）に限定。強い対象IDと版のETagによる `If-Match` 未指定428、不正・古い版412、競合409、同一 `Idempotency-Key` と正規化された変更は24時間以内に元の版の結果を返します。新しいURL予約・付け替え・削除・復元は行いません。元の既存GET/POSTの最小response形は維持し、PATCH結果はタイトル/説明を追加。冪等記録にURL・設定値を複製せず、正規の不変版履歴から現在の権限で読み戻します。権限を失った場合は結果を推定・開示しません。
 - `GET /api/v1/links/:id`: 別個の閲覧権限を持つ所有者だけが、保存された1件を読み戻せます。作成・取得は `Cache-Control: no-store` と改訂版の強いETagを返します。HonoルートとOpenAPI 3.1の作成入力は同じZod定義です。エラーは先行するadmin-contractの型と互換です。
 - 入口は外部用のBearer経路だけです。Cloudflare Accessで受け付ける不透明トークンと、Workerが独立検証するアプリJWTを区別します。Workerの `ctx.access.aud` も固定のAdmin audienceに一致しなければ拒否します。署名鍵は固定の設定済みAccessチームからのみ取得し、設定済みAdminオリジン・発行元・単一のAdmin audience・有効期限を検証します。署名済みの `sub` は設定済みの単一所有者 (`ACCESS_OWNER_SUBJECT`) に固定し、Coreの有効な `owner` と操作別権限も照合します。認証情報をクエリや本文では受け取りません。Cookieを使う内部API、Service Token、MCPからの呼出しは未接続です。
 - 未設定・既定OFFです。この変更はCloudflareルート、環境値、シークレット、アカウント、DB割当、初期権限を作成しません。権限migrationにも初期値はありません。#2でAdmin本人の発行元・audience・subject・失効、プレビュー迂回防止、OIDCのみの許可方針、資格情報を分離したデプロイを実証し、別途承認を得るまでは有効化しません。2026年11月時点の[公式仕様](https://developers.cloudflare.com/workers/configuration/cloudflare-access/#ctxaccess-limitations)上、Static AssetsのRouter経由とService Bindingでは `ctx.access` が引き継がれません。#2でAdmin APIがAccessを経て直接Workerを起動できる構成を確認するまでは停止し、ヘッダーによる代替は採用しません。Workerが試験なしでOAuthトークンの失効を検出できるとはみなしません。
@@ -9,6 +11,6 @@
 
 `pnpm check` で、Hono実リクエスト → 合成鍵による署名検証 → メモリーSQLiteのCoreトランザクション → 読戻しを検証します。合成鍵・ドメイン・架空データのみ。JOSEのローカルキー取得はテスト用関数としてテストから注入しており、HTTP入力では選べません。通常Workerは設定済みAccessチームのJWKS以外を使いません。
 
-残作業: 一覧・編集・削除・復元のHTTP経路、If-Match 412/428、TypeScript SDK、Cookie＋CSRF内部ルートとUIの接続。リクエスト制限・実D1・隔離Access経路はリリース前に別途確認します。これは#6の完了ではありません。
+残作業: 削除・復元のHTTP経路、TypeScript SDK、Cookie＋CSRF内部ルートとUIの接続、全一覧フィルタと詳細構成の拡張。リクエスト制限・実D1・隔離Access経路はリリース前に別途確認します。これは#6の完了ではありません。
 
 一次資料: [Access JWTの検証](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)、[D1のbatch](https://developers.cloudflare.com/d1/worker-api/d1-database/)、[Honoルートのテスト](https://hono.dev/docs/guides/testing)。

@@ -38,6 +38,7 @@ function setup(t, opts={}) {
     constructor(sql, args=[]) {this.sql=sql;this.args=args;}
     bind(...args) {return new Stmt(this.sql,args);}
     async first() {return db.prepare(this.sql).get(...this.args) ?? null;}
+    async all() {opts.beforeList?.(db);return {success:true,results:db.prepare(this.sql).all(...this.args)};}
   }
   const app = createExternalAdminApi(opts.config ?? config, {
     prepare(sql) {return new Stmt(sql);},
@@ -56,7 +57,9 @@ function setup(t, opts={}) {
     app.request(requestUrl,{method:'POST',body:typeof body === 'string' ? body : JSON.stringify(body),headers:{...auth(jwt),
       'Content-Type':'application/json','Idempotency-Key':'create-key-1',...headers}});
   const get = (path, jwt=assertion) => app.request(hostname+path,{headers:auth(jwt)});
-  return {db,app,post,get,batches:()=>batches};
+  const patch=(id,body,headers={},jwt=assertion)=>app.request(`${hostname}/links/${id}`,{method:'PATCH',
+    body:JSON.stringify(body),headers:{...auth(jwt),'Content-Type':'application/json','Idempotency-Key':'edit-key-1',...headers}});
+  return {db,app,post,get,patch,batches:()=>batches};
 }
 
 const effects = db => ['links','public_urls','link_versions','audit_logs','outbox_events','idempotency_keys']
@@ -184,10 +187,136 @@ test('Structured provider and transaction failures do not expose raw exceptions'
   assert.deepEqual(effects(db),[0,0,0,0,0,0]);
 });
 
-test('OpenAPI describes only the two implemented routes and shares the request schema',()=>{
+test('OpenAPI describes only implemented list/create/read/update and shares request schemas',()=>{
   assert.equal(openapi.openapi,'3.1.0');
   assert.deepEqual(Object.keys(openapi.paths),['/links','/links/{id}']);
+  assert.ok(openapi.paths['/links'].get.responses['200']);
+  const patchOperation=openapi.paths['/links/{id}'].patch;
+  assert.ok(patchOperation.responses['412']);assert.ok(patchOperation.responses['428']);
+  assert.ok(patchOperation.parameters.some(x=>x.name==='If-Match'&&x.required));
   const operation=openapi.paths['/links'].post;
   assert.deepEqual(operation.requestBody.content['application/json'].schema.required,['destinationUrl']);
   assert.equal(operation.responses['201'].headers.Location.schema.type,'string');
+});
+
+test('authorized bounded list, exact filters, stable same-timestamp continuation, no deleted by default',async t=>{
+  const {db,post,get}=setup(t);
+  const records=[];
+  for (const [i,input] of [
+    {destinationUrl:'https://example.test/a',title:'first Alpha',slug:'one'},
+    {destinationUrl:'https://example.test/b',title:'second Alpha',slug:'two'},
+    {destinationUrl:'https://example.test/c',title:'Beta',slug:'three',domainId:secondary},
+    {destinationUrl:'https://example.test/d',title:'Trash',slug:'four'},
+  ].entries()) {
+    const response=await post(input,{'Idempotency-Key':`create-${i}`});assert.equal(response.status,201);records.push(await response.json());
+  }
+  db.exec('UPDATE links SET created_at=1234567890');
+  db.prepare("UPDATE links SET status='deleted',deleted_at=123,deleted_from_status='active' WHERE id=?").run(records[3].id);
+  db.prepare('UPDATE public_urls SET enabled=0,deleted_at=123 WHERE link_id=?').run(records[3].id);
+  const before=effects(db);const page=await get('/links?limit=2');assert.equal(page.status,200);assert.equal(page.headers.get('Cache-Control'),'no-store');
+  const p=await page.json();assert.equal(p.items.length,2);assert.ok(p.nextCursor);
+  const p2=await(await get(`/links?limit=2&cursor=${encodeURIComponent(p.nextCursor)}`)).json();
+  assert.equal(p2.items.length,1);assert.equal(p2.nextCursor,null);
+  assert.deepEqual([...p.items,...p2.items].map(x=>x.id),records.slice(0,3).map(x=>x.id).sort().reverse());
+  for(const item of p.items)assert.equal(item.etag,`"sl-${item.id}-v1"`);
+  const filtered=await(await get('/links?q=alpha&limit=50')).json();assert.equal(filtered.items.length,2);
+  const domain=await(await get(`/links?domainId=${secondary}`)).json();assert.equal(domain.items[0].id,records[2].id);
+  const trash=await(await get('/links?status=deleted')).json();assert.deepEqual(trash.items.map(x=>x.id),[records[3].id]);
+  assert.deepEqual(await(await get('/links?q=absent')).json(),{items:[],nextCursor:null});
+  for(const query of ['limit=0','limit=201','limit=1&limit=2','q=a&q=b','sort=unknown','cursor=fake',`q=beta&cursor=${p.nextCursor}`]) {
+    const response=await get('/links?'+query);assert.equal(response.status,400);
+  }
+  assert.deepEqual(effects(db),before);
+});
+
+test('list default page is 50, explicit limit may be 200',async t=>{
+  const {db,get}=setup(t);
+  const insert=db.prepare(`INSERT INTO links(id,destination_url,title,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at)
+    VALUES (?,'https://example.test/a','Synthetic','active',302,0,'discard',1,123,123)`);
+  const reserve=db.prepare(`INSERT INTO public_urls(id,link_id,domain_id,normalized_slug,is_primary,enabled,created_at) VALUES(?,?,?,?,1,1,123)`);
+  for(let n=1;n<=51;n++){
+    const id=`10000000-0000-7000-8000-${String(n).padStart(12,'0')}`;
+    insert.run(id);reserve.run('reservation-'+n,id,primary,'item-'+n);
+  }
+  const first=await(await get('/links')).json();assert.equal(first.items.length,50);assert.ok(first.nextCursor);
+  const next=await(await get('/links?cursor='+first.nextCursor)).json();assert.equal(next.items.length,1);assert.equal(next.nextCursor,null);
+  assert.equal((await(await get('/links?limit=200')).json()).items.length,51);
+});
+
+test('list fixed Access owner and live read grant; denied is never empty success',async t=>{
+  let revoked=false;
+  const {db,get,post}=setup(t,{beforeList(db){if(revoked)db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");}});
+  assert.deepEqual(await(await get('/links')).json(),{items:[],nextCursor:null});
+  assert.equal((await post()).status,201);
+  await problem(await get('/links',await signed({subject:'not-an-owner'})),401,'access_required');
+  await problem(await get('/links',await signed({audience:'b'.repeat(64)})),401,'access_required');
+  revoked=true;await problem(await get('/links'),403,'links_read_denied');
+  assert.deepEqual(effects(db),[1,1,1,1,1,1]);
+});
+
+test('PATCH guarded revision, original immutable replay, no new URL reservation and no secret-bearing response copy',async t=>{
+  const {db,post,get,patch}=setup(t,{permissions:['links:create','links:read','links:update']});
+  const created=await post({...secretFree,title:'Original',description:'original note'});const old=await created.json();const tag=created.headers.get('ETag');
+  const body={destinationUrl:'https://example.test/new?value=synthetic-edit-secret',title:' New title ',description:null,status:'paused'};
+  const [first,replay]=await Promise.all([patch(old.id,body,{'If-Match':tag}),patch(old.id,body,{'If-Match':tag})]);
+  assert.equal(first.status,200);assert.equal(replay.status,200);const updated=await first.json();
+  assert.deepEqual(await replay.json(),updated);assert.equal(updated.revision,2);assert.equal(updated.title,'New title');assert.equal(updated.description,null);
+  assert.equal(updated.status,'paused');assert.equal(updated.shortUrl,old.shortUrl);assert.equal(updated.createdAt,old.createdAt);
+  assert.deepEqual(effects(db),[1,1,2,2,2,2]);
+  assert.equal(first.headers.get('ETag'),`"sl-${old.id}-v2"`);assert.equal(first.headers.get('Cache-Control'),'no-store');
+  const next=await patch(old.id,{title:'Another',status:'active'},{'If-Match':first.headers.get('ETag'),'Idempotency-Key':'edit-key-2'});
+  assert.equal(next.status,200);assert.equal((await next.json()).revision,3);
+  assert.deepEqual(await(await patch(old.id,body,{'If-Match':tag})).json(),updated);
+  await problem(await patch(old.id,{title:'different'},{'If-Match':tag}),409,'idempotency_conflict');
+  await problem(await patch(old.id,{title:'stale'},{'If-Match':tag,'Idempotency-Key':'stale-new'}),412,'revision_mismatch');
+  const versions=db.prepare('SELECT version,change_type,snapshot_json FROM link_versions ORDER BY version').all();
+  assert.deepEqual(versions.map(v=>v.change_type),['create','edit','edit']);
+  assert.equal(JSON.parse(versions[0].snapshot_json).title,'Original');assert.equal(JSON.parse(versions[1].snapshot_json).title,'New title');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_logs WHERE action='link.edit'").get().n,2);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM outbox_events WHERE event_type='link.edit'").get().n,2);
+  assert.ok(db.prepare("SELECT response_json FROM idempotency_keys WHERE operation='admin-v1-edit'").all().every(x=>!x.response_json.includes('synthetic-edit-secret')&&!x.response_json.includes('New title')));
+  const current=await get(`/links/${old.id}`);assert.equal(current.headers.get('ETag'),`"sl-${old.id}-v3"`);
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:update'");
+  await problem(await patch(old.id,body,{'If-Match':tag}),403,'links_update_denied');
+  assert.deepEqual(effects(db),[1,1,3,3,3,3]);
+});
+
+test('PATCH missing/unsafe tags, unsupported or empty mutation, loop and deleted state fail without side effects',async t=>{
+  const {db,post,patch}=setup(t,{permissions:['links:create','links:read','links:update']});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  await problem(await patch(id,{title:'x'}),428,'if_match_required');
+  for(const value of ['*',`W/${tag}`,`"sl-${secondary}-v1"`,'invalid'])await problem(await patch(id,{title:'x'},{'If-Match':value}),412,'revision_mismatch');
+  for(const value of [{},{slug:'other'},{status:'deleted'},{destinationUrl:'file:///etc/passwd'},{destinationUrl:'https://short.test/loop'},{destinationUrl:'https://u:p@example.test/a'}]) {
+    await problem(await patch(id,value,{'If-Match':tag}),422,'invalid_link');
+  }
+  assert.deepEqual(effects(db),[1,1,1,1,1,1]);
+  db.prepare("UPDATE links SET status='deleted',deleted_at=123,deleted_from_status='active' WHERE id=?").run(id);
+  db.prepare('UPDATE public_urls SET enabled=0,deleted_at=123 WHERE link_id=?').run(id);
+  await problem(await patch(id,{title:'x'},{'If-Match':tag}),409,'link_deleted');
+  assert.deepEqual(effects(db),[1,1,1,1,1,1]);
+});
+
+test('PATCH requires independent live read/update grants even at D1 mutation; fixed owner cannot be bypassed',async t=>{
+  let revoke=false;
+  const {db,post,patch}=setup(t,{permissions:['links:create','links:read','links:update'],beforeBatch(db){if(revoke)db.exec("DELETE FROM principal_permissions WHERE permission='links:update'");}});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  await problem(await patch(id,{title:'x'},{'If-Match':tag},await signed({subject:'another'})),401,'access_required');
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
+  await problem(await patch(id,{title:'x'},{'If-Match':tag}),403,'links_update_denied');
+  db.prepare('INSERT INTO principal_permissions VALUES(?,?,123)').run(actorId,'links:read');
+  revoke=true;await problem(await patch(id,{title:'x'},{'If-Match':tag}),403,'links_update_denied');
+  assert.deepEqual(effects(db),[1,1,1,1,1,1]);
+  assert.equal(db.prepare('SELECT revision FROM links').get().revision,1);
+});
+
+test('concurrent different edits allow one CAS; a late event failure rolls back all mutation effects',async t=>{
+  const {db,post,patch}=setup(t,{permissions:['links:create','links:read','links:update']});
+  const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
+  const responses=await Promise.all([patch(id,{title:'a'},{'If-Match':tag,'Idempotency-Key':'compete-a'}),patch(id,{title:'b'},{'If-Match':tag,'Idempotency-Key':'compete-b'})]);
+  assert.deepEqual(responses.map(x=>x.status).sort(),[200,412]);
+  assert.deepEqual(effects(db),[1,1,2,2,2,2]);
+  db.exec("CREATE TRIGGER synthetic_edit_outbox_failure BEFORE INSERT ON outbox_events WHEN NEW.event_type='link.edit' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END");
+  await problem(await patch(id,{title:'failed'},{'If-Match':`"sl-${id}-v2"`,'Idempotency-Key':'rollback'}),500,'unexpected_failure');
+  assert.deepEqual(effects(db),[1,1,2,2,2,2]);assert.equal(db.prepare('SELECT revision FROM links').get().revision,2);
+  assert.notEqual(db.prepare('SELECT title FROM links').get().title,'failed');
 });

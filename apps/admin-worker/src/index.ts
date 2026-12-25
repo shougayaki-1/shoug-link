@@ -1,11 +1,11 @@
 import { Hono } from 'hono';
 import type { JWTVerifyGetKey } from 'jose';
 import { CoreError, CoreLinks, normalizeDestination } from '@shoug-link/core-db';
-import type { AccessOwner, CoreD1 } from '@shoug-link/core-db';
+import type { AccessOwner, CoreD1, Statement } from '@shoug-link/core-db';
 import type { AdminProblem } from '@shoug-link/admin-contract';
 import { accessKeys, validAccessConfig, verifyOwnerAssertion } from './access.js';
 import type { AccessConfig } from './access.js';
-import { createInput, linkId, openapi } from './contracts.js';
+import { createInput, editSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
 export { openapi };
 
 const API = '/api/v1';
@@ -15,7 +15,9 @@ const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosnif
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
 type ApiContext = { requestId: string; owner: AccessOwner };
-type OwnerAction = 'links:read' | 'links:create';
+type OwnerAction = 'links:read' | 'links:create' | 'links:update';
+type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
+type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
 type LinkStatus = 'active' | 'paused' | 'deleted';
 type LinkRow = { id: string; slug: string; hostname: string; destination_url: string; status: LinkStatus;
   revision: number; created_at: number };
@@ -24,6 +26,7 @@ const problems = {
   forbidden:[403,'Forbidden','Permission missing'], missing:[404,'Not Found','Link not found'],
   conflict:[409,'Conflict','Conflict'], tooLarge:[413,'Content Too Large','Request body too large'],
   media:[415,'Unsupported Media Type','Unsupported request media type'], input:[422,'Unprocessable Content','Invalid input'],
+  stale:[412,'Precondition Failed','Revision no longer current'], precondition:[428,'Precondition Required','If-Match required'],
   internal:[500,'Internal Server Error','Internal failure'], unavailable:[503,'Service Unavailable','Temporarily unavailable'],
 } as const;
 
@@ -34,16 +37,18 @@ function problem(requestId: string, kind: keyof typeof problems, code: string): 
     ...(kind === 'auth' ? {'WWW-Authenticate':'Bearer'} : {})}});
 }
 
-function linkResponse(row: LinkRow, status: 200 | 201) {
+function linkBody(row: LinkRow) {
   // Domain comes from the provisioned Core DB, never the request Host or a forwarded URL.
   if (row.hostname.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(row.hostname)) {
     throw new Error('Invalid canonical domain');
   }
   const {id, slug, destination_url:destinationUrl, status:linkStatus, revision} = row;
-  return Response.json({id,slug,destinationUrl,status:linkStatus,revision,
-    shortUrl:`https://${row.hostname}/${slug}`,createdAt:new Date(row.created_at).toISOString()},
-  {status,headers:{...safeHeaders,ETag:`"sl-${id}-v${revision}"`,
-    ...(status === 201 ? {Location:`${API}/links/${id}`} : {})}});
+  return {id,slug,destinationUrl,status:linkStatus,revision,shortUrl:`https://${row.hostname}/${slug}`,createdAt:new Date(row.created_at).toISOString()};
+}
+const etag=(id:string,revision:number)=>`"sl-${id}-v${revision}"`;
+function linkResponse(row:LinkRow,status:200|201,metadata?:{title:string;description:string|null}) {
+  return Response.json({...linkBody(row),...metadata}, {status,headers:{...safeHeaders,ETag:etag(row.id,row.revision),
+    ...(status===201?{Location:`${API}/links/${row.id}`}:{})}});
 }
 
 class RequestProblem extends Error {
@@ -79,10 +84,20 @@ async function readBody(request: Request): Promise<unknown> {
   } finally { reader.releaseLock(); }
 }
 
+type ListRow=LinkRow & {title:string;description:string|null};
+function parseRevision(value:string,id:string) {
+  const match=/^"sl-([a-f0-9-]{36})-v([1-9][0-9]*)"$/.exec(value);
+  const revision=Number(match?.[2]);
+  return match?.[1]===id&&Number.isSafeInteger(revision)&&revision<Number.MAX_SAFE_INTEGER?revision:null;
+}
+async function filterFingerprint(value:unknown) {
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)));
+  return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+}
 const principalFilter = `a.type='owner' AND a.enabled=1 AND a.external_issuer=? AND a.external_subject=?
   AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)`;
 
-export function createExternalAdminApi(config: AccessConfig, db: CoreD1, getVerificationKey?: JWTVerifyGetKey) {
+export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey) {
   const app = new Hono<{Variables:ApiContext}>();
   const core = new CoreLinks(db);
   app.use(`${API}/*`, async (c,next) => {
@@ -115,6 +130,55 @@ export function createExternalAdminApi(config: AccessConfig, db: CoreD1, getVeri
     `SELECT a.id FROM principals a WHERE ${principalFilter}`,
   ).bind(owner.issuer,owner.subject,action).first<{id:string}>();
 
+  app.get(`${API}/links`, async c => {
+    const requestId=c.get('requestId'),owner=c.get('owner');
+    const url=new URL(c.req.raw.url);
+    const params:Record<string,string> = Object.create(null);
+    for(const [key,value] of url.searchParams){
+      if(Object.hasOwn(params,key))return problem(requestId,'invalid','invalid_list_query');
+      params[key]=value;
+    }
+    const parsed=listInput.safeParse(params);
+    if(!parsed.success)return problem(requestId,'invalid','invalid_list_query');
+    const {q,status,domainId,cursor}=parsed.data;
+    const limit=Number(parsed.data.limit??50);
+    const fingerprint=await filterFingerprint([q??null,status??null,domainId??null]);
+    let afterAt:number|null=null,afterId:string|null=null;
+    if(cursor!==undefined){
+      const match=/^(0|[1-9][0-9]{0,14})\.([a-f0-9-]{36})\.([a-f0-9]{64})$/.exec(cursor);
+      if(!match||!linkId.safeParse(match[2]).success||match[3]!==fingerprint||!Number.isSafeInteger(Number(match[1]))) {
+        return problem(requestId,'invalid','invalid_cursor');
+      }
+      afterAt=Number(match[1]);afterId=match[2]??null;
+    }
+    // One guarded read: an authorized empty page is one sentinel row; a
+    // missing current owner/permission is zero rows, never an empty success.
+    const result=await db.prepare(`WITH admitted AS(SELECT a.id FROM principals a WHERE ${principalFilter}),
+      page AS (SELECT l.id,p.normalized_slug AS slug,d.hostname,l.destination_url,l.title,l.description,l.status,l.revision,l.created_at
+        FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 JOIN domains d ON d.id=p.domain_id
+        WHERE EXISTS(SELECT 1 FROM admitted) AND ((? IS NULL AND l.status<>'deleted') OR l.status=?)
+          AND (? IS NULL OR d.id=?) AND (? IS NULL OR instr(lower(l.title),lower(?))>0 OR
+            instr(lower(p.normalized_slug),lower(?))>0 OR instr(lower(l.destination_url),lower(?))>0)
+          AND (? IS NULL OR l.created_at<? OR (l.created_at=? AND l.id<?))
+        ORDER BY l.created_at DESC,l.id DESC LIMIT ?)
+      SELECT page.* FROM admitted LEFT JOIN page ON 1=1 ORDER BY page.created_at DESC,page.id DESC`)
+      .bind(owner.issuer,owner.subject,'links:read',status??null,status??null,domainId??null,domainId??null,
+        q??null,q??null,q??null,q??null,afterAt,afterAt,afterAt,afterId,limit+1).all<ListRow|{id:null}>();
+    if(!result.success||!Array.isArray(result.results)||result.results.length>limit+1)throw new Error('Invalid list result');
+    if(!result.results.length)return problem(requestId,'forbidden','links_read_denied');
+    if(result.results.length===1&&result.results[0]?.id===null)return Response.json({items:[],nextCursor:null},{headers:safeHeaders});
+    const authorizedRows=result.results.map(row=>{
+      if(row.id===null||!linkId.safeParse(row.id).success||!Number.isSafeInteger(row.created_at)||
+        !Number.isSafeInteger(row.revision)||row.revision<1||typeof row.title!=='string'||
+        (row.description!==null&&typeof row.description!=='string'))throw new Error('Invalid list row');
+      return {...linkBody(row),title:row.title,description:row.description,etag:etag(row.id,row.revision)};
+    });
+    const page=authorizedRows.slice(0,limit);
+    const last=result.results[limit-1];
+    const nextCursor=result.results.length>limit&&last?.id!==null&&last!==undefined?`${last.created_at}.${last.id}.${fingerprint}`:null;
+    return Response.json({items:page,nextCursor},{headers:safeHeaders});
+  });
+
   app.get(`${API}/links/:id`, async c => {
     const requestId = c.get('requestId');
     const owner = c.get('owner');
@@ -144,12 +208,46 @@ export function createExternalAdminApi(config: AccessConfig, db: CoreD1, getVeri
       status:receipt.status,revision:receipt.revision,created_at:receipt.updatedAt},201);
   });
 
+  app.patch(`${API}/links/:id`,async c=>{
+    const requestId=c.get('requestId'),owner=c.get('owner');
+    const actor=await principal(owner,'links:update');
+    // An edit returns the original configuration receipt. Update permission
+    // cannot be used to read previously protected settings without read grant.
+    if(!actor||(await principal(owner,'links:read'))?.id!==actor.id)return problem(requestId,'forbidden','links_update_denied');
+    const id=linkId.safeParse(c.req.param('id'));
+    if(!id.success)return problem(requestId,'missing','not_found');
+    const match=c.req.header('if-match');
+    if(match===undefined)return problem(requestId,'precondition','if_match_required');
+    const revision=parseRevision(match,id.data);
+    if(revision===null)return problem(requestId,'stale','revision_mismatch');
+    const idempotencyKey=c.req.header('idempotency-key')??'';
+    if(!IDEMPOTENCY_KEY.test(idempotencyKey))return problem(requestId,'invalid','idempotency_key_required');
+    const input=updateInput.safeParse(await readBody(c.req.raw));
+    if(!input.success)return problem(requestId,'input','invalid_link');
+    const receipt=await core.edit({actorId:actor.id,idempotencyKey,accessOwner:owner,requestId},id.data,revision,input.data);
+    // No URL or metadata is retained in the idempotency receipt. Read the
+    // specific immutable version, rechecking both grants and the fixed owner.
+    const row=await db.prepare(`SELECT v.snapshot_json,l.created_at FROM link_versions v JOIN links l ON l.id=v.link_id
+      WHERE v.link_id=? AND v.version=? AND v.change_type='edit' AND EXISTS(SELECT 1 FROM principals a WHERE ${principalFilter} AND a.id=?
+        AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read'))`)
+      .bind(receipt.id,receipt.revision,owner.issuer,owner.subject,'links:update',actor.id).first<{snapshot_json:string;created_at:number}>();
+    if(!row)return problem(requestId,'forbidden','links_update_denied');
+    const snapshot=editSnapshot.safeParse(JSON.parse(row.snapshot_json));
+    if(!snapshot.success||!receipt.domainHostname||snapshot.data.status!==receipt.status||snapshot.data.domainId!==receipt.domainId||
+        snapshot.data.slug!==receipt.slug)throw new Error('Invalid edit receipt');
+    return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:snapshot.data.destinationUrl,
+      status:receipt.status,revision:receipt.revision,created_at:row.created_at},200,{title:snapshot.data.title,description:snapshot.data.description});
+  });
+
   app.onError((error,c) => {
     const requestId = c.get('requestId') ?? crypto.randomUUID();
     if (error instanceof RequestProblem) return problem(requestId,error.kind,error.code);
     if (error instanceof CoreError) {
       switch (error.code) {
-        case 'forbidden':return problem(requestId,'forbidden','links_create_denied');
+        case 'forbidden':return problem(requestId,'forbidden',c.req.method==='PATCH'?'links_update_denied':'links_create_denied');
+        case 'not-found':return problem(requestId,'missing','not_found');
+        case 'stale':return problem(requestId,'stale','revision_mismatch');
+        case 'not-editable':return problem(requestId,'conflict','link_deleted');
         case 'slug-taken':return problem(requestId,'conflict','slug_taken');
         case 'idempotency-conflict':return problem(requestId,'conflict','idempotency_conflict');
         case 'invalid-input':return problem(requestId,'input','invalid_link');
@@ -163,7 +261,7 @@ export function createExternalAdminApi(config: AccessConfig, db: CoreD1, getVeri
   return app;
 }
 
-type WorkerEnv = { CORE_DB?: CoreD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
+type WorkerEnv = { CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
   ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string; ACCESS_OWNER_SUBJECT?: string };
 type WorkerContext = { access?: { aud?: string } };
 export default {

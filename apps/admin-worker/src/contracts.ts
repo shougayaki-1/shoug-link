@@ -8,11 +8,28 @@ export const createInput = z.strictObject({
   title:z.string().max(512).optional(),
   description:z.string().max(4096).optional(),
 });
+export const updateInput = z.strictObject({
+  destinationUrl:z.string().min(1).max(4096).optional(),
+  title:z.string().max(512).optional(),
+  description:z.string().max(4096).nullable().optional(),
+  status:z.enum(['active','paused']).optional(),
+}).refine(input=>Object.keys(input).length>0);
+export const listInput = z.strictObject({
+  limit:z.string().regex(/^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|200)$/).optional(),
+  q:z.string().min(1).max(256).refine(value=>!/[\u0000-\u001f\u007f]/.test(value)).optional(),
+  status:z.enum(['active','paused','deleted']).optional(),domainId:linkId.optional(),
+  cursor:z.string().min(1).max(140).optional(),
+});
+export const editSnapshot = z.object({destinationUrl:z.url(),status:z.enum(['active','paused']),
+  title:z.string(),description:z.string().nullable(),domainId:linkId,slug:z.string()});
 const link = z.strictObject({
   id:linkId, shortUrl:z.url(), slug:z.string(), destinationUrl:z.url(),
   status:z.enum(['active','paused','deleted']), revision:z.number().int().positive(),
   createdAt:z.iso.datetime(),
 });
+const detailedLink=link.extend({title:z.string(),description:z.string().nullable()});
+const listedLink=detailedLink.extend({etag:z.string()});
+const linkPage=z.strictObject({items:listedLink.array().max(200),nextCursor:z.string().nullable()});
 const problem = z.strictObject({
   type:z.string(), title:z.string(), status:z.number().int(), code:z.string(), detail:z.string(), requestId:z.uuid(),
 });
@@ -29,7 +46,12 @@ export const openapi = {
   components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
   security:[{accessOAuth:[]}],
   paths:{
-    '/links':{post:{operationId:'createLink',summary:'Create a short link',
+    '/links':{get:{operationId:'listLinks',summary:'List authorized short links (newest creation first)',
+      parameters:[{name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+        {name:'q',in:'query',schema:{type:'string',minLength:1,maxLength:256}},{name:'status',in:'query',schema:{type:'string',enum:['active','paused','deleted']}},
+        {name:'domainId',in:'query',schema:z.toJSONSchema(linkId)},{name:'cursor',in:'query',schema:{type:'string',maxLength:140},description:'Opaque continuation for the same filters'}],
+      responses:{'200':{description:'Bounded page',content:json(linkPage)},...authFailures,'400':failure('Invalid filter or cursor')},
+    },post:{operationId:'createLink',summary:'Create a short link',
       parameters:[{name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}],
       requestBody:{required:true,content:json(createInput)},
       responses:{'201':{description:'Created (or original result replayed)',content:json(link),headers:{ETag:etag,
@@ -40,6 +62,15 @@ export const openapi = {
     '/links/{id}':{get:{operationId:'getLink',summary:'Read a short link by ID',
       parameters:[{name:'id',in:'path',required:true,schema:z.toJSONSchema(linkId)}],
       responses:{'200':{description:'Link found',content:json(link),headers:{ETag:etag}},...authFailures,'404':failure('Link not found')},
+    },patch:{operationId:'updateLink',summary:'Update allowed configuration fields using a strong revision tag',
+      parameters:[{name:'id',in:'path',required:true,schema:z.toJSONSchema(linkId)},
+        {name:'If-Match',in:'header',required:true,schema:{type:'string'},description:'Strong ETag from authorized read; wildcard is not allowed'},
+        {name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}],
+      requestBody:{required:true,content:{'application/json':{schema:{...z.toJSONSchema(updateInput,{target:'draft-2020-12'}),minProperties:1}}}},
+      responses:{'200':{description:'Updated (or original authorized revision replayed)',content:json(detailedLink),headers:{ETag:etag}},
+        ...authFailures,'400':failure('Invalid request'),'404':failure('Link not found'),'409':failure('Conflict'),
+        '412':failure('Stale or invalid revision tag'),'413':failure('Request body too large'),'415':failure('Unsupported request media type'),
+        '422':failure('Invalid input'),'428':failure('If-Match required')},
     }},
   },
 };
