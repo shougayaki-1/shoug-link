@@ -15,6 +15,26 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  apps/admin-worker:
+    dependencies:
+      '@shoug-link/admin-contract':
+        specifier: workspace:*
+        version: link:../../packages/admin-contract
+      '@shoug-link/core-db':
+        specifier: workspace:*
+        version: link:../../packages/core-db
+      hono:
+        specifier: 4.13.16
+        version: 4.13.16
+      jose:
+        specifier: 6.2.12
+        version: 6.2.12
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/admin-contract: {}
+
   packages/core-db: {}
 
   packages/repo-checks: {}
@@ -24,6 +44,13 @@ packages:
   '@types/node@24.13.6':
     resolution: {integrity: sha512-SGrw/h3KPFshy3OE6ZL53LMBG5vGQQ8/gIpiqz/kRZhPJ7HgwCEs8LBuNtWLa8dvGZVpSF7+Bf+c11HUrCb/yg==}
 
+  hono@4.13.16:
+    resolution: {integrity: sha512-AOLOEhvrV+iH92xXCnFr/5+3KjPKcI3xP63XJtX5spAnkznPdHijlIsUTpi7/9EhWqrTCekw5c5zh1K+YsVw7A==}
+    engines: {node: '>=16.9.0'}
+
+  jose@6.2.12:
+    resolution: {integrity: sha512-9NiFmJEex0sy2Dk58j2UGBSHgUs2ypF9eZSu4L6vjOX3Dp96Sw1F3uL+H+D1sx02jZZdzUT0HgvCy59CuvXcWw==}
+
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
     engines: {node: '>=14.17'}
@@ -32,12 +59,21 @@ packages:
   undici-types@7.18.2:
     resolution: {integrity: sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w==}
 
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
+
 snapshots:
 
   '@types/node@24.13.6':
     dependencies:
       undici-types: 7.18.2
 
+  hono@4.13.16: {}
+
+  jose@6.2.12: {}
+
   typescript@5.9.3: {}
 
   undici-types@7.18.2: {}
+
+  zod@4.6.7: {}
