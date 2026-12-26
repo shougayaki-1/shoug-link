@@ -27,6 +27,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
   for (const width of [1280,320]) {
     const {binding,db,patch} = setup(t,{permissions:[
       'links:read','links:create','links:update','links:delete','links:restore','folders:create','tags:create',
+      'folders:update','tags:update','folders:delete','tags:delete',
     ]});
     const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     const app = createInternalAdminApi(web,binding,secret,getKey);
@@ -374,6 +375,49 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await page.getByLabel('分類名').fill('閲覧用');
     await page.getByRole('button',{name:'タグを作成'}).click();
     await page.getByRole('checkbox',{name:'閲覧用'}).waitFor();
+    const manage=async label=>{
+      await page.getByText('分類を管理',{exact:true}).click();
+      await page.getByRole('combobox',{name:'編集・削除する分類'}).selectOption({label});
+      await page.getByRole('button',{name:'分類の設定を開く'}).click();
+    };
+    await manage('参考文献');
+    await dialog.getByLabel('フォルダ名').fill('資料');
+    await dialog.getByLabel('親フォルダ').selectOption({label:'業務'});
+    const updateCatalog=()=>dialog.getByRole('button',{name:'変更を保存'}).click();
+    await updateCatalog();
+    await dialog.getByText('同じ名前の分類があります。').waitFor();
+    await dialog.getByLabel('フォルダ名').fill('文献');
+    losePatchResponse=true;
+    await updateCatalog();
+    await dialog.getByText(/結果が未確認です/).waitFor();
+    assert.ok(await dialog.getByLabel('フォルダ名').isDisabled());
+    await dialog.getByRole('button',{name:'同じ操作を再試行'}).click();
+    await page.getByText('フォルダを更新しました。').waitFor();
+    assert.equal(db.prepare("SELECT count(*) n FROM audit_logs WHERE action='folder.update'").get().n,1);
+    await choice.selectOption({label:'業務 / 文献'});
+    await manage('業務');
+    const parents=dialog.getByLabel('親フォルダ');
+    await parents.waitFor();
+    assert.equal(await parents.locator('option').count(),1);
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    const removeFromCatalog=async()=>{
+      await dialog.getByRole('button',{name:'削除を確認'}).click();
+      await dialog.getByRole('button',{name:'削除する'}).click();
+    };
+    await removeFromCatalog();
+    await dialog.getByText(/リンクや子フォルダがあるため削除できません/).waitFor();
+    await dialog.getByRole('button',{name:'閉じる'}).click();
+    await manage('閲覧用');
+    await dialog.getByLabel('タグ名').fill('調査中');
+    await dialog.getByLabel('タグの色').fill('#196ea2');
+    await updateCatalog();
+    await page.getByText('タグを更新しました。').waitFor();
+    assert.equal(db.prepare("SELECT color FROM tags WHERE name='調査中'").get().color,'#196EA2');
+    await manage('調査中');
+    await removeFromCatalog();
+    await page.getByText('タグを削除しました。').waitFor();
+    await choice.waitFor();
+    assert.equal(await page.getByRole('checkbox',{name:'調査中'}).count(),0);
     await original.getByRole('checkbox').check();
     const trash=page.getByRole('button',{name:/選択したリンクをゴミ箱に移動/});
     await trash.click();

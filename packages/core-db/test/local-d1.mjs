@@ -59,5 +59,17 @@ try {
   await repo.replaceTags(scope('clear'),x.id,4,[]);
   assert.equal(await s('SELECT 1 FROM link_tags WHERE link_id=?',x.id).first(),null);
   assert.equal((await s('SELECT folder_id FROM links WHERE id=?',x.id).first()).folder_id,folderId);
-  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement']}));
+  await s("INSERT INTO principal_permissions VALUES ('fake-owner','folders:update',123),('fake-owner','folders:delete',123),('fake-owner','tags:delete',123)").run();
+  const folder=await repo.getClassification(scope('read-folder'),'folders',folderId);
+  const rename=()=>repo.changeClassification(scope('rename'),folderId,folder.etag,{resource:'folders',patch:{name:'Renamed'}});
+  assert.deepEqual(await Promise.all([rename(),rename()]),[{id:folderId},{id:folderId}]);
+  const current=await repo.getClassification(scope('read-folder'),'folders',folderId);
+  assert.equal(current.item.name,'Renamed');
+  await assert.rejects(repo.changeClassification(scope('remove-folder'),folderId,current.etag,{resource:'folders',patch:null}),{code:'classification-in-use'});
+  const tag=await repo.getClassification(scope('read-tag'),'tags',tagId);
+  const remove=()=>repo.changeClassification(scope('remove-tag'),tagId,tag.etag,{resource:'tags',patch:null});
+  await remove();
+  assert.deepEqual(await remove(),{id:tagId});
+  assert.equal((await s("SELECT COUNT(*) n FROM audit_logs WHERE action IN ('folder.update','folder.delete','tag.delete')").first()).n,2);
+  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement','guarded catalog update and delete']}));
 } finally { await mf.dispose(); }
