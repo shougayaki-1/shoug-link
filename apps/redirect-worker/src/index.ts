@@ -140,6 +140,7 @@ export default {
       const fallback = parseDestination(link.destination_url);
       if (!fallback) return failure(request, 503);
       let destination=fallback;
+      let ruleId:string|undefined;
       if (link.rules_json!=='[]') {
         // Never silently bypass a stored decision if execution is disabled
         // or the stored settings cannot be interpreted.
@@ -150,6 +151,7 @@ export default {
           const selected=parseDestination(rules[index]!.destinationUrl);
           if (!selected) return failure(request,503);
           destination=selected;
+          ruleId=rules[index]!.id;
         }
       }
 
@@ -181,7 +183,7 @@ export default {
       headers.set('Location', destination.href);
       const response = new Response(null, { status: 302, headers });
       recordRedirect(request, env, confirmation.link_id, confirmation.domain_id,
-        link.url_id, link.revision, started);
+        link.url_id, link.revision, started, 302, ruleId);
       return response;
     } catch {
       return failure(request, 503);

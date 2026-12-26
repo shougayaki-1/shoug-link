@@ -426,3 +426,30 @@ test('limited analytics count successful grants only, with no confirmation form 
   assert.equal(points[1].blobs[7],'unknown');
   for (const secret of [cookie,grant,'abc123','link.test']) assert.ok(!JSON.stringify(points).includes(secret));
 });
+
+test('attribute a confirmed rule by stable ID only; a conflicting usage gate issues no grants',async t=>{
+  const {db,env,fetch,points,created}=await analyticsFixture(t);
+  env.ANALYTICS_ENABLED='true';
+  env.STRICT_LIMITS_ENABLED='true';
+  env.REDIRECT_RULES_ENABLED='true';
+  const id='01234567-89ab-7abc-8abc-123456789abe';
+  const conditions={version:1,operator:'AND',conditions:[{field:'query',operator:'equals',key:'via',value:'private'}]};
+  const put=()=>db.prepare("INSERT INTO redirect_rules VALUES (?,?,'Private campaign',0,1,?,'https://other.test/private',1,1)")
+    .run(id,created.id,JSON.stringify(conditions));
+  put();
+  await expectResponse(await fetch('/abc123?via=private'),302,'https://other.test/private');
+  await expectResponse(await fetch(),302,originalTarget);
+  assert.deepEqual(points.map(point=>point.blobs[8]),[id,'unknown']);
+  assert.doesNotMatch(JSON.stringify(points),/private|other\.test/i);
+  db.prepare('INSERT INTO link_usage_limits VALUES (?,2,0,0,1)').run(created.id);
+  for (const method of ['HEAD','GET']) await expectResponse(await fetch('/abc123?via=private',{method}),503);
+  db.prepare('DELETE FROM redirect_rules WHERE id=?').run(id);
+  const prepare=env.CORE_DB.prepare;
+  env.CORE_DB.prepare=sql=>{
+    if (sql.includes('UPDATE link_usage_limits')) put();
+    return prepare(sql);
+  };
+  await expectResponse(await fetch(),410);
+  assert.equal(db.prepare('SELECT used_count FROM link_usage_limits WHERE link_id=?').get(created.id).used_count,0);
+  assert.equal(points.length,2);
+});
