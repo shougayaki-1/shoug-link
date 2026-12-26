@@ -47,7 +47,7 @@ function linkBody(row: LinkRow) {
   return {id,slug,destinationUrl,status:linkStatus,revision,shortUrl:`https://${row.hostname}/${slug}`,createdAt:new Date(row.created_at).toISOString()};
 }
 const etag=(id:string,revision:number)=>`"sl-${id}-v${revision}"`;
-function linkResponse(row:LinkRow,status:200|201,metadata?:{title:string;description:string|null;isFavorite:boolean},base=API) {
+function linkResponse(row:LinkRow,status:200|201,metadata?:{title:string;description:string|null;isFavorite:boolean;startsAt:string|null;expiresAt:string|null},base=API) {
   return Response.json({...linkBody(row),...metadata}, {status,headers:{...safeHeaders,ETag:etag(row.id,row.revision),
     ...(status===201?{Location:`${base}/links/${row.id}`}:{})}});
 }
@@ -94,7 +94,7 @@ function versionBody(row:VersionRow) {
     createdAt:new Date(row.created_at).toISOString(), restoredFromVersion:row.restored_from_version});
 }
 
-type ListRow=LinkRow & {title:string;description:string|null;is_favorite:number};
+type ListRow=LinkRow & {starts_at:number|null;expires_at:number|null;title:string;description:string|null;is_favorite:number};
 function parseRevision(value:string,id:string) {
   const match=/^"sl-([a-f0-9-]{36})-v([1-9][0-9]*)"$/.exec(value);
   const revision=Number(match?.[2]);
@@ -178,7 +178,7 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     // One guarded read: an authorized empty page is one sentinel row; a
     // missing current owner/permission is zero rows, never an empty success.
     const result=await db.prepare(`WITH admitted AS(SELECT a.id FROM principals a WHERE ${principalFilter}),
-      page AS (SELECT l.id,p.normalized_slug AS slug,d.hostname,l.destination_url,l.title,l.description,l.is_favorite,l.status,l.revision,l.created_at
+      page AS (SELECT l.id,p.normalized_slug AS slug,d.hostname,l.destination_url,l.title,l.description,l.is_favorite,l.starts_at,l.expires_at,l.status,l.revision,l.created_at
         FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 JOIN domains d ON d.id=p.domain_id
         WHERE EXISTS(SELECT 1 FROM admitted) AND ((? IS NULL AND l.status<>'deleted') OR l.status=?)
           AND (? IS NULL OR d.id=?) AND (? IS NULL OR l.is_favorite=?)
@@ -196,7 +196,9 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
       if(row.id===null||![0,1].includes(row.is_favorite)||!linkId.safeParse(row.id).success||!Number.isSafeInteger(row.created_at)||
         !Number.isSafeInteger(row.revision)||row.revision<1||typeof row.title!=='string'||
         (row.description!==null&&typeof row.description!=='string'))throw new Error('Invalid list row');
-      return {...linkBody(row),title:row.title,description:row.description,isFavorite:row.is_favorite===1,etag:etag(row.id,row.revision)};
+      return {...linkBody(row),title:row.title,description:row.description,isFavorite:row.is_favorite===1,
+        startsAt:row.starts_at===null?null:new Date(row.starts_at).toISOString(),
+        expiresAt:row.expires_at===null?null:new Date(row.expires_at).toISOString(),etag:etag(row.id,row.revision)};
     });
     const page=authorizedRows.slice(0,limit);
     const last=result.results[limit-1];
@@ -376,7 +378,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     if(!snapshot.success||!receipt.domainHostname||snapshot.data.status!==receipt.status||snapshot.data.domainId!==receipt.domainId||
         snapshot.data.slug!==receipt.slug)throw new Error('Invalid mutation receipt');
     return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:snapshot.data.destinationUrl,
-      status:receipt.status,revision:receipt.revision,created_at:row.created_at},200,{title:snapshot.data.title,description:snapshot.data.description,isFavorite:snapshot.data.isFavorite});
+      status:receipt.status,revision:receipt.revision,created_at:row.created_at},200,{title:snapshot.data.title,description:snapshot.data.description,isFavorite:snapshot.data.isFavorite,startsAt:snapshot.data.startsAt,expiresAt:snapshot.data.expiresAt});
   };
 
   app.patch(`${base}/links/:id`,async c=>{

@@ -532,7 +532,7 @@ test('history keyset remains stable across edits and exposes only approved setti
   assert.equal(detail.headers.get('cache-control'),'no-store');
   const {snapshot}=await detail.json();
   assert.equal(snapshot.title,'Previous');
-  assert.deepEqual(Object.keys(snapshot).sort(),['description','destinationUrl','domainId','isFavorite','slug','status','title']);
+  assert.deepEqual(Object.keys(snapshot).sort(),['description','destinationUrl','domainId','expiresAt','isFavorite','slug','startsAt','status','title']);
   assert.equal((await (await get(path+'/2')).json()).snapshot.title,'Current');
   for(const query of ['limit=0','limit=201','limit=2&limit=1','q=a','cursor='+nextCursor+'.1','cursor=bad.1']){
     assert.equal((await get(path+'?'+query)).status,400);
@@ -777,4 +777,26 @@ test('historical restore is revision guarded, authorized, replayable and preserv
   assert.deepEqual(effects(db),before.map((n,i)=>i<2?n:n+1));
   const version=await (await get('/links/'+id+'/versions/3')).json();
   assert.equal(version.restoredFromVersion,1);
+});
+
+test('period edits are atomic, validate partial bounds and can be explicitly cleared',async t=>{
+  const {post,patch,db}=setup(t,{permissions:['links:create','links:read','links:update']});
+  const created=await post();
+  const {id}=await created.json();
+  const startsAt='2030-01-01T00:00:00.000Z',expiresAt='2030-01-02T00:00:00.000Z';
+  const saved=await patch(id,{startsAt,expiresAt},{'If-Match':created.headers.get('etag')});
+  assert.equal(saved.status,200);
+  const result=await saved.json();
+  assert.equal(result.startsAt,startsAt);
+  assert.equal(result.expiresAt,expiresAt);
+  const before=effects(db);
+  const headers={'If-Match':saved.headers.get('etag'),'Idempotency-Key':'period-change'};
+  for(const body of [{expiresAt:startsAt},{startsAt:expiresAt},{startsAt:'2030-02-30T00:00:00.000Z'}]){
+    assert.equal((await patch(id,body,headers)).status,422);
+    assert.deepEqual(effects(db),before);
+  }
+  const cleared=await patch(id,{startsAt:null},headers);
+  assert.equal(cleared.status,200);
+  assert.equal((await cleared.json()).expiresAt,expiresAt);
+  assert.equal(db.prepare('SELECT starts_at FROM links').get().starts_at,null);
 });

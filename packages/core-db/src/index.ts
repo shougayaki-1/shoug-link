@@ -15,7 +15,7 @@ const requireCurrentOwner = (owner: AccessOwner) => {if(!accessOwnerCurrent(owne
 const CURRENT_DB_EXPIRY = "CAST(strftime('%s','now') AS INTEGER) < ?";
 export type Scope = { actorId: string; idempotencyKey: string; requestId?: string };
 export type AdminCreateScope = Scope & { accessOwner: AccessOwner };
-export type EditLink = { isFavorite?: boolean; destinationUrl?: string; title?: string; description?: string | null; status?: 'active' | 'paused' };
+export type EditLink = { startsAt?:string|null; expiresAt?:string|null; isFavorite?: boolean; destinationUrl?: string; title?: string; description?: string | null; status?: 'active' | 'paused' };
 export type CreateLink = { domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
 type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: string; revision: number; status: 'active' | 'paused' | 'deleted'; updatedAt: number; domainHostname?: string };
 type Failure = 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
@@ -66,6 +66,13 @@ const SNAPSHOT = `json_object('destinationUrl',l.destination_url,'title',l.title
  'redirectStatus',l.redirect_status,'isFavorite',l.is_favorite,'startsAt',l.starts_at,'expiresAt',l.expires_at,
  'fallbackUrl',l.fallback_url,'queryPolicy',l.query_policy,'domainId',p.domain_id,'slug',p.normalized_slug,
  'primaryEnabled',p.enabled)`;
+
+function timestamp(value:string|null|undefined) {
+  if (value==null) return value;
+  const ms=Date.parse(value);
+  if (!Number.isSafeInteger(ms)||ms<0||new Date(ms).toISOString()!==value) throw new CoreError('invalid-input');
+  return ms;
+}
 
 export class CoreLinks {
   constructor(private readonly db: CoreD1) {}
@@ -248,25 +255,34 @@ export class CoreLinks {
           (snapshot.description!==null && typeof snapshot.description!=='string')||
           !['active','paused'].includes(snapshot.status)) throw new CoreError('invalid-input');
       if (snapshot.isFavorite!==0 && snapshot.isFavorite!==1) throw new CoreError('invalid-input');
-      incoming={isFavorite:snapshot.isFavorite===1,destinationUrl:snapshot.destinationUrl,title:snapshot.title,description:snapshot.description,status:snapshot.status};
+      const fromSnapshot=(value:number|null)=>{
+        if (value===null) return null;
+        if (!Number.isSafeInteger(value)||value<0||value>253402300799999) throw new CoreError('invalid-input');
+        return new Date(value).toISOString();
+      };
+      incoming={startsAt:fromSnapshot(snapshot.startsAt),expiresAt:fromSnapshot(snapshot.expiresAt),
+        isFavorite:snapshot.isFavorite===1,destinationUrl:snapshot.destinationUrl,title:snapshot.title,description:snapshot.description,status:snapshot.status};
     }
     const destination=incoming.destinationUrl===undefined?undefined:normalizeDestination(incoming.destinationUrl);
     const title=restoredFrom===undefined?incoming.title?.trim():incoming.title;
     const description=incoming.description;
     const favorite = incoming.isFavorite;
+    const start=timestamp(incoming.startsAt);
+    const end=timestamp(incoming.expiresAt);
     if (favorite !== undefined && typeof favorite !== 'boolean') throw new CoreError('invalid-input');
     if ((title?.length??0)>512 || (description?.length??0)>4096 ||
         (incoming.status!==undefined && incoming.status!=='active' && incoming.status!=='paused') ||
-        (destination===undefined && title===undefined && description===undefined && incoming.status===undefined && favorite===undefined)) throw new CoreError('invalid-input');
+        (destination===undefined && title===undefined && description===undefined && incoming.status===undefined && favorite===undefined && start===undefined && end===undefined)) throw new CoreError('invalid-input');
     // Preserve absence versus explicit null, and hash the exact normalized intent.
     // Keep the original request hash for retries of pre-favorite edits.
     const intent = [id,revision,destination,title,description!==undefined,description,incoming.status];
     if (favorite !== undefined) intent.push(favorite);
+    if (start!==undefined||end!==undefined) intent.push(start!==undefined,start,end!==undefined,end);
     const hash = await this.digest(scope, restoredFrom===undefined?intent:[id,revision,restoredFrom]);
     const replay=await this.replay(scope,operation,hash,now);
     if (replay) return replay;
-    const old=await this.first<{id:string;domain_id:string;normalized_slug:string;hostname:string;revision:number;status:string;destination_url:string}>(
-      `SELECT p.id,p.domain_id,p.normalized_slug,d.hostname,l.revision,l.status,l.destination_url
+    const old=await this.first<{id:string;domain_id:string;normalized_slug:string;hostname:string;revision:number;status:string;destination_url:string;starts_at:number|null;expires_at:number|null}>(
+      `SELECT p.id,p.domain_id,p.normalized_slug,d.hostname,l.revision,l.status,l.destination_url,l.starts_at,l.expires_at
        FROM public_urls p JOIN links l ON l.id=p.link_id JOIN domains d ON d.id=p.domain_id
        WHERE l.id=? AND p.is_primary=1 AND EXISTS (SELECT 1 FROM principals a WHERE ${accessCondition})`,id,...accessValues);
     if (!old) {if (!await authorized()) throw new CoreError('forbidden');throw new CoreError('not-found');}
@@ -275,6 +291,9 @@ export class CoreLinks {
       if (!await authorized()) throw new CoreError('forbidden');
       throw new CoreError(old.revision!==revision?'stale':'not-editable');
     }
+    const startsAt=start===undefined?old.starts_at:start;
+    const expiresAt=end===undefined?old.expires_at:end;
+    if (startsAt!==null&&expiresAt!==null&&startsAt>=expiresAt) throw new CoreError('invalid-input');
     if (restoredFrom!==undefined && restoredFrom>=revision) throw new CoreError('invalid-input');
     if (old.status!=='active' && old.status!=='paused') throw new CoreError('invalid-input');
     if (old.hostname.length>253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(old.hostname))
@@ -288,14 +307,14 @@ export class CoreLinks {
       const changed=await this.execute([
         this.s(`UPDATE links SET destination_url=COALESCE(?,destination_url),title=COALESCE(?,title),
           description=CASE WHEN ?=1 THEN ? ELSE description END,is_favorite=COALESCE(?,is_favorite),
-          status=?,updated_at=?,revision=revision+1
+          starts_at=?,expires_at=?,status=?,updated_at=?,revision=revision+1
           WHERE id=? AND revision=? AND status<>'deleted'
           AND EXISTS (SELECT 1 FROM principals a WHERE ${accessCondition})
           AND EXISTS (SELECT 1 FROM public_urls p JOIN domains d ON d.id=p.domain_id
             WHERE p.link_id=links.id AND p.id=? AND p.is_primary=1 AND p.enabled=1 AND p.deleted_at IS NULL
               AND d.id=? AND d.hostname=? AND (?='paused' OR (d.status='active' AND d.verified_at IS NOT NULL)))
           AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?)`,destination??null,title??null,description!==undefined?1:0,
-          description??null,favorite === undefined ? null : Number(favorite),link.status,now,id,revision,...accessValues,old.id,old.domain_id,old.hostname,link.status,host),
+          description??null,favorite === undefined ? null : Number(favorite),startsAt,expiresAt,link.status,now,id,revision,...accessValues,old.id,old.domain_id,old.hostname,link.status,host),
         ...this.effects(scope,restoredFrom===undefined?'edit':'restore',link,uuidV7(now),hash,now,restoredFrom??null,operation,true),
       ],0,[1,2,3,5]);
       requireCurrentOwner(scope.accessOwner);

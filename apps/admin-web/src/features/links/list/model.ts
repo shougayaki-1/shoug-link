@@ -2,6 +2,8 @@ export type Status = 'active' | 'paused' | 'deleted';
 export type ListQuery = { favorite?: 'true'; q?: string; cursor?: string; limit?: number; status?: Status };
 export type ListItem = {
   id: string;
+  startsAt?: string|null;
+  expiresAt?: string|null;
   isFavorite?: boolean;
   title: string;
   description: string | null;

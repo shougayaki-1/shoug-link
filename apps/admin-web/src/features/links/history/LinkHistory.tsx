@@ -9,7 +9,7 @@ import {
 
 const actions = { create: '作成', edit: '編集', delete: '削除', restore: '復元' };
 const fields = {
-  destinationUrl: 'リンク先URL', title: 'タイトル', description: '説明',
+  startsAt:'開始日時',expiresAt:'終了日時',destinationUrl: 'リンク先URL', title: 'タイトル', description: '説明',
   status: '公開状態', domainId: 'ドメインID', slug: '短縮パス', isFavorite: 'お気に入り',
 };
 const date = new Intl.DateTimeFormat('ja-JP', {
@@ -25,6 +25,7 @@ function display(field: VersionChange['field'], value: VersionChange['before']) 
     if (value === 'deleted') return '削除済み';
   }
   if (value === null || value === undefined) return '未設定';
+  if (field==='startsAt'||field==='expiresAt') return date.format(new Date(value));
   return value === '' ? '空欄' : value;
 }
 
@@ -83,7 +84,7 @@ export function ConflictPreview({ linkId, revision }: { linkId: string; revision
   return <Box sx={{ bgcolor: 'action.hover', p: 2, borderRadius: 3 }}>
     <Typography component="h3" variant="subtitle1">保存済みの内容 ・ 第{latest.version}版</Typography>
     <Box component="dl" sx={{ m: 0 }}>
-      {(['title', 'destinationUrl', 'description', 'status'] as const).map(field =>
+      {(['title', 'destinationUrl', 'description', 'status', 'startsAt', 'expiresAt', 'isFavorite'] as const).map(field =>
         <Box key={field} sx={{ mt: 1 }}>
           <Typography component="dt" variant="body2" color="text.secondary">{fields[field]}</Typography>
           <Box component="dd" sx={{ m: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>

@@ -3,7 +3,10 @@ import { mutationSnapshot, historyPage, historyDetail, linkId, createInput, upda
 export { versionSummary, linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
 
 // V1 stores SQLite booleans as 0/1. Decode before exposing snapshots or replay receipts.
+const storedTime = z.number().int().nonnegative().max(253402300799999).nullable()
+  .transform(value => value===null?null:new Date(value).toISOString());
 export const storedSnapshot = mutationSnapshot.extend({
+  startsAt:storedTime, expiresAt:storedTime,
   isFavorite: z.union([z.literal(0), z.literal(1)]).transform(value => value === 1),
 });
 
@@ -76,7 +79,7 @@ export const openapi = {
     },delete:{operationId:'deleteLink',summary:'Logically delete a link while preserving its URL reservation',
       description:'No request body or query. Requires separate delete and read permissions.',parameters:transitionParams,responses:transitionResponses}},
     '/links/{id}/versions/{version}/restore':{post:{operationId:'restoreLinkVersion',summary:'Restore an earlier version as a new revision',
-      description:'Requires restore and read. Restores destination, title, description, favorite and status. No request body or query.',
+      description:'Requires restore and read. Restores destination, title, description, favorite, period and status. No request body or query.',
       parameters:[...transitionParams,{name:'version',in:'path',required:true,schema:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}}],
       responses:transitionResponses}},
     '/links/{id}/duplicate':{post:{operationId:'duplicateLink',summary:'Create a new link with a new random slug',

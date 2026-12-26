@@ -8,7 +8,12 @@ export const createInput = z.strictObject({
   title:z.string().max(512).optional(),
   description:z.string().max(4096).optional(),
 });
+const period = {
+  startsAt: z.iso.datetime({precision:3}).nullable().optional(),
+  expiresAt: z.iso.datetime({precision:3}).nullable().optional(),
+};
 export const updateInput = z.strictObject({
+  ...period,
   isFavorite:z.boolean().optional(),
   destinationUrl:z.string().min(1).max(4096).optional(),
   title:z.string().max(512).optional(),
@@ -22,14 +27,14 @@ export const listInput = z.strictObject({
   status:z.enum(['active','paused','deleted']).optional(),domainId:linkId.optional(),
   cursor:z.string().min(1).max(140).optional(),
 });
-export const mutationSnapshot = z.object({isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
+export const mutationSnapshot = z.object({...period,isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
   title:z.string(),description:z.string().nullable(),domainId:linkId,slug:z.string()});
 export const link = z.strictObject({
   id:linkId, shortUrl:z.url(), slug:z.string(), destinationUrl:z.url(),
   status:z.enum(['active','paused','deleted']), revision:z.number().int().positive(),
   createdAt:z.iso.datetime(),
 });
-export const detailedLink=link.extend({isFavorite:z.boolean().optional(),title:z.string(),description:z.string().nullable()});
+export const detailedLink=link.extend({...period,isFavorite:z.boolean().optional(),title:z.string(),description:z.string().nullable()});
 const listedLink=detailedLink.extend({etag:z.string()});
 export const linkPage=z.strictObject({items:listedLink.array().max(200),nextCursor:z.string().nullable()});
 
@@ -61,7 +66,7 @@ export type VersionChange = {
 };
 
 const comparisonFields = [
-  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug', 'isFavorite',
+  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug', 'isFavorite', 'startsAt', 'expiresAt',
 ] as const satisfies readonly (keyof Snapshot)[];
 
 /** Compare the visible settings in the requested direction, independent of timeline order. */

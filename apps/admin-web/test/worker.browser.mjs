@@ -178,6 +178,19 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await dialog.getByRole('button',{name:'閉じる'}).click();
     await page.getByRole('listitem').filter({hasText:'short.test/'}).nth(1).waitFor();
     assert.equal(db.prepare('SELECT count(*) n FROM public_urls').get().n,2);
+    const original=page.getByRole('listitem').filter({hasText:short});
+    await original.getByRole('button',{name:'編集',exact:true}).click();
+    await dialog.getByLabel('開始日時').fill('2030-01-01T09:00');
+    await dialog.getByLabel('終了日時').fill('2030-01-01T08:00');
+    await save();
+    await dialog.getByText('終了日時は開始日時より後にしてください。').waitFor();
+    await dialog.getByLabel('終了日時').fill('2030-01-02T09:00');
+    const periodResponse=page.waitForResponse(r=>r.request().method()==='PATCH');
+    await save();
+    assert.equal((await periodResponse).status(),200);
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(db.prepare('SELECT starts_at FROM links WHERE id=?').get(id).starts_at,Date.parse('2030-01-01T00:00:00Z'));
+    assert.equal((await redirect.fetch(new Request(short),{CORE_DB:binding})).status,410);
     assert.deepEqual(unexpected,[]);
     await context.close();
   }
