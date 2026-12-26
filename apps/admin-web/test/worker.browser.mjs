@@ -1,5 +1,6 @@
 import { exerciseAliases } from './alias-flow.mjs';
 import { ruleFlow } from './rule-flow.mjs';
+import { searchFlow } from './search-flow.mjs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -548,6 +549,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await page.getByText('Webhook の設定は現在利用できません。').waitFor();
     await navigate('リンク管理');
     await page.getByRole('textbox',{name:'リンク先URL'}).waitFor();
+    await searchFlow({page,db,origin:web.origin});
     db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
     const priorDocuments = documents.length;
     // Chromium may show its own error document for a bodyless HTTP denial.
