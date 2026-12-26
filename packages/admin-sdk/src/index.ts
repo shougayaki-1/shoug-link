@@ -9,6 +9,7 @@ import {
 export {
   compareLinkVersions, type LinkVersion, type LinkVersionSummary, type LinkVersionPage, type VersionChange,
 } from '@shoug-link/admin-contract/links';
+export { isAccessBearerToken };
 export type { CreateLink, UpdateLink, LinkPage };
 export type CreateFolder = ReturnType<typeof createFolderInput.parse>;
 export type CreateTag = ReturnType<typeof createTagInput.parse>;
