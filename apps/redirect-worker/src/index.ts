@@ -1,22 +1,11 @@
-interface ReadStatement {
-  bind(...values: (string | number)[]): ReadStatement;
-  first<T>(): Promise<T | null>;
-}
+import { limitedRedirect, type UsageEnv as Env, type UsageRow } from './usage-limit.js';
 
-interface Env {
-  CORE_DB: { prepare(sql: string): ReadStatement };
-}
-
-interface PublicLink {
-  url_id: string;
-  revision: number | null;
+interface PublicLink extends UsageRow {
   enabled: number;
   url_deleted_at: number | null;
   status: 'active' | 'paused' | 'deleted' | null;
   link_deleted_at: number | null;
   starts_at: number | null;
-  expires_at: number | null;
-  destination_url: string;
   query_policy: string;
 }
 
@@ -26,18 +15,20 @@ const RESERVATION = `
   FROM domains AS d
   JOIN public_urls AS p ON p.domain_id = d.id
   LEFT JOIN links AS l ON l.id = p.link_id
+  LEFT JOIN link_usage_limits AS usage ON usage.link_id = l.id
   WHERE ${VERIFIED_DOMAIN}
     AND p.normalized_slug = ?`;
 
 const LOOKUP = `
-  SELECT p.id AS url_id, l.revision, p.enabled, p.deleted_at AS url_deleted_at,
+  SELECT p.id AS url_id, l.id AS link_id, l.revision, p.enabled, p.deleted_at AS url_deleted_at,
          l.status, l.deleted_at AS link_deleted_at, l.starts_at, l.expires_at,
-         l.destination_url, l.query_policy
+         l.destination_url, l.query_policy, usage.max_count, usage.used_count, usage.requires_confirmation
   ${RESERVATION}`;
 
 const CONFIRM_LOCATION = `
   SELECT 1 AS confirmed
   ${RESERVATION}
+    AND usage.link_id IS NULL
     AND p.id = ? AND l.revision = ? AND l.destination_url = ?
     AND l.status = 'active' AND l.query_policy = 'discard' AND l.deleted_at IS NULL
     AND p.enabled = 1 AND p.deleted_at IS NULL
@@ -46,6 +37,7 @@ const CONFIRM_LOCATION = `
     AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname = ?)`;
 
 const errors = {
+  400: '確認できませんでした。リンクを開き直してください。 / Confirmation failed. Please reopen the link.',
   404: 'リンクが見つかりません。 / Link not found.',
   405: 'このメソッドは使えません。 / Method not allowed.',
   410: 'このリンクは現在利用できません。 / This link is unavailable.',
@@ -95,7 +87,9 @@ export default {
     ) {
       return failure(request, 404);
     }
-    if (request.method !== 'GET' && request.method !== 'HEAD') return failure(request, 405);
+    const submission = request.method === 'POST' && env.STRICT_LIMITS_ENABLED === 'true'
+      ? /^\/_\/continue\/([a-z0-9][a-z0-9_-]{0,63})$/.exec(url.pathname) : null;
+    if (!submission && request.method !== 'GET' && request.method !== 'HEAD') return failure(request, 405);
 
     if (url.pathname === '/' || url.pathname === '/robots.txt') {
       try {
@@ -113,8 +107,8 @@ export default {
     }
 
     // A single ASCII path segment shares the reservation's case-insensitive slug contract.
-    if (!/^\/[a-z0-9][a-z0-9_-]{0,63}$/i.test(url.pathname)) return failure(request, 404);
-    const slug = url.pathname.slice(1).toLowerCase();
+    if (!submission && !/^\/[a-z0-9][a-z0-9_-]{0,63}$/i.test(url.pathname)) return failure(request, 404);
+    const slug = submission?.[1] ?? url.pathname.slice(1).toLowerCase();
 
     try {
       const link = await env.CORE_DB.prepare(LOOKUP).bind(url.hostname, slug).first<PublicLink>();
@@ -135,6 +129,12 @@ export default {
       if (link.query_policy !== 'discard') return failure(request, 503);
       const destination = parseDestination(link.destination_url);
       if (!destination) return failure(request, 503);
+
+      if (link.max_count !== null) {
+        const result = await limitedRedirect(request, env, link, url.hostname, slug, destination, publicHeaders());
+        return typeof result === 'number' ? failure(request, result) : result;
+      }
+      if (submission) return failure(request, 400);
 
       // Recheck the candidate and the loop guard in the same read, including all
       // reserved hosts. Do not emit an old Location if the candidate changed.
