@@ -1,3 +1,4 @@
+import { folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
 import { issueToken, validToken, webAssertion } from './web-session.js';
 import { Hono, type Context } from 'hono';
 import type { JWTVerifyGetKey } from 'jose';
@@ -151,6 +152,37 @@ function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
 
 function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) {
   const principal = principalFor(db);
+  for (const resource of ['folders','tags'] as const) {
+    app.get(`${base}/${resource}`, async c => {
+      const requestId=c.get('requestId'), owner=c.get('owner');
+      const params=new URL(c.req.url).searchParams;
+      const parsed=pageQuery.safeParse(Object.fromEntries(params));
+      if (!parsed.success || params.size!==Object.keys(parsed.data).length) {
+        return problem(requestId,'invalid','invalid_list_query');
+      }
+      const {cursor}=parsed.data;
+      const limit=Number(parsed.data.limit ?? 50);
+      const prefix=resource+'.';
+      const after=cursor?.slice(prefix.length) ?? '';
+      if (cursor && (!cursor.startsWith(prefix) || !linkId.safeParse(after).success)) {
+        return problem(requestId,'invalid','invalid_cursor');
+      }
+      // Both SQL fragments are constants. Never interpolate a query or path parameter.
+      const fields=resource==='folders' ? 'parent_id AS parentId,sort_order AS sortOrder' : 'color';
+      const result=await db.prepare(`WITH admitted AS (SELECT a.id FROM principals a WHERE ${principalFilter}),
+        page AS (SELECT id,name,${fields} FROM ${resource}
+          WHERE id>? AND EXISTS(SELECT 1 FROM admitted) ORDER BY id LIMIT ?)
+        SELECT page.* FROM admitted LEFT JOIN page ON 1=1 ORDER BY page.id`)
+        .bind(owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read',after,limit+1)
+        .all<{id:string|null}>();
+      if (!result.success) throw new Error('Classification read failed');
+      if (!result.results.length) return problem(requestId,'forbidden','links_read_denied');
+      const items=result.results[0]?.id===null ? [] : result.results.slice(0,limit);
+      const nextCursor=result.results.length>limit ? prefix+items.at(-1)!.id : null;
+      const schema=resource==='folders' ? folderPage : tagPage;
+      return Response.json(schema.parse({items,nextCursor}),{headers:safeHeaders});
+    });
+  }
   app.get(`${base}/links`, async c => {
     const requestId=c.get('requestId'),owner=c.get('owner');
     const url=new URL(c.req.raw.url);
@@ -295,7 +327,7 @@ export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret
     const request = c.req.raw;
     const url = new URL(request.url);
     const filterable = request.method === 'GET' &&
-      /^\/internal\/api\/links(?:\/[a-f0-9-]{36}\/versions)?$/.test(url.pathname);
+      /^\/internal\/api\/(?:folders|tags|links(?:\/[a-f0-9-]{36}\/versions)?)$/.test(url.pathname);
     if (url.origin !== config.origin || (url.search && !filterable)) return problem(requestId,'missing','not_found');
     const assertion = webAssertion(request,config.origin);
     if (!assertion) return problem(requestId,'forbidden','web_session_required');

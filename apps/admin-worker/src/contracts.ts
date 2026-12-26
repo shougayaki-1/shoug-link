@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
+import { folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
 export { versionSummary, linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
 
 // V1 stores SQLite booleans as 0/1. Decode before exposing snapshots or replay receipts.
@@ -31,11 +31,20 @@ const transitionFailures={
 };
 const transitionResponses={...transitionFailures,
   '200':{description:'Applied (or original authorized revision replayed)',content:json(detailedLink),headers:{ETag:etag}}};
+const classificationList = (operationId:string,schema:z.ZodType) => ({get:{
+  operationId, summary:'List classifications by ascending ID with links:read',
+  parameters:[{name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+    {name:'cursor',in:'query',schema:{type:'string',maxLength:140}}],
+  responses:{'200':{description:'Classification page',content:json(schema)},
+    ...authFailures,'400':failure('Invalid query or cursor')},
+}});
 export const openapi = {
   openapi:'3.1.0', info:{title:'Shoug Link Admin API',version:'0.1.0-draft'}, servers:[{url:'/api/v1'}],
   components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
   security:[{accessOAuth:[]}],
   paths:{
+    '/folders':classificationList('listFolders',folderPage),
+    '/tags':classificationList('listTags',tagPage),
     '/links/{id}/versions':{get:{
       operationId:'listLinkVersions',summary:'Read version metadata, newest first, including logically deleted links',
       parameters:[transitionParams[0],

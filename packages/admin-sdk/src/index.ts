@@ -1,6 +1,6 @@
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
 import {
-  type CreateLink, type UpdateLink, type ListQuery, type LinkBody, type DetailedLinkBody, type LinkPage,
+  folderPage, tagPage, pageQuery, type CreateLink, type UpdateLink, type ListQuery, type LinkBody, type DetailedLinkBody, type LinkPage,
   type LinkVersion, type LinkVersionPage, historyQuery, historyPage, historyDetail, versionSummary,
   createInput, updateInput, listInput, linkId, link, detailedLink, linkPage,
 } from '@shoug-link/admin-contract/links';
@@ -75,6 +75,7 @@ async function readText(response: Response, limit: number) {
 }
 
 type Operation = {
+  resource?: 'folders'|'tags';
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   path: string;
   key?: string;
@@ -90,7 +91,7 @@ export function createAdminClient(options: AdminOptions) {
   // A late 401 from an older request must not rotate a refresh token a second time.
   let generation = 0;
   let refreshing: Promise<void> | undefined;
-  async function send({ method, path, key, body, ifMatch }: Operation) {
+  async function send({ resource, method, path, key, body, ifMatch }: Operation) {
     const headers = new Headers({ Accept: 'application/json, application/problem+json' });
     if (method !== 'GET') {
       input(typeof key === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(key));
@@ -121,7 +122,7 @@ export function createAdminClient(options: AdminOptions) {
       }
       let response: Response;
       try {
-        response = await transport(new Request(origin + '/api/v1/links' + path, {
+        response = await transport(new Request(origin + '/api/v1/' + (resource ?? 'links') + path, {
           method, headers, body: payload, redirect: 'error', cache: 'no-store',
           credentials: 'omit', referrerPolicy: 'no-referrer',
         }));
@@ -182,7 +183,27 @@ export function createAdminClient(options: AdminOptions) {
     return { ...result.data, etag };
   }
 
+  async function classifications(resource:'folders'|'tags',filters:ListLinkVersions) {
+    const query=pageQuery.safeParse({...filters,limit:filters.limit?.toString()});
+    input(query.success);
+    const params=new URLSearchParams();
+    if (query.data.limit) params.set('limit',query.data.limit);
+    if (query.data.cursor) params.set('cursor',query.data.cursor);
+    const {data}=await send({resource,method:'GET',path:params.size?'?'+params:''});
+    const result=(resource==='folders'?folderPage:tagPage).safeParse(data);
+    if (!result.success || result.data.items.length>Number(query.data.limit??50) ||
+        (result.data.nextCursor!==null && (!result.data.items.length ||
+          result.data.nextCursor===query.data.cursor || !pageQuery.shape.cursor.safeParse(result.data.nextCursor).success))) throw invalid();
+    return result.data;
+  }
+
   return {
+    async listFolders(filters:ListLinkVersions={}) {
+      return folderPage.parse(await classifications('folders',filters));
+    },
+    async listTags(filters:ListLinkVersions={}) {
+      return tagPage.parse(await classifications('tags',filters));
+    },
     async listLinkVersions(id: string, filters: ListLinkVersions = {}): Promise<LinkVersionPage> {
       const path = itemPath(id) + '/versions';
       const query = historyQuery.safeParse({ ...filters,

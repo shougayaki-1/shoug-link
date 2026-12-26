@@ -135,7 +135,7 @@ test('Structured provider and transaction failures do not expose raw exceptions'
 
 test('OpenAPI describes implemented history and CRUD and shares request schemas',()=>{
   assert.equal(openapi.openapi,'3.1.0');
-  assert.deepEqual(Object.keys(openapi.paths),['/links/{id}/versions','/links/{id}/versions/{version}','/links','/links/{id}','/links/{id}/versions/{version}/restore','/links/{id}/duplicate','/links/{id}/restore']);
+  assert.deepEqual(Object.keys(openapi.paths),['/folders','/tags','/links/{id}/versions','/links/{id}/versions/{version}','/links','/links/{id}','/links/{id}/versions/{version}/restore','/links/{id}/duplicate','/links/{id}/restore']);
   assert.deepEqual(Object.keys(openapi.paths['/links/{id}']),['get','patch','delete']);
   for(const operation of [openapi.paths['/links/{id}'].delete,openapi.paths['/links/{id}/restore'].post]){
     assert.ok(operation.parameters.some(p=>p.name==='If-Match'&&p.required));assert.ok(operation.parameters.some(p=>p.name==='Idempotency-Key'&&p.required));
@@ -833,4 +833,35 @@ test('folder constraints and authorized intersection of tags on 10k synthetic li
   for(const invalid of ['',primary+','+primary,'invalid'])await problem(await get(query+invalid),400,'invalid_list_query');
   db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
   await problem(await get(query+primary),403,'links_read_denied');
+});
+
+test('classification reads share authorization, keep parent IDs and isolate cursors',async t=>{
+  const {db,get,app,binding}=setup(t);
+  const {createAdminClient}=await import('@shoug-link/admin-sdk');
+  const api=createAdminClient({origin:config.origin,accessToken:async()=>'synthetic',
+    transport(request){request.headers.set('cf-access-jwt-assertion',assertion);return app.request(request);}});
+  assert.deepEqual(await api.listTags(),{items:[],nextCursor:null});
+  db.exec(`INSERT INTO folders VALUES ('${primary}',NULL,'Root','root',0,1,1),
+    ('${secondary}','${primary}','Child','child',1,1,1);
+    INSERT INTO tags VALUES ('${primary}','Alpha','alpha',NULL,1);`);
+  const first=await api.listFolders({limit:1});
+  assert.deepEqual(first.items,[{id:primary,name:'Root',parentId:null,sortOrder:0}]);
+  const last=await api.listFolders({cursor:first.nextCursor});
+  assert.deepEqual(last,{items:[{id:secondary,name:'Child',parentId:primary,sortOrder:1}],nextCursor:null});
+  assert.deepEqual((await api.listTags()).items,[{id:primary,name:'Alpha',color:null}]);
+  await problem(await get('/tags?cursor='+first.nextCursor),400,'invalid_cursor');
+  for(const query of ['limit=201','limit=1&limit=2','unknown=x']) {
+    await problem(await get('/folders?'+query),400,'invalid_list_query');
+  }
+  const web={...config,audience:'b'.repeat(64)};
+  const jwt=await signed({audience:web.audience});
+  const internal=createInternalAdminApi(web,binding,'a'.repeat(64),getKey);
+  const read=()=>internal.request(config.origin+'/internal/api/folders?limit=1',{headers:{
+    'Sec-Fetch-Site':'same-origin','X-Shoug-Web':'1','Cf-Access-Jwt-Assertion':jwt,Cookie:'CF_Authorization='+jwt}});
+  const response=await read();
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await response.json(),first);
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
+  await problem(await read(),403,'links_read_denied');
+  await problem(await get('/tags'),403,'links_read_denied');
 });

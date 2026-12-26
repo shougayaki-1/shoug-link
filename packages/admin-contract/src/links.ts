@@ -58,7 +58,8 @@ export const versionSummary = z.strictObject({
 });
 export const historyPage = z.strictObject({items:versionSummary.array().max(200),nextCursor:z.string().nullable()});
 export const historyDetail = versionSummary.extend({snapshot:mutationSnapshot});
-export const historyQuery = listInput.pick({limit: true, cursor: true});
+export const pageQuery = listInput.pick({limit: true, cursor: true});
+export const historyQuery = pageQuery;
 export type LinkVersionSummary = z.output<typeof versionSummary>;
 export type LinkVersionPage = z.output<typeof historyPage>;
 // The API identifies the resource in the path, not in each historical snapshot.
@@ -87,3 +88,9 @@ export function compareLinkVersions(before: LinkVersion, after: LinkVersion): Ve
   }
   return changes;
 }
+
+const classification = z.strictObject({id:linkId,name:z.string().min(1)});
+const folder = classification.extend({parentId:linkId.nullable(),sortOrder:z.number().int()});
+const tag = classification.extend({color:z.string().nullable()});
+export const folderPage = z.strictObject({items:folder.array().max(200),nextCursor:z.string().nullable()});
+export const tagPage = z.strictObject({items:tag.array().max(200),nextCursor:z.string().nullable()});
