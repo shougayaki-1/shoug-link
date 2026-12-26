@@ -198,3 +198,31 @@ test('a source mismatch after restoring only part of the database cannot expose 
   sql.exec("UPDATE links SET destination_url='https://different.example.org/'");
   assert.equal((await readMetadata(db,link.id)).title,null);
 });
+
+test('alias-only revisions preserve a completed or pending result without extra delivery',async t=>{
+  parserEvents(t);
+  const {db,sql,create,edit,queue,notices}=fixture(t);
+  let link=await create();
+  // Reproduce #61's version/outbox contract on a branch without its alias API.
+  async function alias(action) {
+    link=await edit(link,{title:''});
+    const event='link.alias.'+action;
+    sql.prepare('UPDATE link_versions SET change_summary=? WHERE link_id=? AND version=?').run(event,link.id,link.revision);
+    sql.prepare("UPDATE outbox_events SET event_type=? WHERE resource_id=? AND json_extract(payload_json,'$.revision')=?")
+      .run(event,link.id,link.revision);
+  }
+  await dispatchMetadata(db,queue);
+  await alias('create');
+  await consumeMetadata(db,[message(notices[0])],async()=>{
+    await alias('edit');
+    return capture(html('Original'));
+  });
+  assert.equal((await readMetadata(db,link.id)).title,'Original');
+  await alias('delete');
+  await alias('create');
+  assert.equal((await readMetadata(db,link.id)).title,'Original');
+  assert.deepEqual(await dispatchMetadata(db,queue),{staged:0,sent:0,deferred:0});
+  sql.prepare("UPDATE link_versions SET snapshot_json=json_set(snapshot_json,'$.destinationUrl','https://other.example.org') WHERE version=?")
+    .run(link.revision-1);
+  assert.equal((await readMetadata(db,link.id)).title,null);
+});

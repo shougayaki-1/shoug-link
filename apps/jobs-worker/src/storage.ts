@@ -15,6 +15,18 @@ const due=`type='metadata' AND status IN ('queued','running') AND
 const idPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export const validId=(id:unknown):id is string=>typeof id==='string' && idPattern.test(id);
 
+// Alias-only revisions do not publish another metadata event. Require a
+// contiguous history with the very same source, including every alias edit.
+function sourceMatches(version:'?'|'m.source_revision') {
+  return `EXISTS (SELECT 1 FROM link_versions v WHERE v.link_id=l.id AND v.version=${version}
+    AND v.version<=l.revision AND json_extract(v.snapshot_json,'$.destinationUrl')=l.destination_url
+    AND (v.version=l.revision OR l.revision-v.version=(
+      SELECT COUNT(*) FROM link_versions a WHERE a.link_id=l.id
+        AND a.version>v.version AND a.version<=l.revision
+        AND a.change_summary IN ('link.alias.create','link.alias.edit','link.alias.delete')
+        AND json_extract(a.snapshot_json,'$.destinationUrl')=l.destination_url)))`;
+}
+
 function payload(json:string):Payload|null {
   try {
     const value=JSON.parse(json);
@@ -87,10 +99,8 @@ export class MetadataStore {
   async target(job:Claim):Promise<Target|null> {
     const {linkId,revision}=job.payload;
     const row=await this.s(`SELECT l.destination_url AS source FROM links l
-      JOIN link_versions v ON v.link_id=l.id AND v.version=l.revision
-        AND json_extract(v.snapshot_json,'$.destinationUrl')=l.destination_url
       JOIN jobs j ON j.id=? AND j.status='running' AND j.lease_token=? AND j.lease_until>${now}
-      WHERE l.id=? AND l.revision=? AND l.status='active'`,job.id,job.token,linkId,revision)
+      WHERE l.id=? AND ${sourceMatches('?')} AND l.status='active'`,job.id,job.token,linkId,revision)
       .first<{source:string}>();
     return row ? {...job,source:row.source} : null;
   }
@@ -111,7 +121,7 @@ export class MetadataStore {
 
   async complete(job:Target,metadata:Metadata) {
     const {id,token,source,payload:{linkId,revision}}=job;
-    const current="l.id=? AND l.revision=? AND l.destination_url=? AND l.status='active'";
+    const current=`l.id=? AND ${sourceMatches('?')} AND l.destination_url=? AND l.status='active'`;
     // The lease must remain current through the *last* statement. A suppressed
     // write or a lease expiring in the batch triggers a NOT NULL rollback.
     return this.pair(
@@ -136,9 +146,7 @@ export class MetadataStore {
 export function readMetadata(db:CoreD1,linkId:string) {
   return db.prepare(`SELECT COALESCE(NULLIF(l.title,''),m.title) AS title,
       COALESCE(l.description,m.description) AS description,m.site_name AS siteName,m.fetched_at AS fetchedAt
-    FROM links l LEFT JOIN link_metadata m ON m.link_id=l.id AND m.source_revision=l.revision
-      AND EXISTS (SELECT 1 FROM link_versions v WHERE v.link_id=l.id AND v.version=l.revision
-        AND json_extract(v.snapshot_json,'$.destinationUrl')=l.destination_url)
+    FROM links l LEFT JOIN link_metadata m ON m.link_id=l.id AND ${sourceMatches('m.source_revision')}
     WHERE l.id=? AND l.status<>'deleted'`).bind(linkId)
     .first<Metadata & {fetchedAt:number|null}>();
 }
