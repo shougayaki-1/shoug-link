@@ -155,7 +155,7 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
             {conflict && <Typography component="h3" variant="subtitle1">入力内容</Typography>}
             {copyUrl ? <Typography role="status" sx={{overflowWrap:'anywhere'}}>新しい短縮URL　{copyUrl}</Typography>
               : action==='duplicate' ? <Typography>転送先、タイトル、説明を複製し、新しい短縮URLを公開します。停止中のリンクからも公開中のリンクが作成されます。</Typography>
-              : action==='version' ? <Typography>第{version}版の転送先、タイトル、説明、お気に入り、公開期間、公開状態を新しい版として保存します。公開中の版を選ぶと転送が再開します。</Typography>
+              : action==='version' ? <Typography>第{version}版の転送先、タイトル、説明、お気に入り、公開期間、公開状態を新しい版として保存します。{import.meta.env.VITE_REDIRECT_RULES_ENABLED==='true' && '選択した版に条件別転送の記録があれば、その条件も復元します。'}公開中の版を選ぶと転送が再開します。</Typography>
               : action==='edit' ? <>
               <TextField name="title" label="タイトル" defaultValue={item.title} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
               <TextField name="destinationUrl" label="転送先URL" required defaultValue={item.destinationUrl} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />

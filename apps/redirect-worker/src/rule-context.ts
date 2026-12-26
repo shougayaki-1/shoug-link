@@ -1,4 +1,4 @@
-import type { RuleContext } from '@shoug-link/admin-contract/rules';
+import { requestQuery,type RuleContext } from '@shoug-link/admin-contract/rules';
 
 function language(header:string) {
   let best=0;
@@ -33,11 +33,7 @@ export function requestContext(request:Request & {cf?:{country?:string|null;regi
   const country=geo?.country && /^[A-Z]{2}$/.test(geo.country) && geo.country!=='XX'?geo.country:undefined;
   const region=country && geo?.regionCode && /^[A-Z0-9]{1,3}$/.test(geo.regionCode)
     ?country+'-'+geo.regionCode:undefined;
-  const url=new URL(request.url);
-  // Never match a truncated query. A duplicate key past the cap would make
-  // what looks like a single exact value ambiguous.
-  const query:RuleContext['query']=url.search.length<=4096 && url.searchParams.size<=32?[]:undefined;
-  if (query) url.searchParams.forEach((value,key)=>query.push({key,value}));
+  const query=requestQuery(new URL(request.url));
   return {os,device,country,region,language:language(request.headers.get('accept-language')??''),
     instant:new Date(now).toISOString(),query,bucket:randomBucket()};
 }

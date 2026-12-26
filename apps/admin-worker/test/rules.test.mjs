@@ -159,3 +159,24 @@ test('public decision cannot use malformed, newly reserved or concurrently chang
   };
   await reject();
 });
+
+test('percent-encoded destinations remain editable and simulatable within the Admin request budget',async t=>{
+  const {api,app,effects}=fixture(t);
+  const link=await api.createLink({destinationUrl:defaultUrl},'create');
+  const rule={...second,destinationUrl:'https://target.test/'+'あ'.repeat(360)};
+  const before=effects();
+  const oversized=JSON.stringify({rules:Array(6).fill(rule)});
+  assert.ok(Buffer.byteLength(oversized)<16384);
+  const response=await app.request(hostname+'/links/'+link.id+'/rules',{method:'PUT',headers:{
+    authorization:'Bearer synthetic','cf-access-jwt-assertion':assertion,'Content-Type':'application/json',
+    'If-Match':link.etag,'Idempotency-Key':'oversized',
+  },body:oversized});
+  assert.equal(response.status,422);
+  assert.deepEqual(effects(),before);
+  const saved=await api.replaceLinkRules(link.id,{rules:Array(3).fill(rule)},write(link,'save'));
+  const rules=saved.rules.toReversed();
+  const next=await api.replaceLinkRules(link.id,{rules},write(saved,'reorder'));
+  assert.deepEqual(next.rules,rules);
+  assert.deepEqual(await api.evaluateLinkRules(link.id,{rules,context},next.etag),
+    {index:0,destinationUrl:new URL(rule.destinationUrl).href});
+});

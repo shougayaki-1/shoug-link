@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateRules, rulesInput, ruleContext, shadowedRules } from '../dist/rules.js';
+import { requestQuery,evaluateRules, rulesInput, ruleContext, shadowedRules } from '../dist/rules.js';
 
 const ctx={instant:'2026-12-26T15:00:00.000Z',os:'ios',device:'mobile',country:'JP',
   region:'JP-13',language:'ja',bucket:45,query:[{key:'channel',value:'mail'}]};
@@ -56,4 +56,15 @@ test('bounded typed conditions and safe destinations reject invalid or executabl
   for (const extra of [{country:'US'},{bucket:100},{instant:'invalid'},{ip:'127.0.0.1'}]) {
     assert.equal(ruleContext.safeParse({...ctx,...extra}).success,false);
   }
+});
+
+test('incoming query boundaries use the original URL, excluding fragments and refusing truncation',()=>{
+  const query=raw=>requestQuery(new URL('https://short.test/abc?'+raw));
+  assert.deepEqual(query('via=app#fragment'),[{key:'via',value:'app'}]);
+  assert.deepEqual(query('via=app%23fragment'),[{key:'via',value:'app#fragment'}]);
+  assert.equal(query('via=app&extra='+'%61'.repeat(1500)),undefined);
+  assert.equal(query('key='+'a'.repeat(4091)).length,1);
+  assert.equal(query('key='+'a'.repeat(4092)),undefined);
+  assert.equal(query('k=v&'.repeat(32)).length,32);
+  assert.equal(query('k=v&'.repeat(33)),undefined);
 });

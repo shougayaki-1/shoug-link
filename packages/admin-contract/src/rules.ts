@@ -51,14 +51,22 @@ function uniqueIds(rules:{id?:string}[]) {
   const ids=rules.flatMap(rule=>rule.id?[rule.id]:[]);
   return ids.length===new Set(ids).size;
 }
-export const savedRules=rule.array().max(12).refine(uniqueIds);
-export const rulesInput=z.strictObject({rules:rule.partial({id:true}).array().max(12).refine(uniqueIds)});
+// A saved set must still fit the Admin 16 KiB request envelope when reordered
+// or simulated. Reserve space for IDs, percent-encoded URLs and a 4 KiB context.
+const bytes=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)).byteLength;
+export function ruleSetFits(rules:{id?:string;destinationUrl:string}[]) {
+  const normalized=rules.map(r=>({...r,id:r.id??'0'.repeat(36),
+    destinationUrl:URL.canParse(r.destinationUrl)?new URL(r.destinationUrl).href:r.destinationUrl}));
+  return bytes({rules:normalized})<=12*1024;
+}
+export const savedRules=rule.array().max(12).refine(uniqueIds).refine(ruleSetFits);
+export const rulesInput=z.strictObject({rules:rule.partial({id:true}).array().max(12).refine(uniqueIds).refine(ruleSetFits)});
 export const rulesView=z.strictObject({linkId:id,revision:z.number().int().positive(),defaultDestinationUrl:target,rules:savedRules});
 export const ruleContext=z.strictObject({
   os:os.optional(),device:device.optional(),country:country.optional(),region:region.optional(),
   language:language.optional(),instant,bucket:z.number().int().min(0).max(99),
   query:z.strictObject({key,value:text}).array().max(32).optional(),
-}).refine(c=>!c.region||c.region.startsWith(c.country+'-'));
+}).refine(c=>!c.region||c.region.startsWith(c.country+'-')).refine(c=>bytes({context:c})<=4096);
 export const simulationInput=rulesInput.extend({context:ruleContext});
 export const simulationResult=z.strictObject({
   index:z.number().int().min(0).max(11).nullable(),destinationUrl:target,
@@ -67,6 +75,24 @@ export type RuleContext=z.output<typeof ruleContext>;
 export type RulesView=z.output<typeof rulesView>;
 export type RulesInput=z.output<typeof rulesInput>;
 export type DraftRule=RulesInput['rules'][number];
+
+export function rulesMatch(saved:RulesView['rules'],draft:DraftRule[]) {
+  return saved.length===draft.length && saved.every((rule,i)=>{
+    const expected=draft[i]!;
+    return (!expected.id || expected.id===rule.id) && rule.name===expected.name.trim() &&
+      rule.destinationUrl===new URL(expected.destinationUrl).href && rule.enabled===expected.enabled &&
+      JSON.stringify(rule.conditions)===JSON.stringify(expected.conditions);
+  });
+}
+
+// Compare the entire encoded query before decoding. A duplicate key past
+// the cap would make what looks like a single exact value ambiguous.
+export function requestQuery(url:URL):RuleContext['query'] {
+  if (url.search.length>4096 || url.searchParams.size>32) return undefined;
+  const pairs:NonNullable<RuleContext['query']>=[];
+  url.searchParams.forEach((value,key)=>pairs.push({key,value}));
+  return pairs;
+}
 
 export function evaluateRules(rules:DraftRule[],context:RuleContext) {
   const when=Date.parse(context.instant);
@@ -102,6 +128,12 @@ export function evaluateRules(rules:DraftRule[],context:RuleContext) {
   return index===-1?null:index;
 }
 
+export function unconditional(group:Pick<Expression,'conditions'|'operator'>):boolean {
+  const always=(c:Expression['conditions'][number]):boolean=>'conditions' in c
+    ?unconditional(c):c.field==='percentage' && c.value===100;
+  return group.operator==='AND'?group.conditions.every(always):group.conditions.some(always);
+}
+
 // Shadowing warnings are advisory; a deliberate catch-all is permitted.
 export function shadowedRules(rules:DraftRule[]) {
   const shadows:number[]=[];
@@ -112,9 +144,7 @@ export function shadowedRules(rules:DraftRule[]) {
     const fingerprint=JSON.stringify(rule.conditions);
     if (matchedAll || seen.has(fingerprint)) shadows.push(index);
     seen.add(fingerprint);
-    const conditions=rule.conditions;
-    if (conditions.conditions.some(c=>'field' in c && c.field==='percentage' && c.value===100)
-        && (conditions.operator==='OR'||conditions.conditions.length===1)) matchedAll=true;
+    if (unconditional(rule.conditions)) matchedAll=true;
   }
   return shadows;
 }

@@ -1,4 +1,4 @@
-import {rulesInput,rulesView,simulationInput,simulationResult,evaluateRules,
+import {rulesInput,rulesView,rulesMatch,simulationInput,simulationResult,evaluateRules,
   type RulesInput,type RuleContext} from '@shoug-link/admin-contract/rules';
 export type {RuleContext, RulesInput, RulesView, DraftRule} from '@shoug-link/admin-contract/rules';
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
@@ -250,13 +250,7 @@ export function createAdminClient(options: AdminOptions) {
         ifMatch:write?.ifMatch,body:body.data});
       const result=rulesView.safeParse(data);
       if (!result.success || result.data.linkId!==id || etag!==`"sl-${id}-v${result.data.revision}"` ||
-          write.ifMatch!==`"sl-${id}-v${result.data.revision-1}"` || result.data.rules.length!==body.data.rules.length ||
-          result.data.rules.some((rule,i)=>{
-            const draft=body.data.rules[i]!;
-            return (draft.id && draft.id!==rule.id) || rule.name!==draft.name.trim() ||
-              rule.destinationUrl!==new URL(draft.destinationUrl).href || rule.enabled!==draft.enabled ||
-              JSON.stringify(rule.conditions)!==JSON.stringify(draft.conditions);
-          })) throw invalid();
+          write.ifMatch!==`"sl-${id}-v${result.data.revision-1}"` || !rulesMatch(result.data.rules,body.data.rules)) throw invalid();
       return {...result.data,etag};
     },
     async evaluateLinkRules(id:string,values:RulesInput & {context:RuleContext},ifMatch:string) {

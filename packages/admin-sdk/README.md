@@ -60,3 +60,25 @@ const changes = compareLinkVersions(before, after);
 | 別名の永久停止 | `deleteLinkAlias(id,aliasId,write)` |
 
 成功時は `{linkId, revision, alias, etag}` が返ります。親リンクの設定編集と別名の変更は版を共有します。次の変更には更新後の `etag` を使ってください。削除後もそのドメインで同じ短縮名は再利用できません。
+
+## 条件別転送（#17、既定無効）
+
+`getLinkRules(id)` は現在のデフォルト転送先と優先順の候補、親リンクの `etag` を返します。
+`evaluateLinkRules(id, {rules, context}, etag)` で未保存の案を検証し、`replaceLinkRules(id, {rules}, {ifMatch:etag, idempotencyKey})` で全件置換します。既存の候補は ID を保持し、新規候補だけ ID を省略します。空配列で全件解除します。転送先は必ずリンク本体にも必要です。
+
+```ts
+const { etag } = await client.getLinkRules(id);
+const rules: DraftRule[] = [{
+  name: '週末の日本語ページ', enabled: true,
+  destinationUrl: 'https://example.com/weekend',
+  conditions: { version: 1, operator: 'AND', conditions: [
+    { field: 'weekday', operator: 'in', value: [0, 6] },
+    { field: 'language', operator: 'equals', value: 'ja' },
+  ] },
+}];
+const preview = await client.evaluateLinkRules(id, {
+  rules, context: { instant: '2026-12-26T00:00:00.000Z', language: 'ja', bucket: 0 },
+}, etag);
+```
+
+判定結果の `index` は先頭が 0、デフォルトは null です。対象は転送先の選択です。公開期間・利用制限などの許可条件は実際のアクセス時に別途検査されます。書き込み結果が不明な場合は、同じ入力、ETag と冪等キーで再試行してください。

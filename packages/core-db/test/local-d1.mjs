@@ -74,5 +74,23 @@ try {
   const rows=await s('SELECT version,snapshot_json FROM link_versions WHERE link_id=? ORDER BY version DESC LIMIT 3',x.id).all();
   assert.deepEqual(rows.results.map(row=>JSON.parse(row.snapshot_json).aliases.map(a=>a.enabled)),[[],[0],[1]]);
   assert.equal((await s('SELECT revision FROM links WHERE id=?',x.id).first()).revision,8);
-  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement','alias replay, status and tombstone']}));
+  const rule={enabled:true,name:'日本語',conditions:{version:1,operator:'AND',conditions:[
+    {field:'language',operator:'in',value:['ja','ko']},
+    {operator:'OR',conditions:[{field:'device.os',operator:'equals',value:'ios'}]},
+  ]},destinationUrl:'https://destination.test/記事'};
+  const setRules=()=>repo.replaceRules(scope('rules'),x.id,8,[rule,{...rule,name:'無効',enabled:false}]);
+  const [one,two]=await Promise.all([setRules(),setRules()]);
+  assert.deepEqual(one,two);
+  assert.equal(one.revision,9);
+  const snapshot=async version=>JSON.parse((await s('SELECT snapshot_json FROM link_versions WHERE link_id=? AND version=?',x.id,version).first()).snapshot_json);
+  const stored=(await snapshot(9)).rules;
+  assert.deepEqual(stored.map(({id,...rest})=>rest),[rule,{...rule,name:'無効',enabled:false}]
+    .map(r=>({...r,destinationUrl:new URL(r.destinationUrl).href})));
+  await assert.rejects(repo.replaceRules(scope('loop'),x.id,9,[{...rule,destinationUrl:'https://other.test/'}]),{code:'invalid-input'});
+  await repo.replaceRules(scope('order'),x.id,9,stored.toReversed());
+  assert.deepEqual((await snapshot(10)).rules,stored.toReversed());
+  await repo.replaceRules(scope('remove-rules'),x.id,10,[]);
+  assert.deepEqual((await snapshot(11)).rules,[]);
+  assert.equal((await s('SELECT count(*) n FROM redirect_rules').first()).n,0);
+  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement','alias replay, status and tombstone','rule replay, ordering, loop guard and removal']}));
 } finally { await mf.dispose(); }
