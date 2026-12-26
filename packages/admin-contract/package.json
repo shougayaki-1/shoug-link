@@ -11,6 +11,10 @@
       "types": "./src/analytics.ts",
       "default": "./dist/analytics.js"
     },
+    "./webhooks": {
+      "types": "./src/webhooks.ts",
+      "default": "./dist/webhooks.js"
+    },
     "./health": {
       "types": "./src/health.ts",
       "default": "./dist/health.js"

@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@shoug-link/core-db": "workspace:*",
-    "@shoug-link/outbound-policy": "workspace:*"
+    "@shoug-link/outbound-policy": "workspace:*",
+    "@shoug-link/webhooks": "workspace:*"
   }
 }

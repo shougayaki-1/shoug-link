@@ -72,3 +72,4 @@ export async function consumeMetadata(db:CoreD1,messages:readonly Message[],read
 }
 export { dispatchHealth, consumeHealth } from './health.js';
 export { pruneHealthHistory } from './health-store.js';
+export { dispatchWebhooks, consumeWebhooks, pruneWebhookHistory } from './webhooks.js';
