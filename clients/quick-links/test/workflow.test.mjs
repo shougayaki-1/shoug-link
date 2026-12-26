@@ -18,7 +18,7 @@ const link = { id, shortUrl:'https://short.test/demo', slug:'demo', destinationU
 const item = {...link, title:'Sample', description:'sensitive',etag:'"1"',isFavorite:true};
 const proof = {code:'sample.code',verifier:'A'.repeat(43)};
 const challenge = verifier => createHash('sha256').update(verifier).digest('base64url');
-const grant = { access_token:'sample-access', refresh_token:'sample-refresh', token_type:'bearer', expires_in:900 };
+const grant = { access_token:'oauth:sample-access', refresh_token:'sample-refresh', token_type:'bearer', expires_in:900 };
 const session = () => ({ accessToken:'old', refreshToken:'rotate', expiresAt:Date.now()+900000 });
 const storage = value => ({
   value, async load(){ return this.value; }, async save(next){ this.value=next; }, async clear(){ this.value=null; },
@@ -99,6 +99,8 @@ test('invalid grant bodies and partial credential failures are redacted, logout 
     ()=>new Response('sensitive login HTML'),()=>Response.json({...grant,padding:'sensitive'.repeat(4000)}),
     ()=>Response.json({...grant,resource:'https://private.test'}),()=>Response.json({...grant,token_type:'basic'}),
     ()=>Response.json({...grant,expires_in:0}),()=>Response.json({...grant,access_token:'sensitive injected\n'}),
+    ...['oauth:','oauth:sensitive:token','other:token','oauth:x\n','oauth:'+'x'.repeat(8187)].map(access_token =>
+      ()=>Response.json({...grant,access_token})),
     ()=>{throw new Error('sensitive');},
   ]) {
     const store=storage();
@@ -148,7 +150,7 @@ test('a rotated token is reused on the queued operation and the original write k
   const [created,list]=await Promise.all([run(create),run({kind:'list',favorite:true,q:'例'})]);
   assert.deepEqual(created,{kind:'created',shortUrl:link.shortUrl});
   assert.deepEqual(list,{kind:'list',items:[{title:'Sample',site:'site.test',id,shortUrl:link.shortUrl}],cursor:'next'});
-  assert.deepEqual(calls,[['Bearer old',create.key],'refresh',['Bearer sample-access',create.key],['read','Bearer sample-access']]);
+  assert.deepEqual(calls,[['Bearer old',create.key],'refresh',['Bearer oauth:sample-access',create.key],['read','Bearer oauth:sample-access']]);
   assert.equal(store.value.refreshToken,grant.refresh_token);
   assert.doesNotMatch(JSON.stringify([created,list]),/private|sensitive|sample-access/);
 });

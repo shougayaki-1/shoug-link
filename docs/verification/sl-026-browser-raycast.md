@@ -25,3 +25,18 @@
 3. `pnpm --filter @shoug-link/browser-extension run test:browser` はインストール済みの Playwright Chromium を使用。既定版を一時プロフィールに読み込んで接続不能を確認後、一時コピーで合成 metadata をビルドし、タブ・右クリックイベント・認可画面・通信・クリップボードだけをテスト側で置き換えた。拡張ページとサービスワーカーのメッセージ、URL 確認、作成、入力拒否、コピー、QR の独立復号、検索、空・失敗時の表示、ログアウト後の session/local 空状態を検査。幅380pxと320pxを確認し、コピー通知が QR を覆った初期不具合を直して画面内表示の検査を追加。合成ホストは配布コードに含めない。
 
 実際の Chrome/Edge のツールバーやメニュー操作、OS クリップボード、Raycast 本体、実 Access・実 API、ストア上の ID、失効・更新の実機動作は未検証。特に既存の管理 API は異なる Origin と cross-site を拒否するため、拡張の実際のリクエストが拒否される可能性がある。認可設定、Origin 検査、機能フラグは変更していない。これらの確認まで #26 の受入は継続。
+
+## Managed OAuth 形式の追試（#2・#22・#26）
+
+[Cloudflare の公式例](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/#token-format)
+にある小文字の oauth: を不透明なアクセス資格の一部として扱う。
+CLI、ブラウザ・Raycast 共通クライアント、SDK、Admin は同じ形式検証を使用する。
+トークン全体は 8192 文字以内の ASCII に制限し、空の本体・追加のコロン・改行・上限超過を拒否する。
+署名済み Access JWT の検証は引き続き必須。
+
+固定 lockfile から対象をビルドした後、以下の 18 件が成功した。
+ループバック、更新と再送、失効要求をすべて合成データで確認。実際の Access は未検証。
+
+```sh
+node --test apps/admin-worker/test/oauth.test.mjs apps/cli/test/oauth.test.mjs clients/quick-links/test/workflow.test.mjs
+```

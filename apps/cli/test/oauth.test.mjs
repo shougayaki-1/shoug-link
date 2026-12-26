@@ -74,14 +74,14 @@ test('real loopback PKCE, typed CLI, signed Access, SQLite, opaque 401 rotation 
       }
       assert.equal(url.href,p.tokenEndpoint);
       exchanges.push(fields);
-      return Response.json({token_type:'Bearer',access_token:'synthetic-access-'+exchanges.length,
+      return Response.json({token_type:'Bearer',access_token:'oauth:synthetic-access-'+exchanges.length,
         refresh_token:'synthetic-refresh-'+exchanges.length,expires_in:900,resource:p.resource});
     }
     assert.equal(url.origin,origin);
     const auth=request.headers.get('authorization');
     sent.push([auth,request.headers.get('idempotency-key'),await request.clone().text()]);
-    if(auth==='Bearer synthetic-access-1')return new Response('<html>login</html>',{status:401});
-    assert.equal(auth,'Bearer synthetic-access-2');
+    if(auth==='Bearer oauth:synthetic-access-1')return new Response('<html>login</html>',{status:401});
+    assert.equal(auth,'Bearer oauth:synthetic-access-2');
     request.headers.set('cf-access-jwt-assertion',assertion);
     return app.request(request);
   }
@@ -115,7 +115,7 @@ test('real loopback PKCE, typed CLI, signed Access, SQLite, opaque 401 rotation 
   assert.deepEqual(sent[0].slice(1),sent[1].slice(1));
   assert.equal(db.prepare('SELECT count(*) n FROM links').get().n,1);
   assert.equal(await command('logout'),0);
-  assert.deepEqual(revocations,['synthetic-refresh-2','synthetic-access-2']);
+  assert.deepEqual(revocations,['synthetic-refresh-2','oauth:synthetic-access-2']);
   assert.equal(await store.getPassword(),null);
   assert.equal(await command('list'),1);
   assert.equal(sent.length,2);
@@ -144,6 +144,8 @@ test('invalid refresh responses cannot replace credentials or leak into a resour
     new Response('login',{status:302}),new Response('not json'),
     Response.json({access_token:'fresh',token_type:'Bearer',expires_in:900,resource:'https://other.test'}),
     Response.json({access_token:'fresh',token_type:'Basic',expires_in:900}),
+    ...['oauth:','oauth:bad:token','other:token','oauth:x\n','oauth:'+'x'.repeat(8187)].map(access_token =>
+      Response.json({access_token,token_type:'Bearer',expires_in:900})),
     Response.json({access_token:'fresh',token_type:'Bearer',expires_in:900,extra:'x'.repeat(33000)}),
   ]) {
     const store=memory();
