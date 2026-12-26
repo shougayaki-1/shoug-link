@@ -18,7 +18,7 @@ try {
   const migrations = new URL('../migrations/',import.meta.url);
   for (const file of (await readdir(migrations)).sort()) {
     const sql = (await readFile(new URL(file,migrations),'utf8')).trim();
-    await db.batch(sql.split(/\n(?=CREATE )/).map(q=>s(q)));
+    await db.batch(sql.split(/\n(?=CREATE |ALTER TABLE )/).map(q=>s(q)));
   }
   await db.batch([
     s("INSERT INTO domains VALUES ('d1','short.test','active',1,123,123,123)"),

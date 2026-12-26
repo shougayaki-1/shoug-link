@@ -800,3 +800,37 @@ test('period edits are atomic, validate partial bounds and can be explicitly cle
   assert.equal((await cleared.json()).expiresAt,expiresAt);
   assert.equal(db.prepare('SELECT starts_at FROM links').get().starts_at,null);
 });
+
+test('folder constraints and authorized intersection of tags on 10k synthetic links', async t=>{
+  const {db,get}=setup(t);
+  const folder=db.prepare('INSERT INTO folders(id,parent_id,name,normalized_name,created_at,updated_at) VALUES(?,?,?,?,1,1)');
+  folder.run(primary,null,'Root','root');
+  folder.run(secondary,primary,'Child','child');
+  folder.run('third',secondary,'Root','root');
+  assert.throws(()=>folder.run('other',null,'ROOT','root'),/UNIQUE/);
+  assert.throws(()=>folder.run('other',primary,'CHILD','child'),/UNIQUE/);
+  assert.throws(()=>folder.run('self','self','Self','self'),/invalid folder/);
+  assert.throws(()=>db.prepare("UPDATE folders SET parent_id='third' WHERE id=?").run(primary),/folder cycle/);
+  assert.equal(db.prepare('SELECT parent_id FROM folders WHERE id=?').get(primary).parent_id,null);
+  db.exec(`INSERT INTO tags VALUES ('${primary}','A','a',NULL,1),('${secondary}','B','b',NULL,1);
+    WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+    INSERT INTO links(id,destination_url,title,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at,folder_id)
+    SELECT printf('12345678-abcd-7000-8000-%012d',n),'https://example.test/','Entry','active',302,0,'discard',1,n,n,
+      CASE WHEN n%2=0 THEN '${primary}' ELSE '${secondary}' END FROM seq;
+    INSERT INTO public_urls SELECT id,id,'${primary}','s'||created_at,1,1,1,NULL FROM links;
+    INSERT INTO link_tags SELECT id,'${primary}',1 FROM links WHERE created_at%3=0;
+    INSERT INTO link_tags SELECT id,'${secondary}',1 FROM links WHERE created_at%5=0;`);
+  assert.throws(()=>db.prepare('DELETE FROM folders WHERE id=?').run(primary),/FOREIGN KEY/);
+  const query=`/links?limit=2&folderId=${primary}&tagIds=`;
+  const start=performance.now();
+  const first=await (await get(query+primary+','+secondary)).json();
+  t.diagnostic('10k local SQLite filtered first page ms: '+(performance.now()-start).toFixed(2));
+  assert.deepEqual(first.items.map(item=>item.slug),['s9990','s9960']);
+  const cursor='&cursor='+first.nextCursor;
+  const next=await (await get(query+secondary+','+primary+cursor)).json();
+  assert.deepEqual(next.items.map(item=>item.slug),['s9930','s9900']);
+  await problem(await get(query+primary+cursor),400,'invalid_cursor');
+  for(const invalid of ['',primary+','+primary,'invalid'])await problem(await get(query+invalid),400,'invalid_list_query');
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
+  await problem(await get(query+primary),403,'links_read_denied');
+});

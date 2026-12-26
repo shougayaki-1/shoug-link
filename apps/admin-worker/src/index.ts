@@ -166,6 +166,13 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     const limit=Number(parsed.data.limit??50);
     const filterValues = [q??null, status??null, domainId??null];
     if (favorite !== undefined) filterValues.push(favorite);
+    const {folderId,tagIds}=parsed.data;
+    const tags=tagIds?.split(',').sort() ?? [];
+    if (folderId || tags.length) filterValues.push('classification',folderId??null,...tags);
+    const classification = [
+      ...(folderId ? ['AND l.folder_id=?'] : []),
+      ...tags.map(()=>'AND l.id IN (SELECT link_id FROM link_tags WHERE tag_id=?)'),
+    ].join(' ');
     const fingerprint = await filterFingerprint(filterValues);
     let afterAt:number|null=null,afterId:string|null=null;
     if(cursor!==undefined){
@@ -182,13 +189,14 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
         FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 JOIN domains d ON d.id=p.domain_id
         WHERE EXISTS(SELECT 1 FROM admitted) AND ((? IS NULL AND l.status<>'deleted') OR l.status=?)
           AND (? IS NULL OR d.id=?) AND (? IS NULL OR l.is_favorite=?)
+          ${classification}
           AND (? IS NULL OR instr(lower(l.title),lower(?))>0 OR
             instr(lower(p.normalized_slug),lower(?))>0 OR instr(lower(l.destination_url),lower(?))>0)
           AND (? IS NULL OR l.created_at<? OR (l.created_at=? AND l.id<?))
         ORDER BY l.created_at DESC,l.id DESC LIMIT ?)
       SELECT page.* FROM admitted LEFT JOIN page ON 1=1 ORDER BY page.created_at DESC,page.id DESC`)
       .bind(owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read',status??null,status??null,domainId??null,domainId??null,
-        favoriteValue,favoriteValue,q??null,q??null,q??null,q??null,afterAt,afterAt,afterAt,afterId,limit+1).all<ListRow|{id:null}>();
+        favoriteValue,favoriteValue,...(folderId?[folderId]:[]),...tags,q??null,q??null,q??null,q??null,afterAt,afterAt,afterAt,afterId,limit+1).all<ListRow|{id:null}>();
     if(!result.success||!Array.isArray(result.results)||result.results.length>limit+1)throw new Error('Invalid list result');
     if(!result.results.length)return problem(requestId,'forbidden','links_read_denied');
     if(result.results.length===1&&result.results[0]?.id===null)return Response.json({items:[],nextCursor:null},{headers:safeHeaders});

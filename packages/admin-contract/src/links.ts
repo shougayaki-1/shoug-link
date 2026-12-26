@@ -21,6 +21,11 @@ export const updateInput = z.strictObject({
   status:z.enum(['active','paused']).optional(),
 }).refine(input=>Object.keys(input).length>0);
 export const listInput = z.strictObject({
+  folderId:linkId.optional(),
+  tagIds:z.string().max(369).refine(value=>{
+    const ids=value.split(',');
+    return ids.length<=10 && new Set(ids).size===ids.length && ids.every(id=>linkId.safeParse(id).success);
+  }).optional(),
   favorite:z.enum(['true','false']).optional(),
   limit:z.string().regex(/^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|200)$/).optional(),
   q:z.string().min(1).max(256).refine(value=>!/[\u0000-\u001f\u007f]/.test(value)).optional(),
