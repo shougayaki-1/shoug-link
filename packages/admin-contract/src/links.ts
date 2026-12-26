@@ -114,3 +114,26 @@ export const createFolderInput = z.strictObject({name:classificationName,parentI
 export const createTagInput = z.strictObject({
   name:classificationName,color:z.string().regex(/^#[a-fA-F0-9]{6}$/).nullable().optional(),
 });
+
+const publicHostname = z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/)
+  .refine(value=>URL.canParse('https://'+value) && new URL('https://'+value).hostname===value);
+export const publicDomain = z.strictObject({id:linkId,hostname:publicHostname,isDefault:z.boolean()});
+export const domainPage = z.strictObject({items:publicDomain.array().max(200),nextCursor:pageQuery.shape.cursor.unwrap().nullable()});
+export const createAliasInput = z.strictObject({domainId:linkId,slug:createInput.shape.slug.unwrap()});
+export const updateAliasInput = z.strictObject({enabled:z.boolean()});
+export const linkAlias = z.strictObject({
+  id:linkId, domainId:linkId, slug:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+  shortUrl:z.url().max(326), enabled:z.boolean(), createdAt:z.iso.datetime(), deletedAt:z.iso.datetime().nullable(),
+}).refine(alias=>{
+  if (alias.deletedAt!==null && alias.enabled) return false;
+  if (!URL.canParse(alias.shortUrl)) return false;
+  const host=new URL(alias.shortUrl).hostname;
+  return publicHostname.safeParse(host).success && alias.shortUrl==='https://'+host+'/'+alias.slug;
+});
+const aliasOwner = {linkId,revision:z.number().int().positive()};
+export const aliasPage = z.strictObject({...aliasOwner,items:linkAlias.array().max(200),nextCursor:pageQuery.shape.cursor.unwrap().nullable()});
+export const aliasReceipt = z.strictObject({...aliasOwner,alias:linkAlias});
+export type LinkAlias = z.output<typeof linkAlias>;
+export type PublicDomain = z.output<typeof publicDomain>;
+export type CreateAlias = z.input<typeof createAliasInput>;
+export type UpdateAlias = z.input<typeof updateAliasInput>;
