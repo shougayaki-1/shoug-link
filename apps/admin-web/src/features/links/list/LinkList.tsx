@@ -1,5 +1,6 @@
 import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
 import { ClassificationFilters } from './ClassificationFilters.tsx';
+import { AliasManager } from '../aliases/AliasManager.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
 import { BulkActions } from './BulkActions.tsx';
 import { PageExport } from './PageExport.tsx';
@@ -79,6 +80,8 @@ function LinkRow({ item, writeClipboard, reload, selected, toggle }: { selected:
         <Button variant="outlined"  onClick={copy} aria-label={item.shortUrl + ' をコピー'}>コピー</Button>
         {item.status !== 'deleted' && <LinkQrDialog shortUrl={item.shortUrl} />}
         {import.meta.env.VITE_WEB_API_ENABLED === 'true' && <LinkEditor item={item} reload={reload} />}
+        {import.meta.env.VITE_WEB_API_ENABLED === 'true' && item.status!=='deleted' &&
+          <AliasManager item={item} badge={<PublicationStatus item={item} />} reload={reload} />}
         <Typography role="status" variant="body2">{message}</Typography>
       </Box>
     </Box>

@@ -11,7 +11,9 @@ const json = (response: Response) =>
 export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST', key: string,
                                   body?: object, etag?: string) {
   const catalogEdit=(method==='PATCH'||method==='DELETE') && /^\/internal\/api\/(?:folders|tags)\/[a-f0-9-]{36}$/.test(path);
-  if (!catalogEdit && !(method==='POST' && ['/internal/api/folders','/internal/api/tags'].includes(path)) && !/^\/internal\/api\/links(?:\/[a-f0-9-]{36}(?:\/duplicate|(?:\/versions\/[1-9][0-9]*)?\/restore)?)?$/.test(path)) throw Error('Invalid route');
+  const aliasRoute=method==='POST' ? /^\/internal\/api\/links\/[a-f0-9-]{36}\/aliases$/.test(path)
+    : (method==='PATCH'||method==='DELETE') && /^\/internal\/api\/links\/[a-f0-9-]{36}\/aliases\/[a-f0-9-]{36}$/.test(path);
+  if (!catalogEdit && !aliasRoute && !(method==='POST' && ['/internal/api/folders','/internal/api/tags'].includes(path)) && !/^\/internal\/api\/links(?:\/[a-f0-9-]{36}(?:\/duplicate|(?:\/versions\/[1-9][0-9]*)?\/restore)?)?$/.test(path)) throw Error('Invalid route');
   const signal = AbortSignal.timeout(15000);
   const headers = {'X-Shoug-Web':'1'};
   const csrf = await fetch('/internal/api/csrf',{...options,headers,signal});
