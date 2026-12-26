@@ -1,5 +1,6 @@
 import { TextImport } from './features/links/TextImport.tsx';
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
+import Button from '@mui/material/Button';
 import { LinkList } from './features/links/list/LinkList.tsx';
 import type { ListLinks } from './features/links/list/model.ts';
 import Box from '@mui/material/Box';
@@ -9,6 +10,9 @@ import Typography from '@mui/material/Typography';
 import { ThemeProvider, createTheme, useColorScheme } from '@mui/material/styles';
 import { QuickCreate } from './features/links/quick-create/QuickCreate.tsx';
 import type { CreateLink } from './features/links/quick-create/model.ts';
+
+const HealthPage = import.meta.env.VITE_WEB_API_ENABLED==='true' && import.meta.env.VITE_HEALTH_ENABLED==='true'
+  ? lazy(()=>import('./features/health/HealthPage.tsx')) : null;
 
 const theme = createTheme({
   cssVariables: { colorSchemeSelector: 'class' },
@@ -61,6 +65,7 @@ function ThemePicker() {
 type Props = { listLinks?: ListLinks; createLink?: CreateLink; writeClipboard?: (text: string) => Promise<void> };
 
 export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
+  const health=HealthPage && (location.pathname==='/health' || /^\/links\/[^/]+\/health$/.test(location.pathname));
   const [generation, setGeneration] = useState(0);
   const create: CreateLink | undefined = createLink && (async input => {
     const result = await createLink(input);
@@ -74,10 +79,13 @@ export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
       <Box component="header" sx={{ borderBottom: 1, borderColor: 'divider' }}>
         <Container sx={{ py: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
           <Typography sx={{ fontWeight: 750 }}>Shoug Link</Typography>
+          {HealthPage && <Button href={health?'/':'/health'}>{health?'リンク管理':'リンクの状態'}</Button>}
           <ThemePicker />
         </Container>
       </Box>
-      <Container component="main" maxWidth={listLinks ? 'lg' : 'sm'} sx={{ py: { xs: 3, sm: 7 },
+      {health && HealthPage ? <Suspense fallback={<Typography role="status">確認結果を開いています。</Typography>}>
+        <HealthPage />
+      </Suspense> : <Container component="main" maxWidth={listLinks ? 'lg' : 'sm'} sx={{ py: { xs: 3, sm: 7 },
         display: 'grid', gap: 3, alignItems: 'start',
         gridTemplateColumns: listLinks ? { xs: 'minmax(0, 1fr)', md: 'minmax(0, 2fr) minmax(0, 3fr)' } : 'minmax(0, 1fr)',
       }}>
@@ -86,7 +94,7 @@ export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
           {createLink && <TextImport createLink={createLink} onChange={()=>setGeneration(value=>value+1)} />}
         </Box>
         {listLinks && <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard} />}
-      </Container>
+      </Container>}
     </ThemeProvider>
   );
 }
