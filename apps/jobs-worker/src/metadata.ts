@@ -1,17 +1,9 @@
-import { inspectOutboundChain } from '@shoug-link/outbound-policy';
 import { extractHtml, type Metadata } from './html.js';
 export type { Metadata };
 
-export type Failure='blocked'|'invalid-response'|'unsupported-content'|'oversize'|'empty'|'upstream'|'timeout';
-export type Outcome={ok:true;data:Metadata}|{ok:false;reason:Failure};
-export type Capture = {
-  protectedHosts:readonly string[];
-  responses:readonly Response[];
-};
-const rejected=(reason:Failure):Outcome=>({ok:false,reason});
+import { walkCapture, rejected, type Capture, type Outcome as Result } from './capture.js';
+export type Outcome=Result<Metadata>;
 const maxBytes=512*1024;
-const redirect=new Set([301,302,303,307,308]);
-
 async function boundedHtml(response:Response,signal:AbortSignal):Promise<Outcome> {
   const mime=response.headers.get('content-type') ?? '';
   if (!/^text\/html(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?\s*$/i.test(mime) ||
@@ -47,33 +39,10 @@ async function boundedHtml(response:Response,signal:AbortSignal):Promise<Outcome
   }
 }
 
-/**
- * Inspect an existing capture only. No location or destination is passed to
- * any transport. "connection-unverified" remains a prohibition on sending.
- */
-export async function inspectCapture(source:string,capture:Capture,signal:AbortSignal):Promise<Outcome> {
-  const {responses,protectedHosts}=capture;
-  const locations:string[]=[];
-  try {
-    for (let hop=0;;hop++) {
-      if (signal.aborted) return rejected('timeout');
-      if (inspectOutboundChain('ogp',source,locations,protectedHosts).status==='blocked') return rejected('blocked');
-      const response=responses[hop];
-      if (!response || response.redirected) return rejected('invalid-response');
-      if (redirect.has(response.status)) {
-        const location=response.headers.get('location');
-        if (!location) return rejected('invalid-response');
-        locations.push(location);
-        continue;
-      }
-      if (hop+1!==responses.length) return rejected('invalid-response');
-      if (response.status===408 || response.status===429 || response.status>=500) return rejected('upstream');
-      if (response.status!==200) return rejected('invalid-response');
-      return await boundedHtml(response,signal);
-    }
-  } finally {
-    for (const response of responses) {
-      if (response.body && !response.body.locked) void response.body.cancel().catch(()=>{});
-    }
-  }
+export function inspectCapture(source:string,capture:Capture,signal:AbortSignal):Promise<Outcome> {
+  return walkCapture('ogp',source,capture,signal,async response=>{
+    if (response.status===408 || response.status===429 || response.status>=500) return rejected('upstream');
+    if (response.status!==200) return rejected('invalid-response');
+    return boundedHtml(response,signal);
+  });
 }

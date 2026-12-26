@@ -11,6 +11,10 @@
       "types": "./src/analytics.ts",
       "default": "./dist/analytics.js"
     },
+    "./health": {
+      "types": "./src/health.ts",
+      "default": "./dist/health.js"
+    },
     "./links": {
       "types": "./src/links.ts",
       "default": "./dist/links.js"

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {CoreLinks} from '@shoug-link/core-db';
-import {dispatchMetadata,readMetadata} from '../dist/index.js';
+import {dispatchMetadata,readMetadata,dispatchHealth,consumeHealth} from '../dist/index.js';
 import {MetadataStore} from '../dist/storage.js';
 
 const entry=process.argv[2];
@@ -55,4 +55,21 @@ try {
   assert.equal((await readMetadata(db,item.id)).title,'Manual');
   assert.equal((await s('SELECT title FROM link_metadata').first()).title,fields.title);
   console.log('Local workerd HTMLRewriter and D1 passed: extraction, competing dispatch, claim, completion, manual precedence.');
+  const budget={usagePercent:20,remaining:5};
+  await s("UPDATE links SET created_at=1").run();
+  await Promise.all([dispatchHealth(db,queue,budget),dispatchHealth(db,queue,budget)]);
+  assert.equal(sent.length,2);
+  const notice=sent.at(-1);
+  const messages=[];
+  const message={body:notice,ack(){messages.push('ack');},retry({delaySeconds}){messages.push(delaySeconds);}};
+  const sample=status=>async()=>({protectedHosts:['short.test'],responses:[new Response(null,{status})]});
+  await Promise.all([consumeHealth(db,[message],sample(404),budget),consumeHealth(db,[message],sample(404),budget)]);
+  assert.deepEqual(messages.sort(),[60,'ack']);
+  await s("UPDATE jobs SET scheduled_at=1 WHERE id=?",notice.jobId).run();
+  await consumeHealth(db,[message],sample(404),budget);
+  assert.equal((await s("SELECT status FROM link_health").first()).status,'broken');
+  assert.equal((await s("SELECT count(*) n FROM health_checks").first()).n,2);
+  assert.equal((await s("SELECT count(*) n FROM outbox_events WHERE event_type='link.unhealthy'").first()).n,1);
+  assert.equal((await s("SELECT status FROM links").first()).status,'active');
+  console.log('Local D1 health passed: competing dispatch and claim, retry, history, single alert, active publication.');
 } finally {await mf.dispose();}
