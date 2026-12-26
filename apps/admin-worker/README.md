@@ -12,6 +12,8 @@
 
 `pnpm check` で、Hono実リクエスト → 合成鍵による署名検証 → メモリーSQLiteのCoreトランザクション → 読戻しを検証します。合成鍵・ドメイン・架空データのみ。JOSEのローカルキー取得はテスト用関数としてテストから注入しており、HTTP入力では選べません。通常Workerは設定済みAccessチームのJWKS以外を使いません。
 
-残作業: TypeScript SDK、Cookie＋CSRF内部ルートとUIの接続、全一覧フィルタと詳細構成の拡張。リクエスト制限・実D1・隔離Access経路はリリース前に別途確認します。これは#6の完了ではありません。
+外部用 [TypeScript SDK](../../packages/admin-sdk/README.md) は上記6操作に対応します。
+
+残作業: Cookie＋CSRF内部ルートとUIの接続、全一覧フィルタと詳細構成の拡張。リクエスト制限・実D1・隔離Access経路はリリース前に別途確認します。これは#6の完了ではありません。
 
 一次資料: [Access JWTの検証](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)、[D1のbatch](https://developers.cloudflare.com/d1/worker-api/d1-database/)、[Honoルートのテスト](https://hono.dev/docs/guides/testing)。
