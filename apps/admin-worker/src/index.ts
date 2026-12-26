@@ -1,4 +1,5 @@
 import { registerUsageRoutes } from './usage.js';
+import { registerRules } from './rules.js';
 import { registerAliasRoutes } from './aliases.js';
 
 import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
@@ -24,7 +25,7 @@ const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosnif
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
 export type ApiContext = { strictLimitsEnabled?: boolean; requestId: string; owner: AccessOwner };
-type AdminConfig = AccessConfig & HealthConfig & { strictLimitsEnabled?: boolean };
+type AdminConfig = AccessConfig & HealthConfig & { strictLimitsEnabled?: boolean; rulesEnabled?: boolean };
 type OwnerAction = `${'folders'|'tags'}:${'create'|'update'|'delete'}` | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
 export type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
@@ -390,7 +391,7 @@ export function createInternalAdminApi(config: AdminConfig, db: AdminD1, secret:
     return Response.json({token},{headers:safeHeaders});
   });
   registerUsageRoutes(app,db,'/internal/api',aliasHelpers,config.strictLimitsEnabled === true);
-  registerLinks(app,db,'/internal/api');
+  registerLinks(app,db,'/internal/api',config.rulesEnabled===true);
   registerAnalytics(app,db,'/internal/api',analytics,{problem,safeHeaders,principalFilter});
   registerHealth(app,db,'/internal/api',config,{problem,safeHeaders,principalFilter,filterFingerprint});
   app.onError(handleError);
@@ -436,7 +437,7 @@ export function createExternalAdminApi(config: AdminConfig, db: AdminD1, getVeri
   });
 
   registerUsageRoutes(app,db,API,aliasHelpers,config.strictLimitsEnabled === true);
-  registerLinks(app,db,API);
+  registerLinks(app,db,API,config.rulesEnabled===true);
   registerAnalytics(app,db,API,analytics,{problem,safeHeaders,principalFilter});
   registerHealth(app,db,API,config,{problem,safeHeaders,principalFilter,filterFingerprint});
   app.onError(handleError);
@@ -444,11 +445,12 @@ export function createExternalAdminApi(config: AdminConfig, db: AdminD1, getVeri
   return app;
 }
 
-function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) {
+function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string,rulesEnabled:boolean) {
   const core = new CoreLinks(db);
   const principal = principalFor(db);
 
   registerAliasRoutes(app,db,base,core,aliasHelpers);
+  registerRules(app,db,base,core,aliasHelpers,rulesEnabled);
   registerReads(app,db,base);
   app.post(`${base}/links`,c=>createLink(c,db,core,base));
 
@@ -592,7 +594,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     }
     if (version!==undefined && !validVersion(version)) return problem(requestId,'missing','not_found');
     const receipt=version===undefined ? await core.adminTransition(scope,op,id.data,revision)
-      : await core.edit(scope,id.data,revision,{},Number(version));
+      : await core.edit(scope,id.data,revision,{},Number(version),rulesEnabled);
     return mutationResponse(requestId,owner,actor.id,op==='delete'?'links:delete':'links:restore',op,receipt);
   };
   app.post(`${base}/links/:id/duplicate`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'duplicate'));
@@ -602,7 +604,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   app.post(`${base}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 }
 
-type WorkerEnv = { STRICT_LIMITS_ENABLED?:string; ANALYTICS_API_ENABLED?:string; ANALYTICS_DB?:AnalyticsD1; WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
+type WorkerEnv = { REDIRECT_RULES_ENABLED?:string; STRICT_LIMITS_ENABLED?:string; ANALYTICS_API_ENABLED?:string; ANALYTICS_DB?:AnalyticsD1; WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
   ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string; ACCESS_OWNER_SUBJECT?: string };
 type WorkerContext = { access?: { aud?: string } };
 export default {
@@ -616,7 +618,7 @@ export default {
       }
       if (ctx?.access?.aud !== env.WEB_ACCESS_AUDIENCE) return problem(crypto.randomUUID(),'auth','access_required');
       return createInternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.WEB_ACCESS_AUDIENCE,
-        ownerSubject:env.ACCESS_OWNER_SUBJECT,strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true'},env.CORE_DB,env.WEB_CSRF_SECRET,undefined,analytics).fetch(request);
+        ownerSubject:env.ACCESS_OWNER_SUBJECT,rulesEnabled:env.REDIRECT_RULES_ENABLED==='true',strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true'},env.CORE_DB,env.WEB_CSRF_SECRET,undefined,analytics).fetch(request);
     }
     if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
       !env.ACCESS_AUDIENCE || !env.ACCESS_OWNER_SUBJECT) {
@@ -628,6 +630,6 @@ export default {
       return problem(crypto.randomUUID(),'auth','access_required');
     }
     return createExternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUDIENCE,
-      ownerSubject:env.ACCESS_OWNER_SUBJECT,strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true'},env.CORE_DB,undefined,analytics).fetch(request);
+      ownerSubject:env.ACCESS_OWNER_SUBJECT,rulesEnabled:env.REDIRECT_RULES_ENABLED==='true',strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true'},env.CORE_DB,undefined,analytics).fetch(request);
   },
 };

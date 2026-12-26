@@ -1,4 +1,5 @@
 import { resetUsageInput, setUsageInput, usageReceipt, usageView } from '@shoug-link/admin-contract/links';
+import {rulesInput,rulesView,simulationInput,simulationResult} from '@shoug-link/admin-contract/rules';
 import { aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput } from '@shoug-link/admin-contract/links';
 
 import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
@@ -148,6 +149,20 @@ export const openapi = {
       summary: 'Explicitly reset an existing limit with links:read and links:update',
       description: 'Requires the parent settings If-Match, expectedUsedCount from a fresh GET and confirmReset=true. A new grant leaves the ETag unchanged but rejects a stale count with 409. Success advances the parent revision and invalidates outstanding forms.',
       parameters: transitionParams, requestBody: { required: true, content: json(resetUsageInput) }, responses: usageResponses } },
+    '/links/{id}/rules':{
+      get:{operationId:'getLinkRules',summary:'Read ordered rules and default destination with links:read',
+        parameters:[transitionParams[0]],responses:{...authFailures,'404':failure('Link not found'),
+          '200':{description:'Ordered rules and current link revision',headers:{ETag:etag},content:json(rulesView)}}},
+      put:{operationId:'replaceLinkRules',summary:'Replace rules with links:read and links:update',
+        parameters:transitionParams,requestBody:{required:true,content:json(rulesInput)},
+        responses:{...transitionFailures,'413':failure('Request body too large'),'415':failure('Unsupported media type'),
+          '200':{description:'Saved rules for this revision',headers:{ETag:etag},content:json(rulesView)}}},
+    },
+    '/links/{id}/rules/evaluate':{post:{operationId:'evaluateLinkRules',
+      summary:'Simulate proposed rules against the current default URL with links:read. No mutation.',
+      parameters:transitionParams.slice(0,2),requestBody:{required:true,content:json(simulationInput)},
+      responses:{...transitionFailures,'413':failure('Request body too large'),'415':failure('Unsupported media type'),
+        '200':{description:'Index of first match or null for the default',content:json(simulationResult)}}}},
     '/folders':{...classificationList('listFolders',folderPage),
       post:classificationCreate('createFolder','folders:create',createFolderInput,folder)},
     '/tags':{...classificationList('listTags',tagPage),

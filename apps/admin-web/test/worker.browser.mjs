@@ -1,4 +1,5 @@
 import { exerciseAliases } from './alias-flow.mjs';
+import { ruleFlow } from './rule-flow.mjs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { execFileSync } from 'node:child_process';
@@ -16,7 +17,7 @@ import redirect from '../../redirect-worker/dist/index.js';
 test('isolated web build → signed session → SQLite → public redirect', async t => {
   const root = fileURLToPath(new URL('../',import.meta.url));
   const result = await build({root, logLevel:'error', build:{write:false},
-    define:{'import.meta.env.VITE_WEB_API_ENABLED':'"true"'}});
+    define:{'import.meta.env.VITE_REDIRECT_RULES_ENABLED':'"true"','import.meta.env.VITE_WEB_API_ENABLED':'"true"'}});
   const files = new Map(result.output.map(file=>['/'+file.fileName,file]));
   // Use a disposable certificate pinned only in this isolated browser.
   const pem = execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
@@ -26,13 +27,14 @@ test('isolated web build → signed session → SQLite → public redirect', asy
   const web = {...config,audience:'b'.repeat(64)};
   const jwt = await signed({audience:web.audience});
   for (const width of [1280,320]) {
-    const {binding,db,patch} = setup(t,{permissions:[
+    const {binding,db,patch,post} = setup(t,{permissions:[
       'links:read','links:create','links:update','links:delete','links:restore','folders:create','tags:create',
       'folders:update','tags:update','folders:delete','tags:delete',
     ]});
     const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
-    const app = createInternalAdminApi(web,binding,secret,getKey);
+    const app = createInternalAdminApi({...web,rulesEnabled:true},binding,secret,getKey);
     let losePatchResponse=false;
+    let loseRuleResponse=false;
     const statuses = [];
     const unexpected = [];
     // Route interception precedes Chromium's Fetch Metadata headers. Use a
@@ -45,6 +47,11 @@ test('isolated web build → signed session → SQLite → public redirect', asy
         const response = await app.request(web.origin+req.url,{method:req.method,headers,
           body:chunks.length ? Buffer.concat(chunks) : undefined});
         statuses.push(response.status);
+        if (loseRuleResponse && req.method==='PUT' && req.url.endsWith('/rules') && response.status===200) {
+          loseRuleResponse=false;
+          res.writeHead(503).end();
+          return;
+        }
         if (losePatchResponse && req.method==='PATCH' && response.status===200) {
           losePatchResponse=false;
           res.writeHead(503).end();
@@ -432,6 +439,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     assert.equal(db.prepare('SELECT status FROM links WHERE id=?').get(id).status,'deleted');
     assert.equal(db.prepare('SELECT count(*) n FROM public_urls WHERE link_id=?').get(id).n,1);
     await exerciseAliases({page,db,patch,binding,width,loseReply:()=>{losePatchResponse=true;}});
+    await ruleFlow({page,web,post,db,binding,patch,loseSave:()=>{loseRuleResponse=true;}});
     assert.deepEqual(unexpected,[]);
     await context.close();
   }

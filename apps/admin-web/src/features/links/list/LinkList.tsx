@@ -1,5 +1,6 @@
 import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
 import { UsageLimits } from '../usage/UsageLimits.tsx';
+import { RuleManager } from '../rules/RuleManager.tsx';
 import { ClassificationFilters } from './ClassificationFilters.tsx';
 import { AliasManager } from '../aliases/AliasManager.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
@@ -85,6 +86,8 @@ function LinkRow({ item, writeClipboard, reload, selected, toggle }: { selected:
           <AliasManager item={item} badge={<PublicationStatus item={item} />} reload={reload} />}
         {import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' &&
           item.status !== 'deleted' && <UsageLimits item={item} reload={reload} />}
+        {import.meta.env.VITE_WEB_API_ENABLED==='true' && import.meta.env.VITE_REDIRECT_RULES_ENABLED==='true'
+          && item.status!=='deleted' && <RuleManager item={item} reload={reload} />}
         <Typography role="status" variant="body2">{message}</Typography>
       </Box>
     </Box>

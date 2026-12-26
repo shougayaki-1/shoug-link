@@ -1,3 +1,4 @@
+import { savedRules } from './rules.js';
 import { z } from 'zod';
 
 export const linkId = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
@@ -55,7 +56,7 @@ export const listInput = z.strictObject({
   status:z.enum(['active','paused','deleted']).optional(),domainId:linkId.optional(),
   cursor:z.string().min(1).max(140).optional(),
 });
-export const mutationSnapshot = z.object({usageLimit: usageLimit.nullable().optional(),...assignment,...period,isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
+export const mutationSnapshot = z.object({rules:savedRules.optional(),usageLimit: usageLimit.nullable().optional(),...assignment,...period,isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
   title:z.string(),description:z.string().nullable(),domainId:linkId,slug:z.string()});
 export const link = z.strictObject({
   usageLimit: usageLimit.optional(),
@@ -97,7 +98,7 @@ export type VersionChange = {
 };
 
 const comparisonFields = [
-  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug', 'isFavorite', 'startsAt', 'expiresAt', 'folderId', 'tagIds', 'usageLimit',
+  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug', 'isFavorite', 'startsAt', 'expiresAt', 'folderId', 'tagIds', 'usageLimit', 'rules',
 ] as const satisfies readonly (keyof Snapshot)[];
 
 /** Compare the visible settings in the requested direction, independent of timeline order. */
@@ -110,10 +111,11 @@ export function compareLinkVersions(before: LinkVersion, after: LinkVersion): Ve
     const previous = before.snapshot[field];
     const next = after.snapshot[field];
     if (field === 'usageLimit' && (previous === undefined || next === undefined || JSON.stringify(previous) === JSON.stringify(next))) continue;
-    // Old snapshots omitted classification. Never show a missing field as a removal.
-    if ((field==='folderId'||field==='tagIds') && (previous===undefined || next===undefined)) continue;
-    if (Array.isArray(previous) && Array.isArray(next) &&
-        previous.length===next.length && previous.every(id=>next.includes(id))) continue;
+    // Omitted settings in an older schema do not represent a removal.
+    if ((field==='folderId'||field==='tagIds'||field==='rules') && (previous===undefined || next===undefined)) continue;
+    if (field==='rules' && JSON.stringify(previous)===JSON.stringify(next)) continue;
+    if (field==='tagIds' && Array.isArray(previous) && Array.isArray(next) &&
+        previous.length===next.length && previous.every(id=>next.some(value=>value===id))) continue;
     if (previous !== next) changes.push({ field, before: previous, after: next });
   }
   return changes;

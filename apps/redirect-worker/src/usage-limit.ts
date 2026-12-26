@@ -43,6 +43,7 @@ const GRANT = `
         AND (l.expires_at IS NULL OR l.expires_at > ${dbTime})
         AND p.id = ? AND p.normalized_slug = ? AND p.enabled = 1 AND p.deleted_at IS NULL
         AND d.hostname = ? AND d.status = 'active' AND d.verified_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM redirect_rules WHERE link_id=l.id)
         AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname = ?)
     )
   RETURNING used_count`;

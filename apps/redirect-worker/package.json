@@ -6,5 +6,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.json",
     "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@shoug-link/admin-contract": "workspace:*",
+    "@shoug-link/core-db": "workspace:*"
   }
 }
