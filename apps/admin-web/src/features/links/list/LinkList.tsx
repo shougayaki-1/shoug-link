@@ -1,5 +1,6 @@
 import { ClassificationFilters } from './ClassificationFilters.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
+import { PageExport } from './PageExport.tsx';
 import { useEffect, useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -91,7 +92,13 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
   }
   // After creating a link, refresh page one without clearing any search draft.
   if (generation !== pagination.generation) setCursors([]);
-  const [page, setPage] = useState<ListPage | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    filters: ListQuery; cursors: string[]; generation: number; listLinks: ListLinks; result: ListPage;
+  } | null>(null);
+  // Never offer a stale page for export (or display) between a filter,
+  // continuation, refresh or provider change and its next successful read.
+  const page = snapshot && snapshot.filters === filters && snapshot.cursors === cursors &&
+    snapshot.generation === generation && snapshot.listLinks === listLinks ? snapshot.result : null;
   const [failure, setFailure] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
   const invalid = !validSearch(draft.q ?? '');
@@ -110,15 +117,15 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
 
   useEffect(() => {
     let current = true;
-    setPage(null);
+    setSnapshot(null);
     setFailure('');
     const cursor = cursors.at(-1);
     listLinks({ ...filters, ...(cursor && { cursor }) }).then(
-      result => { if (current) setPage(result); },
+      result => { if (current) setSnapshot({ filters, cursors, generation, listLinks, result }); },
       error => { if (current) setFailure(listError(error)); },
     );
     return () => { current = false; };
-  }, [listLinks, filters, cursors]);
+  }, [listLinks, filters, cursors, generation]);
 
   function changePage(next: string[]) {
     setCursors(next);
@@ -177,6 +184,7 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
             {page.items.length ? `${cursors.length + 1}ページ目・${page.items.length}件（新しい順）`
               : filters.q || filters.status || filters.favorite || filters.folderId || filters.tagIds || cursors.length ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}
           </Typography>
+          <PageExport items={page.items} />
           <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0 }}>
             {page.items.map(item =>
               <LinkRow key={item.id} item={item} writeClipboard={writeClipboard} reload={()=>setFilters({...filters})} />)}
