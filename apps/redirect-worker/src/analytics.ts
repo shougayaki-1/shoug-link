@@ -71,7 +71,7 @@ export function recordRedirect(
   request: Request & { cf?: EdgeMetadata },
   env: AnalyticsEnv,
   linkId: string, domainId: string, publicUrlId: string, revision: number, started: number,
-  status: 302 | 303 = 302,
+  status: 302 | 303 = 302, ruleId?: string,
 ): void {
   try {
     if (request.method !== (status===303?'POST':'GET') || env.ANALYTICS_ENABLED !== 'true') return;
@@ -93,7 +93,7 @@ export function recordRedirect(
     const pending = dataset.writeDataPoint({
       indexes: [linkId],
       blobs: [domainId, publicUrlId, country, region, os, browser, device, referrer,
-        unknown, unknown, bot, '1'],
+        ruleId && uuidV7.test(ruleId) ? ruleId : unknown, unknown, bot, '1'],
       doubles: [1, Math.max(0, Date.now() - started), status, revision],
     });
     if (pending) void pending.catch(() => {});
