@@ -1,3 +1,4 @@
+import {catalogAccess, catalogTag, validParent, type CatalogItem, type CatalogRequest} from './catalog.js';
 type Value = string | number | null;
 export interface Statement {
   bind(...values: Value[]): Statement;
@@ -19,7 +20,7 @@ type Assignment = {folderId?:string|null; tagIds?:string[]};
 export type EditLink = Assignment & { startsAt?:string|null; expiresAt?:string|null; isFavorite?: boolean; destinationUrl?: string; title?: string; description?: string | null; status?: 'active' | 'paused' };
 export type CreateLink = Assignment & { domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
 type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: string; revision: number; status: 'active' | 'paused' | 'deleted'; updatedAt: number; domainHostname?: string };
-type Failure = 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
+type Failure = 'classification-in-use' | 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
 export class CoreError extends Error {
   constructor(readonly code: Failure) { super(code); }
 }
@@ -27,6 +28,8 @@ const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
 const DAY_MS = 86_400_000;
 const adminPermissions:Readonly<Record<string,string>>={
   'admin-v1-set-tags':'links:update',
+  'admin-v1-folder-update':'folders:update','admin-v1-folder-delete':'folders:delete',
+  'admin-v1-tag-update':'tags:update','admin-v1-tag-delete':'tags:delete',
   'admin-v1-folder-create':'folders:create','admin-v1-tag-create':'tags:create',
   'admin-v1-duplicate':'links:create','admin-v1-version':'links:restore','admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
 };
@@ -172,6 +175,27 @@ export class CoreLinks {
     if (changed !== 1 || expected.some(i => results[i]?.meta.changes !== 1)) throw new Error('Core D1 effect mismatch');
     return true;
   }
+  // Changes that matched zero rows never establish an audit anchor. Every
+  // subsequent statement, including expired-key cleanup, is conditional on it.
+  private commitClassification(scope:AdminCreateScope, change:Statement,
+    {now,operation,event,id,hash}:{now:number;operation:string;event:string;id:string;hash:string}) {
+    const auditId=uuidV7(now);
+    return this.execute([
+        change,
+        this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,request_id,created_at)
+          SELECT ?,?,?,?,'applied',?,? WHERE changes()=1`,
+          auditId, scope.actorId, event, id, scope.requestId ?? null, now),
+        this.s(`INSERT INTO outbox_events(id,event_type,resource_id,payload_json,created_at)
+          SELECT ?,?,?,json_object('schemaVersion',1,'resourceId',?),? FROM audit_logs WHERE id=?`,
+          uuidV7(now), event, id, id, now, auditId),
+        this.s(`DELETE FROM idempotency_keys WHERE principal_id=? AND operation=? AND key=? AND expires_at<=?
+          AND EXISTS (SELECT 1 FROM audit_logs WHERE id=?)`, scope.actorId, operation, scope.idempotencyKey, now, auditId),
+        this.s(`INSERT INTO idempotency_keys(principal_id,operation,key,request_hash,response_json,expires_at)
+          SELECT ?,?,CASE WHEN ${CURRENT_DB_EXPIRY} THEN ? ELSE NULL END,?,?,? FROM audit_logs WHERE id=?`,
+          scope.actorId, operation, scope.accessOwner.expiresAtSeconds, scope.idempotencyKey, hash, JSON.stringify({id}), now+DAY_MS, auditId),
+      ], 0, [1,2,4]);
+  }
+
   async createClassification(scope: AdminCreateScope, input:
     | { resource: 'folders'; name: string; parentId?: string | null }
     | { resource: 'tags'; name: string; color?: string | null }) {
@@ -194,11 +218,7 @@ export class CoreLinks {
     if (previous) return result(previous.id);
 
     const id = uuidV7(now);
-    const auditId = uuidV7(now);
-    const access = `a.id=? AND a.enabled=1 AND a.type='owner' AND a.external_issuer=? AND a.external_subject=?
-      AND ${CURRENT_DB_EXPIRY}
-      AND EXISTS (SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission=?)
-      AND EXISTS (SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission='links:read')`;
+    const access = catalogAccess;
     const values = [scope.actorId, owner.issuer, owner.subject, owner.expiresAtSeconds, adminPermissions[operation]!] as const;
     const insert = input.resource === 'folders'
       ? this.s(`INSERT INTO folders(id,parent_id,name,normalized_name,sort_order,created_at,updated_at)
@@ -211,22 +231,7 @@ export class CoreLinks {
             AND NOT EXISTS (SELECT 1 FROM tags WHERE normalized_name=?)`,
         id, name, normalized, color, now, ...values, normalized);
     try {
-      // Only this insert can establish the per-batch audit anchor. A denied or
-      // conflicting create leaves even an expired idempotency record untouched.
-      const changed = await this.execute([
-        insert,
-        this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,request_id,created_at)
-          SELECT ?,?,?,?,'applied',?,? WHERE changes()=1`,
-          auditId, scope.actorId, event, id, scope.requestId ?? null, now),
-        this.s(`INSERT INTO outbox_events(id,event_type,resource_id,payload_json,created_at)
-          SELECT ?,?,?,json_object('schemaVersion',1,'resourceId',?),? FROM audit_logs WHERE id=?`,
-          uuidV7(now), event, id, id, now, auditId),
-        this.s(`DELETE FROM idempotency_keys WHERE principal_id=? AND operation=? AND key=? AND expires_at<=?
-          AND EXISTS (SELECT 1 FROM audit_logs WHERE id=?)`, scope.actorId, operation, scope.idempotencyKey, now, auditId),
-        this.s(`INSERT INTO idempotency_keys(principal_id,operation,key,request_hash,response_json,expires_at)
-          SELECT ?,?,CASE WHEN ${CURRENT_DB_EXPIRY} THEN ? ELSE NULL END,?,?,? FROM audit_logs WHERE id=?`,
-          scope.actorId, operation, owner.expiresAtSeconds, scope.idempotencyKey, hash, JSON.stringify({id}), now+DAY_MS, auditId),
-      ], 0, [1,2,4]);
+      const changed = await this.commitClassification(scope, insert, {now,operation,event,id,hash});
       requireCurrentOwner(owner);
       if (changed) return result(id);
     } catch (error) {
@@ -242,6 +247,96 @@ export class CoreLinks {
     if (!admission) throw new CoreError('forbidden');
     if (!admission.parentValid) throw new CoreError('invalid-classification');
     throw new CoreError('classification-taken');
+  }
+
+  async getClassification(scope:Pick<AdminCreateScope,'actorId'|'accessOwner'>,resource:'folders'|'tags',id:string,
+                          permission='links:read') {
+    const owner=scope.accessOwner;
+    requireCurrentOwner(owner);
+    const fields=resource==='folders'?'c.parent_id AS parentId,c.sort_order AS sortOrder':'c.color';
+    const table=resource==='folders'?'folders':'tags';
+    const item=await this.first<CatalogItem>(`SELECT c.id,c.name,${fields} FROM principals a
+      LEFT JOIN ${table} c ON c.id=? WHERE ${catalogAccess}`,
+    id,scope.actorId,owner.issuer,owner.subject,owner.expiresAtSeconds,permission);
+    if (!item) throw new CoreError('forbidden');
+    if (!item.id) throw new CoreError('not-found');
+    const etag=await catalogTag(item);
+    requireCurrentOwner(owner);
+    return {item,etag};
+  }
+
+  async changeClassification(scope:AdminCreateScope,id:string,ifMatch:string,change:CatalogRequest) {
+    const owner=scope.accessOwner;
+    requireCurrentOwner(owner);
+    const now=Date.now();
+    const kind=change.resource==='folders'?'folder':'tag';
+    const action=change.patch===null?'delete':'update';
+    const operation='admin-v1-'+kind+'-'+action;
+    const permission=adminPermissions[operation]!;
+    const event=kind+'.'+action;
+    const name=change.patch?.name?.trim().normalize('NFC');
+    const parent=change.resource==='folders'?change.patch?.parentId:undefined;
+    const color=change.resource==='tags'?change.patch?.color:undefined;
+    if (!CLASSIFICATION_ID.test(id) || (parent!=null && !CLASSIFICATION_ID.test(parent)) ||
+        (name!==undefined && (!name || name.length>128 || /[\u0000-\u001f\u007f-\u009f]/.test(name))) ||
+        (color!=null && !/^#[0-9a-fA-F]{6}$/.test(color))) throw new CoreError('invalid-classification');
+    const hash=await this.digest(scope,[id,ifMatch,name,parent!==undefined,parent,color!==undefined,color?.toUpperCase()]);
+    const replay=()=>this.replay<{id:string}>(scope,operation,hash,now);
+    const current=()=>this.getClassification(scope,change.resource,id,permission);
+    const previous=await replay();
+    if (previous) return previous;
+
+    try {
+      const {item,etag}=await current();
+      if (etag!==ifMatch) throw new CoreError('stale');
+      const nextName=name ?? item.name;
+      const normalized=nextName.normalize('NFKC').trim().toLowerCase();
+      if (!normalized) throw new CoreError('invalid-classification');
+      const access=`EXISTS(SELECT 1 FROM principals a WHERE ${catalogAccess})`;
+      const principal=[scope.actorId,owner.issuer,owner.subject,owner.expiresAtSeconds,permission];
+      let statement:Statement;
+      if ('parentId' in item) {
+        // Compare every field of the representation inside the actual write.
+        const where=`id=? AND name=? AND parent_id IS ? AND sort_order=? AND ${access}`;
+        const args=[id,item.name,item.parentId,item.sortOrder,...principal];
+        const nextParent=parent===undefined?item.parentId:parent;
+        if (change.patch && nextName===item.name && nextParent===item.parentId) throw new CoreError('invalid-classification');
+        statement=change.patch===null
+          ? this.s(`DELETE FROM folders WHERE ${where} AND NOT EXISTS(SELECT 1 FROM links WHERE folder_id=?)
+              AND NOT EXISTS(SELECT 1 FROM folders WHERE parent_id=?)`,...args,id,id)
+          : this.s(`UPDATE folders SET name=?,normalized_name=?,parent_id=?,updated_at=? WHERE ${where}
+              AND ${validParent} AND NOT EXISTS(SELECT 1 FROM folders WHERE parent_id IS ? AND normalized_name=? AND id<>?)`,
+            nextName,normalized,nextParent,now,...args,nextParent,nextParent,nextParent,id,nextParent,normalized,id);
+      } else {
+        const where=`id=? AND name=? AND color IS ? AND ${access}`;
+        const args=[id,item.name,item.color,...principal];
+        const nextColor=color===undefined?item.color:color?.toUpperCase()??null;
+        if (change.patch && nextName===item.name && nextColor===item.color) throw new CoreError('invalid-classification');
+        statement=change.patch===null
+          ? this.s(`DELETE FROM tags WHERE ${where} AND NOT EXISTS(SELECT 1 FROM link_tags WHERE tag_id=?)`,...args,id)
+          : this.s(`UPDATE tags SET name=?,normalized_name=?,color=? WHERE ${where}
+              AND NOT EXISTS(SELECT 1 FROM tags WHERE normalized_name=? AND id<>?)`,
+            nextName,normalized,nextColor,...args,normalized,id);
+      }
+      if (await this.commitClassification(scope,statement,{now,operation,event,id,hash})) {
+        requireCurrentOwner(owner);
+        return {id};
+      }
+      // Diagnose a failed conditional write without exposing a resource or
+      // its usage after an intervening permission change.
+      if ((await current()).etag!==ifMatch) throw new CoreError('stale');
+      if (change.patch===null) throw new CoreError('classification-in-use');
+      if (parent!=null && !await this.first('SELECT 1 WHERE '+validParent,parent,parent,parent,id)) {
+        throw new CoreError('invalid-classification');
+      }
+      throw new CoreError('classification-taken');
+    } catch (error) {
+      // Another request may already have committed this exact edit/delete,
+      // including between the replay check and the first resource read.
+      const winner=await replay();
+      if (winner) return winner;
+      throw error;
+    }
   }
 
   async duplicate(scope: AdminCreateScope, id: string, revision: number): Promise<LinkResult> {

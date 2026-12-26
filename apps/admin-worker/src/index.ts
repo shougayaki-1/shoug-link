@@ -1,3 +1,4 @@
+import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
 import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
 import { issueToken, validToken, webAssertion } from './web-session.js';
 import { Hono, type Context } from 'hono';
@@ -17,7 +18,7 @@ const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosnif
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
 type ApiContext = { requestId: string; owner: AccessOwner };
-type OwnerAction = 'folders:create' | 'tags:create' | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
+type OwnerAction = `${'folders'|'tags'}:${'create'|'update'|'delete'}` | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
 type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
 type LinkStatus = 'active' | 'paused' | 'deleted';
@@ -150,9 +151,11 @@ function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
     if (error instanceof CoreError) {
       switch (error.code) {
         case 'auth-expired':return problem(requestId,'auth','access_required');
+        case 'classification-in-use':return problem(requestId,'conflict','classification_in_use');
         case 'classification-taken':return problem(requestId,'conflict','classification_name_taken');
         case 'invalid-classification':return problem(requestId,'input','invalid_classification');
         case 'forbidden':
+          if (/\/(folders|tags)\/[^/]+$/.test(c.req.path)) return problem(requestId,'forbidden','classification_denied');
           if (c.req.path.endsWith('/folders')) return problem(requestId,'forbidden','folders_create_denied');
           if (c.req.method==='POST' && c.req.path.endsWith('/tags')) return problem(requestId,'forbidden','tags_create_denied');
           return problem(requestId,'forbidden',(c.req.method==='PATCH'||c.req.method==='PUT')?'links_update_denied':
@@ -423,6 +426,45 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   app.post(`${base}/links`,c=>createLink(c,db,core,base));
 
   for (const resource of ['folders', 'tags'] as const) {
+    const detail=`${base}/${resource}/:id`;
+    app.get(detail,async c=>{
+      const owner=c.get('owner'), requestId=c.get('requestId');
+      const actor=await principal(owner,'links:read');
+      if (!actor) return problem(requestId,'forbidden','links_read_denied');
+      if (new URL(c.req.url).search) return problem(requestId,'invalid','unexpected_query');
+      const id=linkId.safeParse(c.req.param('id'));
+      if (!id.success) return problem(requestId,'missing','not_found');
+      const result=await core.getClassification({actorId:actor.id,accessOwner:owner},resource,id.data);
+      return Response.json((resource==='folders'?folder:tag).parse(result.item),
+        {headers:{...safeHeaders,ETag:result.etag}});
+    });
+    app.on(['PATCH','DELETE'],detail,async c=>{
+      const accessOwner=c.get('owner'), requestId=c.get('requestId');
+      const deleting=c.req.method==='DELETE';
+      const action=deleting?'delete':'update';
+      const actor=await principal(accessOwner,`${resource}:${action}`);
+      if (!actor || (await principal(accessOwner,'links:read'))?.id!==actor.id) {
+        return problem(requestId,'forbidden',`${resource}_${action}_denied`);
+      }
+      if (new URL(c.req.url).search || (deleting && c.req.raw.body!==null)) {
+        return problem(requestId,'invalid','unexpected_body_or_query');
+      }
+      const id=linkId.safeParse(c.req.param('id'));
+      if (!id.success) return problem(requestId,'missing','not_found');
+      const match=c.req.header('if-match');
+      if (match===undefined) return problem(requestId,'precondition','if_match_required');
+      if (!/^"sl-class-[a-f0-9]{64}"$/.test(match)) return problem(requestId,'stale','revision_mismatch');
+      const idempotencyKey=c.req.header('idempotency-key') ?? '';
+      if (!IDEMPOTENCY_KEY.test(idempotencyKey)) return problem(requestId,'invalid','idempotency_key_required');
+      const scope={actorId:actor.id,accessOwner,requestId,idempotencyKey};
+      const body=deleting?undefined:await readBody(c.req.raw);
+      const parsed=resource==='folders'?updateFolderInput.safeParse(body):updateTagInput.safeParse(body);
+      if (!deleting && !parsed.success) return problem(requestId,'input','invalid_classification');
+      const receipt=await core.changeClassification(scope,id.data,match,
+        {resource,patch:deleting?null:parsed.data!});
+      return Response.json(classificationReceipt.parse(receipt),{headers:safeHeaders});
+    });
+
     app.post(`${base}/${resource}`, async c => {
       const requestId = c.get('requestId');
       const accessOwner = c.get('owner');

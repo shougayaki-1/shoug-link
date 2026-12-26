@@ -114,3 +114,7 @@ export const createFolderInput = z.strictObject({name:classificationName,parentI
 export const createTagInput = z.strictObject({
   name:classificationName,color:z.string().regex(/^#[a-fA-F0-9]{6}$/).nullable().optional(),
 });
+
+export const updateFolderInput = createFolderInput.partial().refine(value=>Object.keys(value).length>0);
+export const updateTagInput = createTagInput.partial().refine(value=>Object.keys(value).length>0);
+export const classificationReceipt = z.strictObject({id:linkId});

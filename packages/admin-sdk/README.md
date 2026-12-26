@@ -48,3 +48,7 @@ const changes = compareLinkVersions(before, after);
 `createLink` と `updateLink` の入力に `folderId` と `tagIds` を指定できます。編集時に指定を省くと元の値が残ります。フォルダを外す場合は `folderId: null`、タグをすべて外す場合は `tagIds: []` とします。
 
 `replaceLinkTags(id, tagIds, write)` はタグだけを全件置き換えます。既存のタグIDを重複なしで最大50件指定できます。再送時は元の `write` を保ち、意図を変更する場合は最新のETagと新しい冪等キーを使ってください。
+
+### 分類の編集・削除
+
+`getFolder(id)` または `getTag(id)` で個別の設定と `etag` を読み、`updateFolder(id, {name, parentId}, write)`、`updateTag(id, {name, color}, write)` に変更した項目だけを渡す。削除は `deleteFolder(id, write)` または `deleteTag(id, write)`。write は `{ifMatch: item.etag, idempotencyKey}`。結果は `{id}`。同じ操作の再送だけ同じキーと版を使い、412 では内容を再取得する。
