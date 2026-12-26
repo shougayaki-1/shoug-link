@@ -1,0 +1,14 @@
+{
+  "name": "@shoug-link/jobs-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@shoug-link/core-db": "workspace:*",
+    "@shoug-link/outbound-policy": "workspace:*"
+  }
+}
