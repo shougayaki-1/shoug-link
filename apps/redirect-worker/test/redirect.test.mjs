@@ -276,3 +276,123 @@ test('expiry during the final read suppresses Location for GET and HEAD', async 
     await expectResponse(await request('/test-id', { method }), 410);
   }
 });
+
+async function analyticsFixture(t) {
+  const { db, env, core } = fixture(t);
+  const domainId = '01234567-89ab-7abc-8abc-123456789abc';
+  db.prepare("INSERT INTO domains VALUES (?, 'link.test', 'active',0,1,1,1)").run(domainId);
+  const created = await core.create({ actorId: 'fake-owner', idempotencyKey: 'analytics' }, {
+    domainId, slug: 'abc123', destinationUrl: originalTarget,
+  });
+  const points = [];
+  env.REDIRECT_ANALYTICS = { writeDataPoint(point) { points.push(point); } };
+  const fetch = (path = '/abc123', init, cf) => {
+    const request = new Request('https://link.test' + path, init);
+    if (cf) Object.defineProperty(request, 'cf', { value: cf });
+    return worker.fetch(request, env);
+  };
+  return { db, env, fetch, points, created, domainId };
+}
+
+test('only opted-in, successful GETs on confirmed reservations produce events', async t => {
+  const { db, env, fetch, points, created } = await analyticsFixture(t);
+  for (const enabled of [undefined, false, 'false', '1', true]) {
+    env.ANALYTICS_ENABLED = enabled;
+    await expectResponse(await fetch(), 302, originalTarget);
+  }
+  env.ANALYTICS_ENABLED = 'true';
+  await expectResponse(await fetch('/'), 200);
+  await expectResponse(await fetch('/robots.txt'), 200);
+  await expectResponse(await fetch('/missing'), 404);
+  await expectResponse(await fetch('/abc123', {method:'HEAD'}), 302, originalTarget);
+  await expectResponse(await fetch('/abc123', {method:'POST'}), 405);
+  db.prepare("UPDATE links SET status='paused' WHERE id=?").run(created.id);
+  await expectResponse(await fetch(), 410);
+  db.prepare("UPDATE links SET status='active' WHERE id=?").run(created.id);
+  const prepare = env.CORE_DB.prepare;
+  env.CORE_DB.prepare = sql => {
+    if (sql.includes('NOT EXISTS (SELECT 1 FROM domains')) {
+      db.prepare('UPDATE links SET revision=revision+1 WHERE id=?').run(created.id);
+    }
+    return prepare(sql);
+  };
+  await expectResponse(await fetch(), 503);
+  assert.deepEqual(points, []);
+  env.CORE_DB.prepare = prepare;
+  db.exec('PRAGMA query_only=ON');
+  await expectResponse(await fetch(), 302, originalTarget);
+  assert.equal(points.length, 1);
+  assert.deepEqual(points[0].indexes, [created.id]);
+  assert.equal(points[0].doubles[3], 2);
+});
+
+test('v1 sends stable IDs, coarse classifications and provider dimensions only; aliases stay distinct', async t => {
+  const { db, env, fetch, points, created, domainId } = await analyticsFixture(t);
+  env.ANALYTICS_ENABLED = 'true';
+  env.ANALYTICS_REFERRER_DOMAINS = 'site.test, news.site.test';
+  const aliasId = '01234567-89ab-7abc-8abc-123456789abd';
+  db.prepare("INSERT INTO public_urls VALUES (?,?,?,'qr',0,1,1,NULL)").run(aliasId,created.id,domainId);
+  const headers = {
+    Referer:'https://private.news.site.test/content?private=1#fragment',
+    'User-Agent':'Mozilla/5.0 (iPhone; private) Version/17.2 Mobile Safari/604.1',
+    'CF-Connecting-IP':'192.0.2.123', 'CF-IPCountry':'US', Cookie:'private=value',
+    Authorization:'Bearer private',
+  };
+  const cf = {country:'JP', regionCode:'13', city:'private', latitude:'1.12345'};
+  for (const [path, id] of [['/abc123?private=1',created.publicUrlId], ['/qr',aliasId]]) {
+    await expectResponse(await fetch(path, {headers}, cf), 302, originalTarget);
+    const point = points.at(-1);
+    assert.ok(Number.isFinite(point.doubles[1]) && point.doubles[1] >= 0);
+    assert.deepEqual(point, {
+      indexes:[created.id],
+      blobs:[domainId,id,'JP','JP-13','ios','safari','mobile','news.site.test','unknown','unknown','unknown','1'],
+      doubles:[1,point.doubles[1],302,1],
+    });
+  }
+  assert.equal(points.length, 2);
+});
+
+test('untrusted or malformed referrers and metadata cannot inject dimensions', async t => {
+  const { env, fetch, points } = await analyticsFixture(t);
+  env.ANALYTICS_ENABLED = 'true';
+  env.ANALYTICS_REFERRER_DOMAINS = 'news.test,192.0.2.9,localhost';
+  for (const [Referer, expected] of [
+    ['https://fakenews.test/?secret','other'],
+    ['https://news.test.example.test/secret','other'],
+    ['https://192.0.2.9/secret','unknown'],
+    ['https://[2001:db8::1]/secret','unknown'],
+    ['https://user:secret@news.test/','unknown'],
+    ['file:///private','unknown'],
+    ['https://news.test/?'+'a'.repeat(4096),'unknown'],
+    ['not a URL','unknown'],
+  ]) {
+    const headers = {Referer, 'User-Agent':'secret', 'CF-IPCountry':'US'};
+    await expectResponse(await fetch('/abc123', {headers}, {country:'private',regionCode:'secret'}),302,originalTarget);
+    assert.deepEqual(points.at(-1).blobs.slice(2, 11), [
+      'unknown','unknown','unknown','unknown','unknown',expected,'unknown','unknown','unknown',
+    ]);
+  }
+  await fetch('/abc123', {headers:{'User-Agent':'ExampleBot/1.0'}});
+  assert.equal(points.at(-1).blobs[10], 'likely');
+  await fetch('/abc123', {}, {verifiedBotCategory:'private category'});
+  assert.equal(points.at(-1).blobs[10], 'verified');
+});
+
+test('analytics missing, unavailable, rejecting, or never settling cannot change the response', {timeout:2000}, async t=>{
+  const { env, fetch } = await analyticsFixture(t);
+  env.ANALYTICS_ENABLED = 'true';
+  let attempts = 0;
+  const fail = () => {throw new Error('private provider information');};
+  for (const binding of [
+    undefined, {}, {writeDataPoint(){ attempts++; fail(); }},
+    {async writeDataPoint(){ attempts++; fail(); }},
+    {writeDataPoint(){ attempts++; return new Promise(()=>{}); }},
+  ]) {
+    env.REDIRECT_ANALYTICS = binding;
+    const response = await expectResponse(await fetch(),302,originalTarget);
+    assert.equal(await response.text(),'');
+  }
+  assert.equal(attempts, 3);
+  Object.defineProperty(env, 'REDIRECT_ANALYTICS', {get:fail});
+  await expectResponse(await fetch(),302,originalTarget);
+});

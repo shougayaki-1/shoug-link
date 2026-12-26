@@ -1,9 +1,11 @@
+import { recordRedirect, type AnalyticsEnv } from './analytics.js';
+
 interface ReadStatement {
   bind(...values: (string | number)[]): ReadStatement;
   first<T>(): Promise<T | null>;
 }
 
-interface Env {
+interface Env extends AnalyticsEnv {
   CORE_DB: { prepare(sql: string): ReadStatement };
 }
 
@@ -36,7 +38,7 @@ const LOOKUP = `
   ${RESERVATION}`;
 
 const CONFIRM_LOCATION = `
-  SELECT 1 AS confirmed
+  SELECT 1 AS confirmed, l.id AS link_id, d.id AS domain_id
   ${RESERVATION}
     AND p.id = ? AND l.revision = ? AND l.destination_url = ?
     AND l.status = 'active' AND l.query_policy = 'discard' AND l.deleted_at IS NULL
@@ -86,6 +88,7 @@ function parseDestination(value: string): URL | null {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const started = Date.now();
     const url = new URL(request.url);
     const host = request.headers.get('Host');
     if (
@@ -143,7 +146,7 @@ export default {
       const confirmation = await env.CORE_DB.prepare(CONFIRM_LOCATION).bind(
         url.hostname, slug, link.url_id, link.revision, link.destination_url,
         confirmationTime, confirmationTime, destinationHost,
-      ).first<{ confirmed: number }>();
+      ).first<{ confirmed: number; link_id: string; domain_id: string }>();
       if (confirmation?.confirmed !== 1) return failure(request, 503);
 
       // The confirmation parameters predate the D1 round trip.
@@ -151,7 +154,10 @@ export default {
 
       const headers = publicHeaders();
       headers.set('Location', destination.href);
-      return new Response(null, { status: 302, headers });
+      const response = new Response(null, { status: 302, headers });
+      recordRedirect(request, env, confirmation.link_id, confirmation.domain_id,
+        link.url_id, link.revision, started);
+      return response;
     } catch {
       return failure(request, 503);
     }
