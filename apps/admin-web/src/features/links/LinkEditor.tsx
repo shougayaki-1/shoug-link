@@ -62,11 +62,15 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
         setMessage('別の変更があるため保存できません。入力内容と保存済みの値を確認してください。一覧を再取得すると入力内容は破棄されます。');
         return;
       }
-      if (op === 'duplicate' && response.status === 409 &&
-          (await response.json()).code === 'usage_limit_restricted') {
-        pending.current = null;
-        setMessage('利用上限があるリンクは複製できません。新しいリンクを作成してください。');
-        return;
+      if (op === 'duplicate' && response.status === 409) {
+        const { code } = await response.json();
+        if (code === 'usage_limit_restricted' || code === 'password_restricted') {
+          pending.current = null;
+          setMessage(code === 'password_restricted'
+            ? 'パスワード保護中のリンクは複製できません。新しいリンクを作成してください。'
+            : '利用上限があるリンクは複製できません。新しいリンクを作成してください。');
+          return;
+        }
       }
       if ([404,409,412].includes(response.status)) {
         setMessage('別の変更があるため保存できません。一覧を再取得して最新の内容を確認してください。');

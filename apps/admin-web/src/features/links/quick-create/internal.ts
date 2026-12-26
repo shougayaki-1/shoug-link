@@ -10,9 +10,9 @@ const json = (response: Response) =>
 
 export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|'PUT', key: string,
                                   body?: object, etag?: string) {
-  const usageRoute = (method==='PUT' || method==='DELETE') && /^\/internal\/api\/links\/[a-f0-9-]{36}\/usage-limit$/.test(path) ||
+  const protectedRoute = (method==='PUT' || method==='DELETE') && /^\/internal\/api\/links\/[a-f0-9-]{36}\/(?:usage-limit|password)$/.test(path) ||
     method==='POST' && /^\/internal\/api\/links\/[a-f0-9-]{36}\/usage-limit\/reset$/.test(path);
-  if (!usageRoute && !(method==='POST' && ['/internal/api/folders','/internal/api/tags'].includes(path)) && !/^\/internal\/api\/links(?:\/[a-f0-9-]{36}(?:\/duplicate|(?:\/versions\/[1-9][0-9]*)?\/restore)?)?$/.test(path)) throw Error('Invalid route');
+  if (!protectedRoute && !(method==='POST' && ['/internal/api/folders','/internal/api/tags'].includes(path)) && !/^\/internal\/api\/links(?:\/[a-f0-9-]{36}(?:\/duplicate|(?:\/versions\/[1-9][0-9]*)?\/restore)?)?$/.test(path)) throw Error('Invalid route');
   const signal = AbortSignal.timeout(15000);
   const headers = {'X-Shoug-Web':'1'};
   const csrf = await fetch('/internal/api/csrf',{...options,headers,signal});
@@ -28,9 +28,9 @@ export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|
   return {sent:true,response};
 }
 
-export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,oneUse}) => {
+export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,oneUse,password}) => {
   const {sent,response} = await webMutation('/internal/api/links','POST',idempotencyKey,
-    {destinationUrl,...(oneUse && {usageLimit:{maxCount:1,requiresConfirmation:true}})});
+    {destinationUrl,password,...(oneUse && {usageLimit:{maxCount:1,requiresConfirmation:true}})});
   if (!sent) return response.status === 401 || response.status === 403
     ? {kind:'rejected',reason:'auth'} : {kind:'unknown'};
   if (response.status === 201 && json(response)) {
@@ -38,7 +38,8 @@ export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,
     const shortUrl = parseShortUrl(link.shortUrl);
     const expectedLimit=oneUse ? link.usageLimit?.maxCount===1 && link.usageLimit.requiresConfirmation===true
       : link.usageLimit===undefined;
-    if (expectedLimit && shortUrl && link.revision === 1 && link.status === 'active' &&
+    const expectedProtection = password === undefined ? link.passwordProtected === undefined : link.passwordProtected === true;
+    if (expectedLimit && expectedProtection && link.password === undefined && shortUrl && link.revision === 1 && link.status === 'active' &&
         new URL(shortUrl).pathname === '/'+link.slug &&
         new URL(destinationUrl).href === link.destinationUrl) return {kind:'created',shortUrl};
   }

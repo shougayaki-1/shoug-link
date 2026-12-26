@@ -1,3 +1,6 @@
+import { createVerifier } from './password.js';
+import { passwordIntent, PASSWORD_PERMISSION, PASSWORD_PERMITTED, PASSWORD_ANCHOR, SET_PASSWORD, REMOVE_PASSWORD,
+  type Enrollment, type PasswordIntent } from './password-admin.js';
 import { SNAPSHOT_USAGE, USAGE_ANCHOR, USAGE_PERMITTED, usageChanges, usagePermissions, validUsageLimit,
   type UsageChange, type UsageLimit } from './usage.js';
 export type { UsageChange, UsageLimit } from './usage.js';
@@ -24,9 +27,10 @@ type Assignment = {folderId?:string|null; tagIds?:string[]};
 export type EditLink = Assignment & { startsAt?:string|null; expiresAt?:string|null; isFavorite?: boolean; destinationUrl?: string; title?: string; description?: string | null; status?: 'active' | 'paused' };
 export type CreateLink = Assignment & { usageLimit?: UsageLimit; domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
 type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: string; revision: number; status: 'active' | 'paused' | 'deleted'; updatedAt: number; domainHostname?: string };
+type PasswordResult = LinkResult & { passwordProtected: boolean };
 type UsageResult = LinkResult & { usageLimit: UsageLimit | null };
 type AliasResult = LinkResult & {domainHostname:string;createdAt:number;enabled:boolean;deletedAt:number|null};
-type Failure = 'usage-restricted' | 'usage-exhausted' | 'usage-changed' | 'alias-limit' | 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
+type Failure = 'password-restricted' | 'usage-restricted' | 'usage-exhausted' | 'usage-changed' | 'alias-limit' | 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
 export class CoreError extends Error {
   constructor(readonly code: Failure) { super(code); }
 }
@@ -35,6 +39,7 @@ const DAY_MS = 86_400_000;
 const adminPermissions:Readonly<Record<string,string>>={
   ...aliasPermissions,
   ...usagePermissions,
+  'admin-v1-password-put':'links:update','admin-v1-password-delete':'links:update',
   'admin-v1-set-tags':'links:update',
   'admin-v1-folder-create':'folders:create','admin-v1-tag-create':'tags:create',
   'admin-v1-duplicate':'links:create','admin-v1-version':'links:restore','admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
@@ -108,12 +113,13 @@ export class CoreLinks {
   private s(sql: string, ...args: Value[]) { return this.db.prepare(sql).bind(...args); }
   private first<T>(sql: string, ...args: Value[]) { return this.s(sql, ...args).first<T>(); }
 
-  private async replay<T = LinkResult>(scope: Scope | AdminCreateScope, operation: string, hash: string, now: number, needsRead=false) {
+  private async replay<T = LinkResult>(scope: Scope | AdminCreateScope, operation: string, hash: string, now: number, needsRead=false, intent?: PasswordIntent | null) {
     const proof = 'accessOwner' in scope ? scope.accessOwner : undefined;
     const permission=adminPermissions[operation];
     if(proof){requireCurrentOwner(proof);if(!permission)throw new CoreError('forbidden');}
     const accessCondition = proof ? `AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)
+      ${intent || operation.startsWith('admin-v1-password-') ? PASSWORD_PERMISSION : ''}
       ${operation.startsWith('admin-v1-alias-') ? "AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:update')" : ''}
       ${needsRead || operation !== 'admin-v1-create' ? "AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')" : ''}` : '';
     const previous = await this.first<{request_hash: string; response_json: string}>(`SELECT i.request_hash,i.response_json FROM idempotency_keys i
@@ -122,7 +128,10 @@ export class CoreLinks {
     scope.actorId, operation, scope.idempotencyKey, now, ...(proof ? [proof.issuer,proof.subject,proof.expiresAtSeconds,permission!] : []));
     if(proof)requireCurrentOwner(proof);
     if (!previous) return null;
-    if (previous.request_hash !== hash) throw new CoreError('idempotency-conflict');
+    if (intent ? !await intent.matches(previous.request_hash) : previous.request_hash !== hash) {
+      throw new CoreError('idempotency-conflict');
+    }
+    if(proof)requireCurrentOwner(proof);
     return JSON.parse(previous.response_json) as T;
   }
   private async digest(scope: Scope, value: unknown) {
@@ -192,6 +201,70 @@ export class CoreLinks {
     if (changed !== 1 || expected.some(i => results[i]?.meta.changes !== 1)) throw new Error('Core D1 effect mismatch');
     return true;
   }
+  async changePassword(scope: AdminCreateScope, id: string, revision: number, enrollment: Enrollment | null) {
+    const owner = scope.accessOwner;
+    requireCurrentOwner(owner);
+    if (!RESOURCE_ID.test(id) || !Number.isSafeInteger(revision) || revision < 1 || revision >= Number.MAX_SAFE_INTEGER ||
+        enrollment === undefined) throw new CoreError('invalid-input');
+    const now = Date.now();
+    const action = enrollment === null ? 'delete' : 'put';
+    const operation = 'admin-v1-password-' + action, event = 'link.password.' + action;
+    const settings = await this.digest(scope, [id, revision]);
+    const intent = enrollment === null ? null : await passwordIntent(enrollment, scope, operation, settings);
+    if (enrollment !== null && !intent) throw new CoreError('invalid-input');
+    const hash = intent?.digest ?? settings;
+    const replay = () => this.replay<PasswordResult>(scope, operation, hash, now, true, intent);
+    const previous = await replay();
+    if (previous) return previous;
+    const proof = [scope.actorId, owner.issuer, owner.subject, owner.expiresAtSeconds];
+    const read = () => this.first<{
+      id: string | null; revision: number; status: LinkResult['status']; domain_id: string;
+      normalized_slug: string; public_url_id: string; protected: number;
+    }>(`SELECT l.id,l.revision,l.status,p.domain_id,p.normalized_slug,p.id AS public_url_id,
+        EXISTS(SELECT 1 FROM link_credentials WHERE link_id=l.id) AS protected
+      FROM principals a LEFT JOIN links l ON l.id=?
+      LEFT JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1
+      WHERE ${PASSWORD_PERMITTED}`, id, ...proof);
+    const classify = async (row: Awaited<ReturnType<typeof read>>): Promise<PasswordResult> => {
+      const won = await replay();
+      if (won) return won;
+      if (!row) throw new CoreError('forbidden');
+      if (!row.id) throw new CoreError('not-found');
+      if (row.revision !== revision) throw new CoreError('stale');
+      if (row.status === 'deleted') throw new CoreError('not-editable');
+      if (enrollment === null && !row.protected) throw new CoreError('not-found');
+      throw new CoreError('stale');
+    };
+    const row = await read();
+    if (!row?.id || row.revision !== revision || row.status === 'deleted' || !row.public_url_id ||
+      (enrollment === null && !row.protected)) return classify(row);
+    const result: PasswordResult = {
+      id, revision: revision + 1, status: row.status, publicUrlId: row.public_url_id,
+      domainId: row.domain_id, slug: row.normalized_slug, updatedAt: now, passwordProtected: enrollment !== null,
+    };
+    const auditId = uuidV7(now);
+    requireCurrentOwner(owner);
+    const verifier = enrollment === null ? null : await createVerifier(enrollment.password);
+    const mutation = verifier ? this.s(SET_PASSWORD, id, result.revision, verifier.hash_version,
+      verifier.salt, verifier.password_hash, now, auditId) : this.s(REMOVE_PASSWORD, id, auditId);
+    try {
+      requireCurrentOwner(owner);
+      const changed = await this.execute([
+        this.s(PASSWORD_ANCHOR, auditId, scope.actorId, event, scope.requestId ?? null,
+          now, id, revision, ...proof, Number(verifier !== null)),
+        ...this.effects(scope, 'edit', result, uuidV7(now), hash, now, null, operation, true, null,
+          { event, auditId, mutation }),
+      ], 0, [1, 2, 3, 4, 6]);
+      requireCurrentOwner(owner);
+      if (changed) return result;
+    } catch (error) {
+      const won = await replay();
+      if (won) return won;
+      throw error;
+    }
+    return classify(await read());
+  }
+
   async changeUsageLimit(scope: AdminCreateScope, id: string, revision: number, change: UsageChange) {
     const owner = scope.accessOwner;
     requireCurrentOwner(owner);
@@ -436,8 +509,9 @@ export class CoreLinks {
     const replay = await this.replay(scope,'admin-v1-duplicate',hash,Date.now());
     if (replay) return replay;
     const owner = scope.accessOwner;
-    const row = await this.first<{domainId:string;destinationUrl:string;title:string;description:string|null;revision:number;status:string;limited:number}>(
+    const row = await this.first<{domainId:string;destinationUrl:string;title:string;description:string|null;revision:number;status:string;limited:number;protected:number}>(
       `SELECT p.domain_id AS domainId,l.destination_url AS destinationUrl,l.title,l.description,l.revision,l.status,
+        EXISTS(SELECT 1 FROM link_credentials WHERE link_id=l.id) AS protected,
         EXISTS(SELECT 1 FROM link_usage_limits u WHERE u.link_id=l.id) AS limited
        FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1
        JOIN principals a ON a.id=? AND a.enabled=1 AND a.type='owner' AND a.external_issuer=? AND a.external_subject=?
@@ -447,16 +521,20 @@ export class CoreLinks {
     if (row.revision!==revision) throw new CoreError('stale');
     if (row.status==='deleted') throw new CoreError('not-editable');
     // Copying only the destination would publish an unrestricted copy.
+    if (row.protected) throw new CoreError('password-restricted');
     if (row.limited) throw new CoreError('usage-restricted');
     return this.reserve(scope,{domainId:row.domainId,destinationUrl:row.destinationUrl,title:row.title,
       description:row.description??undefined},{id,revision});
   }
 
-  async create(scope: Scope | AdminCreateScope, incoming: CreateLink): Promise<LinkResult> {
-    return this.reserve(scope,incoming);
+  async create(scope: Scope | AdminCreateScope, incoming: CreateLink, protection?: Enrollment): Promise<LinkResult> {
+    // Reject a missed separation of secret fields at the adapter boundary.
+    if ('password' in incoming) throw new CoreError('invalid-input');
+    return this.reserve(scope, incoming, undefined, protection);
   }
 
-  private async reserve(scope: Scope | AdminCreateScope, incoming: CreateLink, source?: {id:string;revision:number}): Promise<LinkResult> {
+  private async reserve(scope: Scope | AdminCreateScope, incoming: CreateLink, source?: {id:string;revision:number},
+    protection?: Enrollment): Promise<LinkResult> {
     const now = Date.now();
     const proof = 'accessOwner' in scope ? scope.accessOwner : undefined;
     const assignment=assignmentValues(incoming);
@@ -464,15 +542,17 @@ export class CoreLinks {
     const initialTags=assignment.tags==='[]' ? null : assignment.tags;
     const initialLimit = incoming.usageLimit;
     if (initialLimit !== undefined && !validUsageLimit(initialLimit)) throw new CoreError('invalid-input');
-    const needsRead=!!assignment.folderId || initialTags!==null || !!initialLimit;
+    const needsRead=!!assignment.folderId || initialTags!==null || !!initialLimit || protection !== undefined;
     if (!proof && needsRead) throw new CoreError('forbidden');
     const operation = source ? 'admin-v1-duplicate' : proof ? 'admin-v1-create' : 'create';
     if(proof)requireCurrentOwner(proof);
     const accessCondition = proof ? `AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:create')
+      ${protection !== undefined ? PASSWORD_PERMISSION : ''}
       ${needsRead ? "AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')" : ''}` : '';
     const sourceGuard = source ? `AND EXISTS(SELECT 1 FROM links src JOIN public_urls p ON p.link_id=src.id
       WHERE src.id=? AND src.revision=? AND src.status<>'deleted'
+        AND NOT EXISTS(SELECT 1 FROM link_credentials WHERE link_id=src.id)
         AND NOT EXISTS(SELECT 1 FROM link_usage_limits WHERE link_id=src.id) AND p.is_primary=1 AND p.enabled=1 AND p.domain_id=d.id)
       AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')` : '';
     const accessValues = proof ? [proof.issuer,proof.subject,proof.expiresAtSeconds] : [];
@@ -484,8 +564,11 @@ export class CoreLinks {
     const intent = [incoming.domainId,url,title,description,customSlug];
     if (needsRead) intent.push('classification',assignment.folderId??null,assignment.tags??'[]');
     if (initialLimit) intent.push('usage-limit', String(initialLimit.maxCount), String(initialLimit.requiresConfirmation));
-    const hash = await this.digest(scope, source ? [source.id,source.revision] : intent);
-    const replay = await this.replay(scope, operation, hash, now, needsRead);
+    const settings = await this.digest(scope, source ? [source.id,source.revision] : intent);
+    const credentialIntent = protection === undefined ? null : await passwordIntent(protection, scope, operation, settings);
+    if (protection !== undefined && !credentialIntent) throw new CoreError('invalid-input');
+    const hash = credentialIntent?.digest ?? settings;
+    const replay = await this.replay(scope, operation, hash, now, needsRead, credentialIntent);
     if (replay) return replay;
     const domain = await this.first<{id: string; hostname: string}>(`SELECT id,hostname FROM domains
       WHERE status='active' AND verified_at IS NOT NULL AND (CASE WHEN ? IS NULL THEN is_default=1 ELSE id=? END)`,
@@ -495,6 +578,10 @@ export class CoreLinks {
     }
     const destinationHost = new URL(url).hostname.replace(/\.+$/, '');
     if (await this.first('SELECT id FROM domains WHERE hostname=?', destinationHost)) throw new CoreError('invalid-input');
+    if (protection && !await this.first(`SELECT 1 FROM principals a WHERE a.id=? AND a.enabled=1 ${accessCondition}`,
+      scope.actorId, ...accessValues)) throw new CoreError('forbidden');
+    const verifier = protection ? await createVerifier(protection.password) : null;
+    const attachments = Number(!!initialLimit) + Number(!!verifier);
     for (let attempt = 0; attempt < (customSlug === null ? 6 : 1); attempt++) {
       const slug = customSlug ?? randomSlug();
       const link: LinkResult = {id: uuidV7(now), publicUrlId: uuidV7(now), domainId: domain.id, slug, revision: 1, status: 'active', updatedAt: now, domainHostname: domain.hostname};
@@ -510,16 +597,18 @@ export class CoreLinks {
             AND (? IS NOT NULL OR d.is_default=1) AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?) ${accessCondition} ${sourceGuard}
             AND ${VALID_ASSIGNMENT}`,
           link.id, url, title, description, now, now, assignment.folderId??null, scope.actorId, domain.id, domain.hostname, incoming.domainId ?? null, destinationHost, ...accessValues,...(source?[source.id,source.revision]:[]),...assignment.guard),
-          // A restricted link must never exist publicly without its limit.
-          // The non-null reservation ID rolls back a suppressed counter insert.
+          // The NOT NULL reservation ID rolls back any missing restriction.
+          // Every initial attachment requires the preceding insert to succeed.
           ...(initialLimit ? [this.s(`INSERT INTO link_usage_limits(link_id,max_count,requires_confirmation,updated_at)
             SELECT ?,?,?,? WHERE changes()=1`, link.id, initialLimit.maxCount, Number(initialLimit.requiresConfirmation), now)] : []),
+          ...(verifier ? [this.s(`INSERT INTO link_credentials(link_id,credential_revision,hash_version,salt,password_hash,updated_at)
+            SELECT ?,1,?,?,?,? WHERE changes()=1`, link.id, verifier.hash_version, verifier.salt, verifier.password_hash, now)] : []),
           this.s(`INSERT INTO public_urls(id,link_id,domain_id,normalized_slug,is_primary,enabled,created_at)
             SELECT CASE WHEN changes()=1 THEN ? ELSE NULL END,?,?,?,1,1,? FROM links WHERE id=?`,
             link.publicUrlId,link.id,link.domainId,slug,now,link.id),
           ...this.effects(scope, 'create', link, uuidV7(now), hash, now, null, operation, !!proof, initialTags),
         ], proof?0:1, proof
-          ? initialLimit ? [1,2,3,4,5,initialTags===null?7:9] : [1,2,3,4,initialTags===null?6:8]
+          ? [...Array.from({length:4+attachments}, (_, i) => i+1), (initialTags===null ? 6 : 8)+attachments]
           : [2,3,4,5,6]);
         if(proof)requireCurrentOwner(proof);
         if (!changed) {
@@ -537,7 +626,7 @@ export class CoreLinks {
         }
         return link;
       } catch (error) {
-        const won = await this.replay(scope, operation, hash, now, needsRead);
+        const won = await this.replay(scope, operation, hash, now, needsRead, credentialIntent);
         if (won) return won;
         // Retry and classify only the reservation uniqueness constraint; unrelated provider errors propagate.
         if (!(error instanceof Error) || !error.message.includes('UNIQUE constraint failed: public_urls.domain_id, public_urls.normalized_slug')) throw error;

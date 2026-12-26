@@ -1,3 +1,4 @@
+import { passwordKey, registerPasswordRoutes, type PasswordConfig } from './password.js';
 import { registerUsageRoutes } from './usage.js';
 import { registerAliasRoutes } from './aliases.js';
 import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
@@ -18,9 +19,9 @@ const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
-export type ApiContext = { strictLimitsEnabled?: boolean; requestId: string; owner: AccessOwner };
-type AdminConfig = AccessConfig & { strictLimitsEnabled?: boolean };
-type OwnerAction = 'folders:create' | 'tags:create' | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
+export type ApiContext = { passwordIntentSecret?: string; strictLimitsEnabled?: boolean; requestId: string; owner: AccessOwner };
+type AdminConfig = AccessConfig & PasswordConfig & { strictLimitsEnabled?: boolean };
+type OwnerAction = 'links:password' | 'folders:create' | 'tags:create' | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
 export type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
 type LinkStatus = 'active' | 'paused' | 'deleted';
@@ -51,7 +52,7 @@ function linkBody(row: LinkRow) {
   return {id,slug,destinationUrl,status:linkStatus,revision,shortUrl:`https://${row.hostname}/${slug}`,createdAt:new Date(row.created_at).toISOString()};
 }
 const etag=(id:string,revision:number)=>`"sl-${id}-v${revision}"`;
-type Assignment = {usageLimit?: { maxCount: number; requiresConfirmation: boolean }; folderId?:string|null;tagIds?:string[]};
+type Assignment = {passwordProtected?: true; usageLimit?: { maxCount: number; requiresConfirmation: boolean }; folderId?:string|null;tagIds?:string[]};
 type Settings = {title:string;description:string|null;isFavorite:boolean;startsAt:string|null;expiresAt:string|null};
 function linkResponse(row:LinkRow,status:200|201,metadata?:Assignment | (Settings & Assignment),base=API) {
   return Response.json({...linkBody(row),...metadata}, {status,headers:{...safeHeaders,ETag:etag(row.id,row.revision),
@@ -139,16 +140,31 @@ async function createLink(c:Context<{Variables:ApiContext}>,db:AdminD1,core:Core
     if (!IDEMPOTENCY_KEY.test(idempotencyKey)) return problem(requestId,'invalid','idempotency_key_required');
     const input = createInput.safeParse(await readBody(c.req.raw));
     if (!input.success) return problem(requestId,'input','invalid_link');
-    const {folderId=null,tagIds=[],usageLimit}=input.data;
+    const {password, ...settings} = input.data;
+    const {folderId=null,tagIds=[],usageLimit}=settings;
+    let enrollment;
+    if (password !== undefined) {
+      const intentSecret = c.get('passwordIntentSecret');
+      if (!intentSecret) return problem(requestId,'unavailable','password_protection_unavailable');
+      if ((await principal(accessOwner,'links:password'))?.id !== actor.id) return problem(requestId,'forbidden','password_denied');
+      enrollment = { password, intentSecret };
+    }
     if (usageLimit && !c.get('strictLimitsEnabled')) return problem(requestId,'unavailable','usage_limits_unavailable');
-    if ((folderId || tagIds.length || usageLimit) && (await principal(accessOwner,'links:read'))?.id!==actor.id) {
+    if ((folderId || tagIds.length || usageLimit || password !== undefined) && (await principal(accessOwner,'links:read'))?.id!==actor.id) {
       return problem(requestId,'forbidden','links_create_denied');
     }
     const destination = normalizeDestination(input.data.destinationUrl);
-    const receipt = await core.create({actorId:actor.id,idempotencyKey,accessOwner,requestId},input.data);
+    const receipt = await core.create({actorId:actor.id,idempotencyKey,accessOwner,requestId},settings,enrollment);
+    if (enrollment && !await db.prepare(`SELECT a.id FROM principals a WHERE ${principalFilter} AND a.id=?
+      AND EXISTS(SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission='links:read')
+      AND EXISTS(SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission='links:create')`)
+      .bind(accessOwner.issuer,accessOwner.subject,accessOwner.expiresAtSeconds,'links:password',actor.id).first()) {
+      return problem(requestId,'forbidden','password_denied');
+    }
     if (!receipt.domainHostname) throw new Error('Admin creation receipt has no canonical domain');
     return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:destination,
-      status:receipt.status,revision:receipt.revision,created_at:receipt.updatedAt},201,{folderId,tagIds:[...tagIds].sort(),usageLimit},base);
+      status:receipt.status,revision:receipt.revision,created_at:receipt.updatedAt},201,{folderId,tagIds:[...tagIds].sort(),usageLimit,
+        passwordProtected: password === undefined ? undefined : true},base);
 }
 
 function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
@@ -159,11 +175,13 @@ function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
         case 'auth-expired':return problem(requestId,'auth','access_required');
         case 'usage-changed':return problem(requestId,'conflict','usage_count_changed');
         case 'usage-exhausted':return problem(requestId,'conflict','confirm_exhausted');
+        case 'password-restricted':return problem(requestId,'conflict','password_restricted');
         case 'usage-restricted':return problem(requestId,'conflict','usage_limit_restricted');
         case 'alias-limit':return problem(requestId,'conflict','alias_limit');
         case 'classification-taken':return problem(requestId,'conflict','classification_name_taken');
         case 'invalid-classification':return problem(requestId,'input','invalid_classification');
         case 'forbidden':
+          if (c.req.path.endsWith('/password')) return problem(requestId,'forbidden','password_denied');
           if (c.req.path.includes('/usage-limit')) return problem(requestId,'forbidden','usage_limit_denied');
           if (c.req.path.includes('/aliases')) return problem(requestId,'forbidden','alias_change_denied');
           if (c.req.path.endsWith('/folders')) return problem(requestId,'forbidden','folders_create_denied');
@@ -371,6 +389,7 @@ export function createInternalAdminApi(config: AdminConfig, db: AdminD1, secret:
     }
     c.set('owner',owner);
     c.set('strictLimitsEnabled',config.strictLimitsEnabled === true);
+    c.set('passwordIntentSecret',passwordKey(config));
     await next();
     if (!accessOwnerCurrent(owner)) {
       c.res=undefined;
@@ -381,6 +400,7 @@ export function createInternalAdminApi(config: AdminConfig, db: AdminD1, secret:
     const token = await issueToken(secret,c.req.header('cf-access-jwt-assertion')!,c.get('owner').expiresAtSeconds);
     return Response.json({token},{headers:safeHeaders});
   });
+  registerPasswordRoutes(app,db,'/internal/api',aliasHelpers);
   registerUsageRoutes(app,db,'/internal/api',aliasHelpers,config.strictLimitsEnabled === true);
   registerLinks(app,db,'/internal/api');
   app.onError(handleError);
@@ -414,6 +434,7 @@ export function createExternalAdminApi(config: AdminConfig, db: AdminD1, getVeri
     if (!owner||!accessOwnerCurrent(owner)) return problem(requestId,'auth','access_required');
     c.set('owner',owner);
     c.set('strictLimitsEnabled',config.strictLimitsEnabled === true);
+    c.set('passwordIntentSecret',passwordKey(config));
     await next();
     // No settings or mutation receipt leaves the Worker after the verified
     // assertion's exact expiry, including asynchronous body/DB reads.
@@ -425,6 +446,7 @@ export function createExternalAdminApi(config: AdminConfig, db: AdminD1, getVeri
     }
   });
 
+  registerPasswordRoutes(app,db,API,aliasHelpers);
   registerUsageRoutes(app,db,API,aliasHelpers,config.strictLimitsEnabled === true);
   registerLinks(app,db,API);
   app.onError(handleError);
@@ -551,7 +573,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   app.post(`${base}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 }
 
-type WorkerEnv = { STRICT_LIMITS_ENABLED?:string; WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
+type WorkerEnv = { PASSWORD_PROTECTION_ENABLED?:string; PASSWORD_INTENT_SECRET?:string; STRICT_LIMITS_ENABLED?:string; WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
   ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string; ACCESS_OWNER_SUBJECT?: string };
 type WorkerContext = { access?: { aud?: string } };
 export default {
@@ -564,6 +586,7 @@ export default {
       }
       if (ctx?.access?.aud !== env.WEB_ACCESS_AUDIENCE) return problem(crypto.randomUUID(),'auth','access_required');
       return createInternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.WEB_ACCESS_AUDIENCE,
+        passwordProtectionEnabled:env.PASSWORD_PROTECTION_ENABLED==='true',passwordIntentSecret:env.PASSWORD_INTENT_SECRET,
         ownerSubject:env.ACCESS_OWNER_SUBJECT,strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true'},env.CORE_DB,env.WEB_CSRF_SECRET).fetch(request);
     }
     if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
@@ -576,6 +599,7 @@ export default {
       return problem(crypto.randomUUID(),'auth','access_required');
     }
     return createExternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUDIENCE,
+      passwordProtectionEnabled:env.PASSWORD_PROTECTION_ENABLED==='true',passwordIntentSecret:env.PASSWORD_INTENT_SECRET,
       ownerSubject:env.ACCESS_OWNER_SUBJECT,strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true'},env.CORE_DB).fetch(request);
   },
 };

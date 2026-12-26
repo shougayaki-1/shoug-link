@@ -130,6 +130,8 @@ function Difference({ linkId, before, after, restore }: { linkId: string; before
     <Typography role="status" sx={{ fontWeight: 700 }}>
       {changes.length ? '変更された項目 ' + changes.length + ' 件' : '比較対象の設定に違いはありません。'}
     </Typography>
+    {import.meta.env.VITE_PASSWORD_PROTECTION_ENABLED === 'true' &&
+      <Typography variant="body2">パスワードは履歴に含まれず、復元しても現在の保護状態が引き継がれます。</Typography>}
     {changes.some(change => change.field === 'usageLimit') &&
       <Typography variant="body2">履歴を復元しても、現在の利用上限と使用済み回数は変わりません。</Typography>}
     {restore && canRestore && after===restore.current && before<after && changes.some(change => change.field !== 'usageLimit') &&

@@ -6,6 +6,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./password": {
+      "types": "./src/password.ts",
+      "default": "./dist/password.js"
     }
   },
   "scripts": {
