@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { z } from 'zod';
-import { createAdminClient } from '@shoug-link/admin-sdk';
+import { createAdminClient, isAccessBearerToken } from '@shoug-link/admin-sdk';
 import { CliError } from './errors.js';
 
 // Deployment-owned public client metadata. No client secret, production origin,
@@ -30,7 +30,7 @@ export function profile(input: unknown) {
   return parsed.data;
 }
 
-const bearer = z.string().regex(/^[A-Za-z0-9._~+/=-]{1,8192}$/);
+const bearer = z.string().refine(isAccessBearerToken);
 const refresh = z.string().regex(/^[!-~]{1,8192}$/);
 const grant = z.object({
   token_type: z.string().regex(/^Bearer$/i),
