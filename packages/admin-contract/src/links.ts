@@ -137,3 +137,7 @@ export type LinkAlias = z.output<typeof linkAlias>;
 export type PublicDomain = z.output<typeof publicDomain>;
 export type CreateAlias = z.input<typeof createAliasInput>;
 export type UpdateAlias = z.input<typeof updateAliasInput>;
+
+export const updateFolderInput = createFolderInput.partial().refine(value=>Object.keys(value).length>0);
+export const updateTagInput = createTagInput.partial().refine(value=>Object.keys(value).length>0);
+export const classificationReceipt = z.strictObject({id:linkId});

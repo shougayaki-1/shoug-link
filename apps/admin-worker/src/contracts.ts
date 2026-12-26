@@ -1,4 +1,6 @@
 import { aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput } from '@shoug-link/admin-contract/links';
+
+import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
 import { z } from 'zod';
 import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
 export { versionSummary, linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
@@ -69,6 +71,25 @@ function analyticsRead(operationId:string,result:z.ZodType,options:{link?:boolea
       '400':failure('Invalid query, period or retention window'),...(options.link?{'404':failure('Link not found')}: {})},
   }};
 }
+
+const classificationDetail = (kind:'Folder'|'Tag',entry:z.ZodType,update:z.ZodType) => {
+  const responses={...transitionFailures,
+    '200':{description:'Classification ID. Read the resource again for current settings.',content:json(classificationReceipt)},
+    '404':failure('Classification not found'),
+    '409':failure('Name conflict, classification in use or idempotency conflict'),
+    '422':failure('Invalid input, no change, unknown parent or cycle')};
+  const permission=kind.toLowerCase()+'s:';
+  return {
+    get:{operationId:'get'+kind,summary:'Read settings and strong ETag with links:read',
+      parameters:[transitionParams[0]],responses:{...authFailures,'400':failure('Unexpected query'),
+        '404':failure('Classification not found'),'200':{description:kind,content:json(entry),headers:{ETag:etag}}}},
+    patch:{operationId:'update'+kind,summary:'Requires links:read and '+permission+'update',
+      parameters:transitionParams,requestBody:{required:true,content:json(update)},
+      responses:{...responses,'413':failure('Request body too large'),'415':failure('Unsupported request media type')}},
+    delete:{operationId:'delete'+kind,summary:'Delete only when unused with links:read and '+permission+'delete',
+      parameters:transitionParams,responses},
+  };
+};
 export const openapi = {
   openapi:'3.1.0', info:{title:'Shoug Link Admin API',version:'0.1.0-draft'}, servers:[{url:'/api/v1'}],
   components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
@@ -104,6 +125,8 @@ export const openapi = {
       post:classificationCreate('createFolder','folders:create',createFolderInput,folder)},
     '/tags':{...classificationList('listTags',tagPage),
       post:classificationCreate('createTag','tags:create',createTagInput,tag)},
+    '/folders/{id}':classificationDetail('Folder',folder,updateFolderInput),
+    '/tags/{id}':classificationDetail('Tag',tag,updateTagInput),
     '/links/{id}/versions':{get:{
       operationId:'listLinkVersions',summary:'Read version metadata, newest first, including logically deleted links',
       parameters:[transitionParams[0],
