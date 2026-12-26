@@ -36,9 +36,42 @@ PC 1280px・iPhone タッチプロファイル・320px ダークで、正規フ�
 preview には合成結果がなく、未接続のまま作成不可であることも実ブラウザで確認した。
 
 これは物理 iPhone/Safari、端末クリップボード、実際の発行や Access ログインの
-検証ではない。#7 の管理一覧・編集／停止／復元、PWA、認証済み実経路は後続。
+検証ではない。#7 の管理一覧・編集／停止／復元、PWA実機検証、認証済み実経路は後続。
 デプロイしていない。
 
 参考：[React createRoot](https://react.dev/reference/react-dom/client/createRoot)、
 [Vite ガイド](https://vite.dev/guide/)、
 [MUI ダークモード](https://mui.com/material-ui/customization/dark-mode/)。
+
+## ホーム画面追加の基盤と切断時の動作（2026-12-26）
+
+管理専用 origin のルートを起動先・識別子に固定し、現在のクエリやリンクIDは
+起動先に引き継がない。Access 配下を想定し、同一 origin の manifest に
+`crossorigin="use-credentials"` を指定。192/512px PNG と Apple 用 180px PNG は
+同梱の link.svg から生成した。ブラウザ標準のホーム画面追加を使う。
+
+静的ファイルの再利用はブラウザの通常の HTTP キャッシュに任せる。
+Service Worker、Cache Storage、バックグラウンド同期は使わない。
+認証後の HTML や API をオフラインで再生しないため、オフライン起動は対象外。
+配信時に HTML・API・認証応答の no-store、Access 経由の manifest とアイコン、
+iPhone のホーム画面からの起動・再認証を別途確認する。
+
+Node 24.12.0 / pnpm 10.34.10 で上述の check と test:browser を再実行。
+単体6件、Chromium 11ケース（親含む12件）合格。iPhone 13 相当で切断中の
+フォーム送信拒否、再接続時の入力維持と自動送信なし、明示的な作成を確認。
+ブラウザの接続状態はヒントなので、オンライン時の通信失敗処理も維持する。
+製品 preview では manifest・アイコン実寸・Service Worker 登録なし・
+Cache Storage が空であることを検査。実機インストールや HTTP 配信設定は未検証。
+
+参考：[MDN インストール要件](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable)、
+[manifest](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest)、
+[React useSyncExternalStore](https://react.dev/reference/react/useSyncExternalStore)。
+
+## 外観の設定
+
+初期値は端末設定。ヘッダーの「外観」からライト／ダークを選べる。
+[MUI のテーマ切替](https://mui.com/material-ui/customization/css-theme-variables/configuration/)
+を利用し、明示選択したときに `shoug-link-theme` だけを localStorage に保存。
+切替追加後、pnpm check と Chromium 12ケース（親含む13件）合格。
+幅320pxで OS 設定の切替、手動上書きと再読込、端末連動への復帰を
+背景色の実測で確認。入力は切替時も維持され、ストレージには残らない。
