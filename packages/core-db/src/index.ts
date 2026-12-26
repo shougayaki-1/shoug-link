@@ -18,13 +18,14 @@ export type AdminCreateScope = Scope & { accessOwner: AccessOwner };
 export type EditLink = { startsAt?:string|null; expiresAt?:string|null; isFavorite?: boolean; destinationUrl?: string; title?: string; description?: string | null; status?: 'active' | 'paused' };
 export type CreateLink = { domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
 type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: string; revision: number; status: 'active' | 'paused' | 'deleted'; updatedAt: number; domainHostname?: string };
-type Failure = 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
+type Failure = 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
 export class CoreError extends Error {
   constructor(readonly code: Failure) { super(code); }
 }
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
 const DAY_MS = 86_400_000;
 const adminPermissions:Readonly<Record<string,string>>={
+  'admin-v1-folder-create':'folders:create','admin-v1-tag-create':'tags:create',
   'admin-v1-duplicate':'links:create','admin-v1-version':'links:restore','admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
 };
 
@@ -79,7 +80,7 @@ export class CoreLinks {
   private s(sql: string, ...args: Value[]) { return this.db.prepare(sql).bind(...args); }
   private first<T>(sql: string, ...args: Value[]) { return this.s(sql, ...args).first<T>(); }
 
-  private async replay(scope: Scope | AdminCreateScope, operation: string, hash: string, now: number) {
+  private async replay<T = LinkResult>(scope: Scope | AdminCreateScope, operation: string, hash: string, now: number) {
     const proof = 'accessOwner' in scope ? scope.accessOwner : undefined;
     const permission=adminPermissions[operation];
     if(proof){requireCurrentOwner(proof);if(!permission)throw new CoreError('forbidden');}
@@ -93,7 +94,7 @@ export class CoreLinks {
     if(proof)requireCurrentOwner(proof);
     if (!previous) return null;
     if (previous.request_hash !== hash) throw new CoreError('idempotency-conflict');
-    return JSON.parse(previous.response_json) as LinkResult;
+    return JSON.parse(previous.response_json) as T;
   }
   private async digest(scope: Scope, value: unknown) {
     if (!/^[!-~]{1,128}$/.test(scope.idempotencyKey)) throw new CoreError('invalid-input');
@@ -139,6 +140,78 @@ export class CoreLinks {
     if (changed !== 1 || expected.some(i => results[i]?.meta.changes !== 1)) throw new Error('Core D1 effect mismatch');
     return true;
   }
+  async createClassification(scope: AdminCreateScope, input:
+    | { resource: 'folders'; name: string; parentId?: string | null }
+    | { resource: 'tags'; name: string; color?: string | null }) {
+    const owner = scope.accessOwner;
+    requireCurrentOwner(owner);
+    const now = Date.now();
+    const name = input.name.trim().normalize('NFC');
+    const normalized = name.normalize('NFKC').trim().toLowerCase();
+    if (!normalized || name.length > 128) throw new CoreError('invalid-classification');
+    const parentId = input.resource === 'folders' ? input.parentId ?? null : null;
+    const color = input.resource === 'tags' ? input.color?.toUpperCase() ?? null : null;
+    const operation = input.resource === 'folders' ? 'admin-v1-folder-create' : 'admin-v1-tag-create';
+    const event = input.resource === 'folders' ? 'folder.create' : 'tag.create';
+    const hash = await this.digest(scope, [name, parentId, color]);
+    // The replay record stores only the generated ID. The digest binds all returned settings.
+    const replay = () => this.replay<{id: string}>(scope, operation, hash, now);
+    const result = (id: string) => input.resource === 'folders'
+      ? {id, name, parentId, sortOrder: 0} : {id, name, color};
+    const previous = await replay();
+    if (previous) return result(previous.id);
+
+    const id = uuidV7(now);
+    const auditId = uuidV7(now);
+    const access = `a.id=? AND a.enabled=1 AND a.type='owner' AND a.external_issuer=? AND a.external_subject=?
+      AND ${CURRENT_DB_EXPIRY}
+      AND EXISTS (SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission=?)
+      AND EXISTS (SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission='links:read')`;
+    const values = [scope.actorId, owner.issuer, owner.subject, owner.expiresAtSeconds, adminPermissions[operation]!] as const;
+    const insert = input.resource === 'folders'
+      ? this.s(`INSERT INTO folders(id,parent_id,name,normalized_name,sort_order,created_at,updated_at)
+          SELECT ?,?,?,?,0,?,? FROM principals a WHERE ${access}
+            AND (? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id=?))
+            AND NOT EXISTS (SELECT 1 FROM folders WHERE parent_id IS ? AND normalized_name=?)`,
+        id, parentId, name, normalized, now, now, ...values, parentId, parentId, parentId, normalized)
+      : this.s(`INSERT INTO tags(id,name,normalized_name,color,created_at)
+          SELECT ?,?,?,?,? FROM principals a WHERE ${access}
+            AND NOT EXISTS (SELECT 1 FROM tags WHERE normalized_name=?)`,
+        id, name, normalized, color, now, ...values, normalized);
+    try {
+      // Only this insert can establish the per-batch audit anchor. A denied or
+      // conflicting create leaves even an expired idempotency record untouched.
+      const changed = await this.execute([
+        insert,
+        this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,request_id,created_at)
+          SELECT ?,?,?,?,'applied',?,? WHERE changes()=1`,
+          auditId, scope.actorId, event, id, scope.requestId ?? null, now),
+        this.s(`INSERT INTO outbox_events(id,event_type,resource_id,payload_json,created_at)
+          SELECT ?,?,?,json_object('schemaVersion',1,'resourceId',?),? FROM audit_logs WHERE id=?`,
+          uuidV7(now), event, id, id, now, auditId),
+        this.s(`DELETE FROM idempotency_keys WHERE principal_id=? AND operation=? AND key=? AND expires_at<=?
+          AND EXISTS (SELECT 1 FROM audit_logs WHERE id=?)`, scope.actorId, operation, scope.idempotencyKey, now, auditId),
+        this.s(`INSERT INTO idempotency_keys(principal_id,operation,key,request_hash,response_json,expires_at)
+          SELECT ?,?,CASE WHEN ${CURRENT_DB_EXPIRY} THEN ? ELSE NULL END,?,?,? FROM audit_logs WHERE id=?`,
+          scope.actorId, operation, owner.expiresAtSeconds, scope.idempotencyKey, hash, JSON.stringify({id}), now+DAY_MS, auditId),
+      ], 0, [1,2,4]);
+      requireCurrentOwner(owner);
+      if (changed) return result(id);
+    } catch (error) {
+      const winner = await replay();
+      if (winner) return result(winner.id);
+      throw error;
+    }
+    const winner = await replay();
+    if (winner) return result(winner.id);
+    const admission = await this.first<{parentValid: number}>(`
+      SELECT (? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id=?)) AS parentValid
+      FROM principals a WHERE ${access}`, parentId, parentId, ...values);
+    if (!admission) throw new CoreError('forbidden');
+    if (!admission.parentValid) throw new CoreError('invalid-classification');
+    throw new CoreError('classification-taken');
+  }
+
   async duplicate(scope: AdminCreateScope, id: string, revision: number): Promise<LinkResult> {
     requireCurrentOwner(scope.accessOwner);
     const hash = await this.digest(scope,[id,revision]);

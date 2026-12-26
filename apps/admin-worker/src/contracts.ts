@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
+import { createFolderInput, createTagInput, folder, tag, folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
 export { versionSummary, linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
 
 // V1 stores SQLite booleans as 0/1. Decode before exposing snapshots or replay receipts.
@@ -38,13 +38,24 @@ const classificationList = (operationId:string,schema:z.ZodType) => ({get:{
   responses:{'200':{description:'Classification page',content:json(schema)},
     ...authFailures,'400':failure('Invalid query or cursor')},
 }});
+const classificationCreate = (operationId:string, permission:string, input:z.ZodType, result:z.ZodType) => ({
+  operationId, summary:'Create a classification with links:read and '+permission,
+  description:'Trimmed display name. Uniqueness uses NFKC and lowercase within the same parent or across all tags.',
+  parameters:[transitionParams[2]], requestBody:{required:true,content:json(input)},
+  responses:{'201':{description:'Created or original result replayed',content:json(result)},
+    ...authFailures,'400':failure('Invalid request or idempotency key'),
+    '409':failure('Name or idempotency conflict'),'413':failure('Request body too large'),
+    '415':failure('Unsupported request media type'),'422':failure('Invalid input or unknown parent')},
+});
 export const openapi = {
   openapi:'3.1.0', info:{title:'Shoug Link Admin API',version:'0.1.0-draft'}, servers:[{url:'/api/v1'}],
   components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
   security:[{accessOAuth:[]}],
   paths:{
-    '/folders':classificationList('listFolders',folderPage),
-    '/tags':classificationList('listTags',tagPage),
+    '/folders':{...classificationList('listFolders',folderPage),
+      post:classificationCreate('createFolder','folders:create',createFolderInput,folder)},
+    '/tags':{...classificationList('listTags',tagPage),
+      post:classificationCreate('createTag','tags:create',createTagInput,tag)},
     '/links/{id}/versions':{get:{
       operationId:'listLinkVersions',summary:'Read version metadata, newest first, including logically deleted links',
       parameters:[transitionParams[0],

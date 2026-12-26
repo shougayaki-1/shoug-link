@@ -1,4 +1,4 @@
-import { folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
+import { createFolderInput, createTagInput, folder, tag, folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
 import { issueToken, validToken, webAssertion } from './web-session.js';
 import { Hono, type Context } from 'hono';
 import type { JWTVerifyGetKey } from 'jose';
@@ -17,7 +17,7 @@ const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosnif
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
 type ApiContext = { requestId: string; owner: AccessOwner };
-type OwnerAction = 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
+type OwnerAction = 'folders:create' | 'tags:create' | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
 type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
 type LinkStatus = 'active' | 'paused' | 'deleted';
@@ -135,7 +135,12 @@ function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
     if (error instanceof CoreError) {
       switch (error.code) {
         case 'auth-expired':return problem(requestId,'auth','access_required');
-        case 'forbidden':return problem(requestId,'forbidden',c.req.method==='PATCH'?'links_update_denied':
+        case 'classification-taken':return problem(requestId,'conflict','classification_name_taken');
+        case 'invalid-classification':return problem(requestId,'input','invalid_classification');
+        case 'forbidden':
+          if (c.req.path.endsWith('/folders')) return problem(requestId,'forbidden','folders_create_denied');
+          if (c.req.path.endsWith('/tags')) return problem(requestId,'forbidden','tags_create_denied');
+          return problem(requestId,'forbidden',c.req.method==='PATCH'?'links_update_denied':
           c.req.method==='DELETE'?'links_delete_denied':c.req.path.endsWith('/duplicate')?'links_create_denied':c.req.path.endsWith('/restore')?'links_restore_denied':'links_create_denied');
         case 'not-found':return problem(requestId,'missing','not_found');
         case 'stale':return problem(requestId,'stale','revision_mismatch');
@@ -401,6 +406,27 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
 
   registerReads(app,db,base);
   app.post(`${base}/links`,c=>createLink(c,db,core,base));
+
+  for (const resource of ['folders', 'tags'] as const) {
+    app.post(`${base}/${resource}`, async c => {
+      const requestId = c.get('requestId');
+      const accessOwner = c.get('owner');
+      const actor = await principal(accessOwner, `${resource}:create`);
+      if (!actor || (await principal(accessOwner, 'links:read'))?.id !== actor.id) {
+        return problem(requestId, 'forbidden', `${resource}_create_denied`);
+      }
+      if (new URL(c.req.url).search) return problem(requestId, 'invalid', 'unexpected_query');
+      const idempotencyKey = c.req.header('idempotency-key') ?? '';
+      if (!IDEMPOTENCY_KEY.test(idempotencyKey)) return problem(requestId, 'invalid', 'idempotency_key_required');
+      const schema = resource === 'folders' ? createFolderInput : createTagInput;
+      const input = schema.safeParse(await readBody(c.req.raw));
+      if (!input.success) return problem(requestId, 'input', 'invalid_classification');
+      const scope = {actorId:actor.id, accessOwner, requestId, idempotencyKey};
+      const receipt = await core.createClassification(scope, {resource, ...input.data});
+      const response = resource === 'folders' ? folder : tag;
+      return Response.json(response.parse(receipt), {status:201, headers:safeHeaders});
+    });
+  }
 
   // A mutation receipt points to an immutable version, not the possibly
   // changed current row. Both operation and independent read authority must

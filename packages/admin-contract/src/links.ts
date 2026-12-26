@@ -90,7 +90,14 @@ export function compareLinkVersions(before: LinkVersion, after: LinkVersion): Ve
 }
 
 const classification = z.strictObject({id:linkId,name:z.string().min(1)});
-const folder = classification.extend({parentId:linkId.nullable(),sortOrder:z.number().int()});
-const tag = classification.extend({color:z.string().nullable()});
+export const folder = classification.extend({parentId:linkId.nullable(),sortOrder:z.number().int()});
+export const tag = classification.extend({color:z.string().nullable()});
 export const folderPage = z.strictObject({items:folder.array().max(200),nextCursor:z.string().nullable()});
 export const tagPage = z.strictObject({items:tag.array().max(200),nextCursor:z.string().nullable()});
+
+const classificationName = z.string().min(1).max(128).regex(/^[^\u0000-\u001f\u007f-\u009f]+$/)
+  .refine(name => name.trim().length > 0 && !/[\ud800-\udfff]/u.test(name));
+export const createFolderInput = z.strictObject({name:classificationName,parentId:linkId.nullable().optional()});
+export const createTagInput = z.strictObject({
+  name:classificationName,color:z.string().regex(/^#[a-fA-F0-9]{6}$/).nullable().optional(),
+});

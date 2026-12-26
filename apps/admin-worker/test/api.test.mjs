@@ -865,3 +865,94 @@ test('classification reads share authorization, keep parent IDs and isolate curs
   await problem(await read(),403,'links_read_denied');
   await problem(await get('/tags'),403,'links_read_denied');
 });
+
+test('classification creates normalize sibling names, replay once and preserve hierarchy', async t => {
+  const {db, post, get} = setup(t, {permissions:['links:read', 'folders:create', 'tags:create']});
+  const create = (resource, key, body) =>
+    post(body, {'Idempotency-Key':key}, assertion, hostname+'/'+resource);
+  const root = () => create('folders', 'root', {name:'  Ｄｏｃｓ  '});
+  const [first, retry] = await Promise.all([root(), root()]);
+  assert.equal(first.status, 201);
+  assert.equal(retry.status, 201);
+  assert.equal(first.headers.get('cache-control'), 'no-store');
+  const folder = await first.json();
+  assert.deepEqual(await retry.json(), folder);
+  assert.deepEqual(folder, {id:folder.id, name:'Ｄｏｃｓ', parentId:null, sortOrder:0});
+  await problem(await create('folders', 'duplicate', {name:'docs'}), 409, 'classification_name_taken');
+  await problem(await create('folders', 'root', {name:'New'}), 409, 'idempotency_conflict');
+  await problem(await create('folders', 'missing', {name:'Child', parentId:primary}), 422, 'invalid_classification');
+  const child = await create('folders', 'child', {name:'docs', parentId:folder.id});
+  assert.equal(child.status, 201);
+  assert.equal((await child.json()).parentId, folder.id);
+  await problem(await create('folders', 'second', {name:'ＤＯＣＳ', parentId:folder.id}), 409, 'classification_name_taken');
+  const tag = await create('tags', 'root', {name:'カ\u3099イド', color:'#bcd123'});
+  assert.equal(tag.status, 201);
+  const saved = await tag.json();
+  assert.deepEqual(saved, {id:saved.id, name:'ガイド', color:'#BCD123'});
+  assert.deepEqual((await (await get('/tags')).json()).items, [saved]);
+  await problem(await create('tags', 'again', {name:'ガイド'}), 409, 'classification_name_taken');
+  for (const body of [{name:'　'}, {name:'A\u0000B'}, {name:'X',color:'red'}, {name:'X',parentId:null}]) {
+    await problem(await create('tags', 'invalid', body), 422, 'invalid_classification');
+  }
+  assert.deepEqual(effects(db), [0,0,0,3,3,3]);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM folders').get().n, 2);
+  for (const {response_json} of db.prepare('SELECT response_json FROM idempotency_keys').all()) {
+    assert.deepEqual(Object.keys(JSON.parse(response_json)), ['id']);
+  }
+  assert.equal(openapi.paths['/folders'].post.operationId, 'createFolder');
+  assert.equal(openapi.paths['/tags'].post.requestBody.content['application/json'].schema.additionalProperties, false);
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
+  await problem(await root(), 403, 'folders_create_denied');
+});
+
+test('classification writes require current grants and roll back late effect failures', async t => {
+  let revoke = false;
+  const {db, post} = setup(t, {permissions:['links:read', 'links:create', 'tags:create'],
+    beforeBatch(database) {
+      if (revoke) database.exec("DELETE FROM principal_permissions WHERE permission='tags:create'");
+    },
+  });
+  const create = (resource, key) =>
+    post({name:'Private'}, {'Idempotency-Key':key}, assertion, hostname+'/'+resource);
+  await problem(await create('folders', 'denied'), 403, 'folders_create_denied');
+  await problem(await create('tags', ''), 400, 'idempotency_key_required');
+  db.exec("CREATE TRIGGER fail_event BEFORE INSERT ON outbox_events BEGIN SELECT RAISE(ABORT,'fail'); END");
+  await problem(await create('tags', 'retry'), 500, 'unexpected_failure');
+  db.exec('DROP TRIGGER fail_event');
+  revoke = true;
+  await problem(await create('tags', 'retry'), 403, 'tags_create_denied');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM tags').get().n, 0);
+  assert.deepEqual(effects(db), [0,0,0,0,0,0]);
+});
+
+test('classification races keep one name and expired keys change only on success', async t => {
+  const {db, post} = setup(t, {permissions:['links:read', 'tags:create']});
+  const create = (key, name) => post({name}, {'Idempotency-Key':key}, assertion, hostname+'/tags');
+  const attempts = await Promise.all([create('first', 'Alpha'), create('second', 'ＡＬＰＨＡ')]);
+  assert.deepEqual(attempts.map(response => response.status).sort(), [201,409]);
+  const key = attempts[0].status === 201 ? 'first' : 'second';
+  db.exec('UPDATE idempotency_keys SET expires_at=0');
+  await problem(await create(key, 'alpha'), 409, 'classification_name_taken');
+  assert.equal(db.prepare('SELECT expires_at FROM idempotency_keys').get().expires_at, 0);
+  assert.equal((await create(key, 'Other')).status, 201);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM tags').get().n, 2);
+  assert.deepEqual(effects(db), [0,0,0,2,2,1]);
+});
+
+test('classification creation through an internal session enforces CSRF', async t => {
+  const {binding} = setup(t, {permissions:['links:read', 'folders:create']});
+  const web = {...config,audience:'b'.repeat(64)};
+  const jwt = await signed({audience:web.audience});
+  const internal = createInternalAdminApi(web, binding, 'a'.repeat(64), getKey);
+  const headers = {'Sec-Fetch-Site':'same-origin','X-Shoug-Web':'1',Origin:web.origin,
+    'Cf-Access-Jwt-Assertion':jwt,Cookie:'CF_Authorization='+jwt};
+  const create = token => internal.request(web.origin+'/internal/api/folders', {
+    method:'POST', body:JSON.stringify({name:'Work'}), headers:{...headers,'Idempotency-Key':'web-create',
+      'Content-Type':'application/json','X-CSRF-Token':token},
+  });
+  await problem(await create('missing'), 403, 'csrf_required');
+  const csrf = await internal.request(web.origin+'/internal/api/csrf', {headers});
+  const created = await create((await csrf.json()).token);
+  assert.equal(created.status, 201);
+  assert.equal((await created.json()).name, 'Work');
+});

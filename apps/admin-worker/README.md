@@ -29,3 +29,16 @@
 GET /internal/api/csrf と POST /internal/api/links は同一オリジンのブラウザーから X-Shoug-Web: 1 を要求します。前者で認証セッションに束縛した最長5分の署名付きトークンを発行。後者は Origin と X-CSRF-Token も検証し、既存の作成権限・冪等処理を共有します。セッション更新時は再取得が必要。Cookieと署名済みアサーションが一致しない場合は拒否します。#2 で [Access Cookie](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/) の転送・一致と [Workers の Access コンテキスト](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) が同時に成立することを確認するまで有効化しません。成立しない場合は構成の再検討が必要です。
 
 Web内部経路は作成に加えて、一覧・単件・版一覧・版詳細の GET と、編集・論理削除・復元を追加。認証後に外部APIと同じ認可・版条件・冪等処理を使用します。Web側は全更新に CSRF と Origin を要求し、クエリは一覧・版一覧のみ許可します。API有効化の条件と既定OFFは変更しません。
+
+### フォルダ・タグの作成（#9）
+
+外部 `/api/v1` と内部 `/internal/api` に共通の POST を追加。内部では同一オリジンの Access セッションと CSRF トークンが必要。どちらも `links:read` と下表の個別権限を現在の所有者に要求する。既存のリンク作成権限からは分類作成を許可しない。権限の初期値や付与処理は含めない。
+
+| POST | 追加権限 | 入力 |
+| --- | --- | --- |
+| `/folders` | `folders:create` | `name`、任意の `parentId`（UUIDv7。省略・null はルート） |
+| `/tags` | `tags:create` | `name`、任意の `color`（#RRGGBB。省略・null は未設定） |
+
+名前は制御文字を除く128文字以内とし、前後の空白を除き NFC で表示用に保存。重複判定は NFKC、前後空白除去、小文字化の順で、フォルダは親単位、タグは全体で行う。作成成功時は一覧と同じ形式の単一項目を201で返す。存在しない親や入力エラーは422、名前の重複と冪等キーの内容違いは409。
+
+`Idempotency-Key` は必須。同じ主体・操作・正規化した入力なら24時間は同じ結果を返す。分類、監査、Outbox、冪等記録を同じバッチに含め、冪等応答には生成 ID のみ保存する。合成署名と SQLite で同時作成、期限切れキー、権限失効、途中失敗のロールバック、Web の CSRF を確認。実 D1 と Access 環境は未検証。
