@@ -15,6 +15,10 @@
       "types": "./src/rules.ts",
       "default": "./dist/rules.js"
     },
+    "./mcp": {
+      "types": "./src/mcp.ts",
+      "default": "./dist/mcp.js"
+    },
     "./oauth": {
       "types": "./src/oauth.ts",
       "default": "./dist/oauth.js"

@@ -1,0 +1,26 @@
+{
+  "name": "@shoug-link/access",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "jose": "6.2.12"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./owner": {
+      "types": "./src/owner.ts",
+      "default": "./dist/owner.js"
+    },
+    "./mcp": {
+      "types": "./src/mcp.ts",
+      "default": "./dist/mcp.js"
+    }
+  }
+}
