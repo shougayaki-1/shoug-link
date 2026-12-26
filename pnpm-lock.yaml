@@ -63,10 +63,24 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+    devDependencies:
+      '@shoug-link/admin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/admin-sdk
 
   apps/redirect-worker: {}
 
-  packages/admin-contract: {}
+  packages/admin-contract:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/admin-sdk:
+    dependencies:
+      '@shoug-link/admin-contract':
+        specifier: workspace:*
+        version: link:../admin-contract
 
   packages/core-db: {}
 

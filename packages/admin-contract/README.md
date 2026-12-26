@@ -8,6 +8,7 @@ The HTTP status remains authoritative; non-Problem Details and invalid bodies
 return the status alone so an Access/WAF HTML response does not break handling.
 The structured strings are response data, not trusted control inputs or HTML.
 
-Validated offline with `pnpm check`. This does not add an HTTP client or route,
-configure Access, select an ETag encoding or `If-Match` expression policy, assign
-server problem codes, or validate the pending OpenAPI schema.
+The `@shoug-link/admin-contract/links` subpath contains the shared Zod link
+schemas and their TypeScript types. The Worker uses these for OpenAPI 3.1
+and request validation. The [external SDK](../admin-sdk/README.md) uses
+the same schemas to validate requests and responses.

@@ -616,3 +616,34 @@ test('admin writes immediately control public redirects on the same migrated Cor
   assert.equal(restored.status,200);
   await check(302,destinationUrl);
 });
+
+test('SDK round trip through signed Access assertion, Hono, and Core transactions', async t => {
+  const { createAdminClient } = await import('@shoug-link/admin-sdk');
+  const { app } = setup(t, { permissions: ['links:read', 'links:create', 'links:update', 'links:delete', 'links:restore'] });
+  const api = createAdminClient({
+    origin: config.origin,
+    accessToken: async () => 'synthetic.token',
+    transport(request) {
+      assert.equal(request.headers.get('Authorization'), 'Bearer synthetic.token');
+      assert.equal(request.headers.has('cf-access-jwt-assertion'), false);
+      request.headers.set('cf-access-jwt-assertion', assertion);
+      return app.request(request);
+    },
+  });
+  const created = await api.createLink(secretFree, 'sdk-create');
+  assert.deepEqual(await api.createLink(secretFree, 'sdk-create'), created);
+  const { id, etag } = created;
+  assert.deepEqual(await api.getLink(id), created);
+  const changed = await api.updateLink(id, { title: '検索 + & #', status: 'paused' },
+    { ifMatch: etag, idempotencyKey: 'sdk-edit' });
+  assert.deepEqual(await api.listLinks({ q: '検索 + & #', limit: 1 }), { items: [changed], nextCursor: null });
+  await assert.rejects(api.deleteLink(id, { ifMatch: etag, idempotencyKey: 'sdk-stale' }),
+    e => e.failure.kind === 'problem' && e.failure.status === 412);
+  const deleted = await api.deleteLink(id, { ifMatch: changed.etag, idempotencyKey: 'sdk-delete' });
+  assert.equal(deleted.status, 'deleted');
+  assert.deepEqual((await api.listLinks({ status: 'deleted' })).items, [deleted]);
+  const restored = await api.restoreLink(id, { ifMatch: deleted.etag, idempotencyKey: 'sdk-restore' });
+  assert.equal(restored.status, 'paused');
+  assert.equal(restored.shortUrl, created.shortUrl);
+  assert.equal(restored.revision, 4);
+});
