@@ -135,7 +135,7 @@ test('Structured provider and transaction failures do not expose raw exceptions'
 
 test('OpenAPI describes implemented history and CRUD and shares request schemas',()=>{
   assert.equal(openapi.openapi,'3.1.0');
-  assert.deepEqual(Object.keys(openapi.paths),['/links/{id}/versions','/links/{id}/versions/{version}','/links','/links/{id}','/links/{id}/restore']);
+  assert.deepEqual(Object.keys(openapi.paths),['/links/{id}/versions','/links/{id}/versions/{version}','/links','/links/{id}','/links/{id}/versions/{version}/restore','/links/{id}/duplicate','/links/{id}/restore']);
   assert.deepEqual(Object.keys(openapi.paths['/links/{id}']),['get','patch','delete']);
   for(const operation of [openapi.paths['/links/{id}'].delete,openapi.paths['/links/{id}/restore'].post]){
     assert.ok(operation.parameters.some(p=>p.name==='If-Match'&&p.required));assert.ok(operation.parameters.some(p=>p.name==='Idempotency-Key'&&p.required));
@@ -590,6 +590,10 @@ test('SDK round trip through signed Access assertion, Hono, and Core transaction
   assert.equal(restored.shortUrl, created.shortUrl);
   assert.equal(restored.revision, 4);
 
+  const copy = await api.duplicateLink(id,{ifMatch:restored.etag,idempotencyKey:'sdk-duplicate'});
+  assert.notEqual(copy.shortUrl,created.shortUrl);
+  assert.equal(copy.destinationUrl,created.destinationUrl);
+  assert.equal(copy.status,'active');
   const recent = await api.listLinkVersions(id, { limit: 2 });
   assert.deepEqual(recent.items.map(v => v.version), [4, 3]);
   const older = await api.listLinkVersions(id, { cursor: recent.nextCursor });
@@ -685,4 +689,33 @@ test('web link changes require CSRF, current revision and separate permissions',
     tag=response.headers.get('ETag');
   }
   assert.deepEqual(effects(db),[1,1,4,4,4,4]);
+});
+
+test('historical restore is revision guarded, authorized, replayable and preserves the reservation',async t=>{
+  const {db,post,patch,app,get}=setup(t,{permissions:['links:read','links:create','links:update','links:restore']});
+  const created=await post({...secretFree,title:'原本'});
+  const {id,shortUrl}=await created.json();
+  const changed=await patch(id,{title:'変更',status:'paused'},{'If-Match':created.headers.get('etag')});
+  const write=(version,etag,key='restore-v1')=>app.request(hostname+'/links/'+id+'/versions/'+version+'/restore',{
+    method:'POST',headers:{authorization:'Bearer synthetic.token','cf-access-jwt-assertion':assertion,'If-Match':etag,'Idempotency-Key':key}});
+  const before=effects(db);
+  assert.equal((await write(1,created.headers.get('etag'))).status,412);
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:restore'");
+  assert.equal((await write(1,changed.headers.get('etag'))).status,403);
+  assert.deepEqual(effects(db),before);
+  db.prepare("INSERT INTO principal_permissions VALUES (?,'links:restore',123)").run(actorId);
+  const results=await Promise.all([write(1,changed.headers.get('etag')),write(1,changed.headers.get('etag'))]);
+  assert.deepEqual(results.map(x=>x.status),[200,200]);
+  const [left,right]=await Promise.all(results.map(x=>x.json()));
+  assert.deepEqual(left,right);
+  assert.equal(left.shortUrl,shortUrl);
+  assert.equal(left.revision,3);
+  assert.equal(left.title,'原本');
+  assert.equal(left.status,'active');
+  assert.equal((await write(1,changed.headers.get('etag'),'different')).status,412);
+  assert.equal((await write(2,changed.headers.get('etag'))).status,409);
+  assert.equal((await write(3,results[0].headers.get('etag'),'current-version')).status,422);
+  assert.deepEqual(effects(db),before.map((n,i)=>i<2?n:n+1));
+  const version=await (await get('/links/'+id+'/versions/3')).json();
+  assert.equal(version.restoredFromVersion,1);
 });

@@ -148,7 +148,7 @@ export function createAdminClient(options: AdminOptions) {
         else void response.body?.cancel().catch(() => {});
         throw new AdminApiError(decodeAdminError(response.status, type ?? null, text));
       }
-      const created = method === 'POST' && path === '';
+      const created = method === 'POST' && (path === '' || path.endsWith('/duplicate'));
       if (response.status !== (created ? 201 : 200) || type !== 'application/json') {
         void response.body?.cancel().catch(() => {});
         throw invalid();
@@ -174,8 +174,8 @@ export function createAdminClient(options: AdminOptions) {
     return { ...result.data, etag };
   }
 
-  async function change(method: 'PATCH' | 'DELETE' | 'POST', id: string, write: Write, body?: UpdateLink): Promise<DetailedLink> {
-    const path = itemPath(id) + (method === 'POST' ? '/restore' : '');
+  async function change(method: 'PATCH' | 'DELETE' | 'POST', id: string, write: Write, body?: UpdateLink, version?:number): Promise<DetailedLink> {
+    const path = itemPath(id) + (version===undefined?'':'/versions/'+version) + (method === 'POST' ? '/restore' : '');
     const { data, etag } = await send({ method, path, body, key: write?.idempotencyKey, ifMatch: write?.ifMatch });
     const result = detailedLink.safeParse(data);
     if (!result.success || !safeLink(result.data) || result.data.id !== id || !etag || !strongTag.test(etag)) throw invalid();
@@ -239,6 +239,15 @@ export function createAdminClient(options: AdminOptions) {
       return change('PATCH', id, write, body.data);
     },
     deleteLink: (id: string, write: Write) => change('DELETE', id, write),
+    restoreLinkVersion(id:string, version:number, write:Write) {
+      input(versionSummary.shape.version.safeParse(version).success);
+      return change('POST',id,write,undefined,version);
+    },
+    async duplicateLink(id:string, write:Write) {
+      const result=await single({method:'POST',path:itemPath(id)+'/duplicate',key:write?.idempotencyKey,ifMatch:write?.ifMatch});
+      if (result.id===id || result.revision!==1 || result.status!=='active') throw invalid();
+      return result;
+    },
     restoreLink: (id: string, write: Write) => change('POST', id, write),
   };
 }

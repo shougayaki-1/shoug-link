@@ -135,7 +135,7 @@ function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
       switch (error.code) {
         case 'auth-expired':return problem(requestId,'auth','access_required');
         case 'forbidden':return problem(requestId,'forbidden',c.req.method==='PATCH'?'links_update_denied':
-          c.req.method==='DELETE'?'links_delete_denied':c.req.path.endsWith('/restore')?'links_restore_denied':'links_create_denied');
+          c.req.method==='DELETE'?'links_delete_denied':c.req.path.endsWith('/duplicate')?'links_create_denied':c.req.path.endsWith('/restore')?'links_restore_denied':'links_create_denied');
         case 'not-found':return problem(requestId,'missing','not_found');
         case 'stale':return problem(requestId,'stale','revision_mismatch');
         case 'not-editable':return problem(requestId,'conflict','link_deleted');
@@ -395,8 +395,8 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     return mutationResponse(requestId,owner,actor.id,'links:update','edit',receipt);
   });
 
-  const transition=async(request:Request,requestId:string,owner:AccessOwner,rawId:string,op:'delete'|'restore')=>{
-    const action=op==='delete'?'links:delete':'links:restore';
+  const transition=async(request:Request,requestId:string,owner:AccessOwner,rawId:string,op:'delete'|'restore'|'duplicate',version?:string)=>{
+    const action=op==='delete'?'links:delete':op==='duplicate'?'links:create':'links:restore';
     const actor=await principal(owner,action);
     if(!actor||(await principal(owner,'links:read'))?.id!==actor.id)return problem(requestId,'forbidden',`links_${op}_denied`);
     const id=linkId.safeParse(rawId);
@@ -408,9 +408,27 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     const idempotencyKey=request.headers.get('idempotency-key')??'';
     if(!IDEMPOTENCY_KEY.test(idempotencyKey))return problem(requestId,'invalid','idempotency_key_required');
     if(request.body!==null||new URL(request.url).search)return problem(requestId,'invalid','unexpected_body_or_query');
-    const receipt=await core.adminTransition({actorId:actor.id,idempotencyKey,accessOwner:owner,requestId},op,id.data,revision);
-    return mutationResponse(requestId,owner,actor.id,action,op,receipt);
+    const scope={actorId:actor.id,idempotencyKey,accessOwner:owner,requestId};
+    if (op==='duplicate') {
+      const receipt=await core.duplicate(scope,id.data,revision);
+      const row=await db.prepare(`SELECT v.snapshot_json FROM link_versions v WHERE v.link_id=? AND v.version=1
+        AND EXISTS(SELECT 1 FROM principals a WHERE ${principalFilter} AND a.id=?
+        AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read'))`)
+        .bind(receipt.id,owner.issuer,owner.subject,owner.expiresAtSeconds,action,actor.id).first<{snapshot_json:string}>();
+      if (!row) return problem(requestId,'forbidden','links_create_denied');
+      const snapshot=mutationSnapshot.parse(JSON.parse(row.snapshot_json));
+      if (!receipt.domainHostname || snapshot.slug!==receipt.slug || snapshot.domainId!==receipt.domainId) throw Error();
+      return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,
+        destination_url:snapshot.destinationUrl,status:receipt.status,revision:1,created_at:receipt.updatedAt},201,undefined,base);
+    }
+    if (version!==undefined && !validVersion(version)) return problem(requestId,'missing','not_found');
+    const receipt=version===undefined ? await core.adminTransition(scope,op,id.data,revision)
+      : await core.edit(scope,id.data,revision,{},Number(version));
+    return mutationResponse(requestId,owner,actor.id,op==='delete'?'links:delete':'links:restore',op,receipt);
   };
+  app.post(`${base}/links/:id/duplicate`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'duplicate'));
+  app.post(`${base}/links/:id/versions/:version/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),
+    c.req.param('id'),'restore',c.req.param('version')));
   app.delete(`${base}/links/:id`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'delete'));
   app.post(`${base}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 }

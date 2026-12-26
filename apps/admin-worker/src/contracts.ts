@@ -16,12 +16,13 @@ const transitionParams=[{name:'id',in:'path',required:true,schema:z.toJSONSchema
   {name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}];
 const authFailures = {'401':failure('Authentication required'), '403':failure('Permission missing'),
   '500':failure('Internal failure'), '503':failure('Temporarily unavailable')};
-const transitionResponses={
-  '200':{description:'Applied (or original authorized revision replayed)',content:json(detailedLink),headers:{ETag:etag}},
+const transitionFailures={
   ...authFailures,'400':failure('Invalid request or unexpected request body/query'),'404':failure('Link not found'),
   '409':failure('Idempotency conflict'),'412':failure('Stale revision or incompatible current state'),
   '422':failure('Ineligible reservation, domain or input'),'428':failure('If-Match required'),
 };
+const transitionResponses={...transitionFailures,
+  '200':{description:'Applied (or original authorized revision replayed)',content:json(detailedLink),headers:{ETag:etag}}};
 export const openapi = {
   openapi:'3.1.0', info:{title:'Shoug Link Admin API',version:'0.1.0-draft'}, servers:[{url:'/api/v1'}],
   components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
@@ -68,6 +69,14 @@ export const openapi = {
         '422':failure('Invalid input'),'428':failure('If-Match required')},
     },delete:{operationId:'deleteLink',summary:'Logically delete a link while preserving its URL reservation',
       description:'No request body or query. Requires separate delete and read permissions.',parameters:transitionParams,responses:transitionResponses}},
+    '/links/{id}/versions/{version}/restore':{post:{operationId:'restoreLinkVersion',summary:'Restore an earlier version as a new revision',
+      description:'Requires restore and read. Restores destination, title, description and status. No request body or query.',
+      parameters:[...transitionParams,{name:'version',in:'path',required:true,schema:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}}],
+      responses:transitionResponses}},
+    '/links/{id}/duplicate':{post:{operationId:'duplicateLink',summary:'Create a new link with a new random slug',
+      description:'Requires create and read. Copies destination, title and description on the same domain. No request body or query.',
+      parameters:transitionParams,responses:{...transitionFailures,'201':{description:'Created or replayed',content:json(link),
+        headers:{ETag:etag,Location:{description:'Admin resource path',schema:{type:'string'}}}}}}},
     '/links/{id}/restore':{post:{operationId:'restoreLink',summary:'Restore the exact preserved logical deletion',
       description:'No request body or query. Requires separate restore and read permissions; restores original active/paused state.',
       parameters:transitionParams,responses:transitionResponses}},

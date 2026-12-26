@@ -25,7 +25,7 @@ export class CoreError extends Error {
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
 const DAY_MS = 86_400_000;
 const adminPermissions:Readonly<Record<string,string>>={
-  'admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
+  'admin-v1-duplicate':'links:create','admin-v1-version':'links:restore','admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
 };
 
 function uuidV7(now: number) {
@@ -130,20 +130,46 @@ export class CoreLinks {
     if (changed !== 1 || expected.some(i => results[i]?.meta.changes !== 1)) throw new Error('Core D1 effect mismatch');
     return true;
   }
+  async duplicate(scope: AdminCreateScope, id: string, revision: number): Promise<LinkResult> {
+    requireCurrentOwner(scope.accessOwner);
+    const hash = await this.digest(scope,[id,revision]);
+    const replay = await this.replay(scope,'admin-v1-duplicate',hash,Date.now());
+    if (replay) return replay;
+    const owner = scope.accessOwner;
+    const row = await this.first<{domainId:string;destinationUrl:string;title:string;description:string|null;revision:number;status:string}>(
+      `SELECT p.domain_id AS domainId,l.destination_url AS destinationUrl,l.title,l.description,l.revision,l.status
+       FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1
+       JOIN principals a ON a.id=? AND a.enabled=1 AND a.type='owner' AND a.external_issuer=? AND a.external_subject=?
+       WHERE l.id=? AND ${CURRENT_DB_EXPIRY} AND EXISTS(SELECT 1 FROM principal_permissions g
+        WHERE g.principal_id=a.id AND g.permission='links:read')`,scope.actorId,owner.issuer,owner.subject,id,owner.expiresAtSeconds);
+    if (!row) throw new CoreError('not-found');
+    if (row.revision!==revision) throw new CoreError('stale');
+    if (row.status==='deleted') throw new CoreError('not-editable');
+    return this.reserve(scope,{domainId:row.domainId,destinationUrl:row.destinationUrl,title:row.title,
+      description:row.description??undefined},{id,revision});
+  }
+
   async create(scope: Scope | AdminCreateScope, incoming: CreateLink): Promise<LinkResult> {
+    return this.reserve(scope,incoming);
+  }
+
+  private async reserve(scope: Scope | AdminCreateScope, incoming: CreateLink, source?: {id:string;revision:number}): Promise<LinkResult> {
     const now = Date.now();
     const proof = 'accessOwner' in scope ? scope.accessOwner : undefined;
-    const operation = proof ? 'admin-v1-create' : 'create';
+    const operation = source ? 'admin-v1-duplicate' : proof ? 'admin-v1-create' : 'create';
     if(proof)requireCurrentOwner(proof);
     const accessCondition = proof ? `AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:create')` : '';
+    const sourceGuard = source ? `AND EXISTS(SELECT 1 FROM links src JOIN public_urls p ON p.link_id=src.id
+      WHERE src.id=? AND src.revision=? AND src.status<>'deleted' AND p.is_primary=1 AND p.enabled=1 AND p.domain_id=d.id)
+      AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')` : '';
     const accessValues = proof ? [proof.issuer,proof.subject,proof.expiresAtSeconds] : [];
     const url = normalizeDestination(incoming.destinationUrl);
     const title = incoming.title?.trim() ?? '';
     const description = incoming.description ?? null;
     if (title.length > 512 || (description?.length ?? 0) > 4096) throw new CoreError('invalid-input');
     const customSlug = incoming.slug === undefined ? null : normalizeSlug(incoming.slug);
-    const hash = await this.digest(scope, [incoming.domainId,url,title,description,customSlug]);
+    const hash = await this.digest(scope, source ? [source.id,source.revision] : [incoming.domainId,url,title,description,customSlug]);
     const replay = await this.replay(scope, operation, hash, now);
     if (replay) return replay;
     const domain = await this.first<{id: string; hostname: string}>(`SELECT id,hostname FROM domains
@@ -166,8 +192,8 @@ export class CoreLinks {
           this.s(`INSERT INTO links(id,destination_url,title,description,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at)
             SELECT ?,?,?,?,'active',302,0,'discard',1,?,? FROM domains d JOIN principals a ON a.id=? AND a.enabled=1
             WHERE d.id=? AND d.hostname=? AND d.status='active' AND d.verified_at IS NOT NULL
-            AND (? IS NOT NULL OR d.is_default=1) AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?) ${accessCondition}`,
-          link.id, url, title, description, now, now, scope.actorId, domain.id, domain.hostname, incoming.domainId ?? null, destinationHost, ...accessValues),
+            AND (? IS NOT NULL OR d.is_default=1) AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?) ${accessCondition} ${sourceGuard}`,
+          link.id, url, title, description, now, now, scope.actorId, domain.id, domain.hostname, incoming.domainId ?? null, destinationHost, ...accessValues,...(source?[source.id,source.revision]:[])),
           this.s(`INSERT INTO public_urls(id,link_id,domain_id,normalized_slug,is_primary,enabled,created_at)
             SELECT ?,?,?,?,1,1,? WHERE changes()=1`,link.publicUrlId,link.id,link.domainId,slug,now),
           ...this.effects(scope, 'create', link, uuidV7(now), hash, now, null, operation, !!proof),
@@ -176,6 +202,11 @@ export class CoreLinks {
         if (!changed) {
           if (proof && !await this.first(`SELECT 1 FROM principals a WHERE a.id=? AND a.enabled=1 ${accessCondition}`,
             scope.actorId, ...accessValues)) throw new CoreError('forbidden');
+          if (source) {
+            const won = await this.replay(scope,operation,hash,now);
+            if (won) return won;
+            throw new CoreError('stale');
+          }
           throw new CoreError('ineligible');
         }
         return link;
@@ -190,26 +221,40 @@ export class CoreLinks {
     throw new CoreError('slug-exhausted');
   }
 
-  async edit(scope: AdminCreateScope, id: string, revision: number, incoming: EditLink): Promise<LinkResult> {
+  async edit(scope: AdminCreateScope, id: string, revision: number, incoming: EditLink, restoredFrom?: number): Promise<LinkResult> {
     if (!Number.isSafeInteger(revision) || revision < 1 || revision === Number.MAX_SAFE_INTEGER ||
-        Object.keys(incoming).length === 0) throw new CoreError('invalid-input');
+        (restoredFrom===undefined && Object.keys(incoming).length === 0)) throw new CoreError('invalid-input');
     const now=Date.now();
-    const operation='admin-v1-edit';
+    const operation=restoredFrom===undefined?'admin-v1-edit':'admin-v1-version';
     requireCurrentOwner(scope.accessOwner);
     const accessCondition=`a.id=? AND a.enabled=1 AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
-      AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:update')
+      AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')`;
-    const accessValues=[scope.actorId,scope.accessOwner.issuer,scope.accessOwner.subject,scope.accessOwner.expiresAtSeconds];
+    const accessValues=[scope.actorId,scope.accessOwner.issuer,scope.accessOwner.subject,scope.accessOwner.expiresAtSeconds,restoredFrom===undefined?'links:update':'links:restore'];
     const authorized=()=>this.first(`SELECT 1 FROM principals a WHERE ${accessCondition}`,...accessValues);
     if (!await authorized()) throw new CoreError('forbidden');
+    if (restoredFrom!==undefined) {
+      if (!Number.isSafeInteger(restoredFrom)||restoredFrom<1) throw new CoreError('invalid-input');
+      const row=await this.first<{snapshot_json:string}>(`SELECT v.snapshot_json FROM link_versions v
+        JOIN public_urls p ON p.link_id=v.link_id AND p.is_primary=1
+        WHERE v.link_id=? AND v.version=? AND v.schema_version=1 AND v.change_type<>'delete'
+        AND json_extract(v.snapshot_json,'$.domainId')=p.domain_id AND json_extract(v.snapshot_json,'$.slug')=p.normalized_slug
+        AND EXISTS(SELECT 1 FROM principals a WHERE ${accessCondition})`,id,restoredFrom,...accessValues);
+      if (!row) throw new CoreError('not-found');
+      const snapshot=JSON.parse(row.snapshot_json);
+      if (typeof snapshot.destinationUrl!=='string'||typeof snapshot.title!=='string'||
+          (snapshot.description!==null && typeof snapshot.description!=='string')||
+          !['active','paused'].includes(snapshot.status)) throw new CoreError('invalid-input');
+      incoming={destinationUrl:snapshot.destinationUrl,title:snapshot.title,description:snapshot.description,status:snapshot.status};
+    }
     const destination=incoming.destinationUrl===undefined?undefined:normalizeDestination(incoming.destinationUrl);
-    const title=incoming.title?.trim();
+    const title=restoredFrom===undefined?incoming.title?.trim():incoming.title;
     const description=incoming.description;
     if ((title?.length??0)>512 || (description?.length??0)>4096 ||
         (incoming.status!==undefined && incoming.status!=='active' && incoming.status!=='paused') ||
         (destination===undefined && title===undefined && description===undefined && incoming.status===undefined)) throw new CoreError('invalid-input');
     // Preserve absence versus explicit null, and hash the exact normalized intent.
-    const hash=await this.digest(scope,[id,revision,destination,title,description!==undefined,description,incoming.status]);
+    const hash=await this.digest(scope,restoredFrom===undefined?[id,revision,destination,title,description!==undefined,description,incoming.status]:[id,revision,restoredFrom]);
     const replay=await this.replay(scope,operation,hash,now);
     if (replay) return replay;
     const old=await this.first<{id:string;domain_id:string;normalized_slug:string;hostname:string;revision:number;status:string;destination_url:string}>(
@@ -222,6 +267,7 @@ export class CoreLinks {
       if (!await authorized()) throw new CoreError('forbidden');
       throw new CoreError(old.revision!==revision?'stale':'not-editable');
     }
+    if (restoredFrom!==undefined && restoredFrom>=revision) throw new CoreError('invalid-input');
     if (old.status!=='active' && old.status!=='paused') throw new CoreError('invalid-input');
     if (old.hostname.length>253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(old.hostname))
       throw new CoreError('ineligible');
@@ -241,7 +287,7 @@ export class CoreLinks {
               AND d.id=? AND d.hostname=? AND (?='paused' OR (d.status='active' AND d.verified_at IS NOT NULL)))
           AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?)`,destination??null,title??null,description!==undefined?1:0,
           description??null,link.status,now,id,revision,...accessValues,old.id,old.domain_id,old.hostname,link.status,host),
-        ...this.effects(scope,'edit',link,uuidV7(now),hash,now,null,operation,true),
+        ...this.effects(scope,restoredFrom===undefined?'edit':'restore',link,uuidV7(now),hash,now,restoredFrom??null,operation,true),
       ],0,[1,2,3,5]);
       requireCurrentOwner(scope.accessOwner);
       if (!changed) {
