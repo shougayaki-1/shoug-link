@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {DatabaseSync} from 'node:sqlite';
+import {fixture} from './fixture.mjs';
 import test from 'node:test';
 import {readAnalytics,replaceAnalyticsDay} from '../dist/index.js';
 
@@ -19,35 +18,6 @@ const point=({at=start,weight=1,link=1,alias=2,bot='unknown',country='JP',region
   blobs:[id(3),id(alias),country,region,'ios','safari','mobile',ref,'unknown','unknown',bot,'1'],
   doubles:[1,9,302,3],
 });
-
-function fixture(t) {
-  const sql=new DatabaseSync(':memory:',{enableForeignKeyConstraints:true});
-  t.after(()=>sql.close());
-  sql.exec(readFileSync(new URL('../migrations/0001_rollups.sql',import.meta.url),'utf8'));
-  const trace=[];
-  const db={
-    prepare(statement) {
-      return {bind(...args){return {statement,args};}};
-    },
-    async batch(statements) {
-      trace.push(statements);
-      sql.exec('BEGIN');
-      try {
-        const result=statements.map(({statement,args})=>{
-          const q=sql.prepare(statement);
-          if (q.columns().length) return {success:true,meta:{changes:0},results:q.all(...args).map(row=>({...row}))};
-          return {success:true,meta:{changes:q.run(...args).changes},results:[]};
-        });
-        sql.exec('COMMIT');
-        return result;
-      } catch(error) {
-        sql.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  };
-  return {sql,db,trace};
-}
 
 test('per-row weights, Japan midnight boundaries and independent dimensions', async t=>{
   const {db}=fixture(t);
@@ -186,4 +156,18 @@ test('ordered dimension remainder is explicitly truncated rather than silently d
   assert.equal(dimension.truncated,true);
   assert.equal(dimension.values.length,200);
   assert.deepEqual(dimension.values[0],{value:id(200),clicks:201});
+});
+
+test('top links rank weighted daily counts once and stop at fifty with a stable tie break',async t=>{
+  const {db}=fixture(t);
+  const samples=Array.from({length:51},(_,i)=>point({link:51-i}));
+  samples.push(point({link:51,weight:3}));
+  await replaceAnalyticsDay(db,snapshot(samples));
+  const {dimension}=await readAnalytics(db,{...period,dimension:'link'});
+  assert.equal(dimension.truncated,true);
+  assert.equal(dimension.values.length,50);
+  assert.deepEqual(dimension.values[0],{value:id(51),clicks:4});
+  assert.deepEqual(dimension.values[1],{value:id(1),clicks:1});
+  assert.deepEqual(dimension.values.at(-1),{value:id(49),clicks:1});
+  await assert.rejects(readAnalytics(db,{...period,dimension:'link',linkId:id(1)}),RangeError);
 });

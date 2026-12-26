@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {execFileSync} from 'node:child_process';
+import {createHash,X509Certificate} from 'node:crypto';
+import {once} from 'node:events';
+import {readFile} from 'node:fs/promises';
+import {createServer} from 'node:https';
+import {fileURLToPath} from 'node:url';
+import {chromium} from 'playwright';
+import {build} from 'vite';
+import {config,getKey,signed} from '../../admin-worker/test/fixture.mjs';
+import {analyticsFixture,date} from '../../admin-worker/test/analytics-fixture.mjs';
+import {createInternalAdminApi} from '../../admin-worker/dist/index.js';
+
+async function assets(enabled) {
+  const result=await build({root:fileURLToPath(new URL('../',import.meta.url)),logLevel:'error',build:{write:false},
+    define:{'import.meta.env.VITE_WEB_API_ENABLED':'"true"',
+      'import.meta.env.VITE_ANALYTICS_ENABLED':JSON.stringify(String(enabled))}});
+  return new Map(result.output.map(file=>['/'+file.fileName,file]));
+}
+
+test('local HTTPS analytics through a signed session, isolated D1s and desktop/mobile Chromium',async t=>{
+  const {core,store,one,two}=await analyticsFixture(t);
+  const web={...config,audience:'b'.repeat(64)};
+  const jwt=await signed({audience:web.audience});
+  const secret=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
+  const disabled=createInternalAdminApi(web,core.binding,secret,getKey);
+  const enabled=createInternalAdminApi(web,core.binding,secret,getKey,store.db);
+  let api=disabled;
+  const pem=execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-subj','/CN=admin.test','-keyout','-','-out','-'],{stdio:['ignore','pipe','ignore']});
+  const key=new X509Certificate(pem).publicKey.export({type:'spki',format:'der'});
+  const pin=createHash('sha256').update(key).digest('base64');
+  const calls=[];
+  const server=createServer({key:pem,cert:pem},async(req,res)=>{
+    try {
+      calls.push(req.url);
+      const response=await api.request(web.origin+req.url,{method:req.method,
+        headers:{...req.headers,'cf-access-jwt-assertion':jwt}});
+      res.writeHead(response.status,Object.fromEntries(response.headers));
+      res.end(await response.text());
+    } catch {res.writeHead(500).end();}
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const browser=await chromium.launch({args:['--no-proxy-server',
+    '--host-resolver-rules=MAP admin.test:443 127.0.0.1:'+server.address().port,
+    '--ignore-certificate-errors-spki-list='+pin]});
+  t.after(()=>browser.close());
+  const external=[];
+  const off=await assets(false);
+  const on=await assets(true);
+  for (const width of [1280,320]) {
+    let files=off;
+    const context=await browser.newContext({viewport:{width,height:800},serviceWorkers:'block',
+      timezoneId:'America/Los_Angeles',colorScheme:width===320?'dark':'light'});
+    await context.addCookies([{name:'CF_Authorization',value:jwt,url:web.origin,secure:true,httpOnly:true}]);
+    await context.route('**/*',async route=>{
+      const url=new URL(route.request().url());
+      if (url.origin!==web.origin) {external.push(url.origin);return route.abort();}
+      if (url.pathname.startsWith('/internal/api/')) return route.continue();
+      const file=files.get(route.request().isNavigationRequest()?'/index.html':url.pathname);
+      if (!file) return route.fulfill({status:404});
+      return route.fulfill({body:file.code??file.source,
+        contentType:file.fileName.endsWith('.html')?'text/html':file.fileName.endsWith('.css')?'text/css':'text/javascript'});
+    });
+    const page=await context.newPage();
+    page.setDefaultTimeout(7000);
+    const button=name=>page.getByRole('button',{name,exact:true});
+    const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const first=calls.length;
+    await page.goto(web.origin);
+    await page.getByText('https://short.test/paper',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('link',{name:'アクセス分析'}).count(),0);
+    assert.equal(calls.slice(first).some(path=>path.includes('/analytics')),false);
+    files=on;
+    api=disabled;
+    await page.reload();
+    await page.getByRole('link',{name:'アクセス分析'}).click();
+    await page.getByText(/分析サービスは現在利用できません/).waitFor();
+    await fits();
+    api=enabled;
+    await button('再試行').click();
+    await page.getByText('8 件',{exact:true}).waitFor();
+    await page.getByText('欠測',{exact:true}).waitFor();
+    await page.getByText('集計済み・サンプリング',{exact:true}).waitFor();
+    await fits();
+    await page.getByRole('combobox',{name:'内訳',exact:true}).selectOption('referrer');
+    await page.getByLabel('時間帯別も表示',{exact:false}).check();
+    await page.getByLabel('前の同期間と比較').check();
+    await button('分析を更新').click();
+    await page.getByText('site.test',{exact:true}).waitFor();
+    await page.getByText('件数不明',{exact:true}).waitFor();
+    const heatmap=page.getByRole('table',{name:'日付と時間ごとの推定転送数'});
+    assert.equal(await heatmap.locator('tbody tr').count(),24);
+    assert.equal(await heatmap.locator('tbody tr').first().locator('td').first().textContent(),'7');
+    await fits();
+    await button('週別').click();
+    await page.getByText(/週の始まりは月曜日/).waitFor();
+    const download=page.waitForEvent('download');
+    await button('表示中の分析をJSONで保存').click();
+    const data=JSON.parse(await readFile(await (await download).path(),'utf8'));
+    assert.equal(data.current.daily[0].sampled,true);
+    assert.equal(data.previous.daily[0].clicks,null);
+    assert.doesNotMatch(JSON.stringify(data),/destination|secret|Authorization/);
+    await button('転送数の上位を表示').click();
+    await page.getByRole('link',{name:/paper.*6件/}).click();
+    await page.getByText('対象リンク　/paper',{exact:true}).waitFor();
+    assert.ok(page.url().includes('/links/'+one+'/analytics?'));
+    await page.getByText('6 件',{exact:true}).waitFor();
+    await fits();
+    await page.getByRole('link',{name:'すべてのリンクの分析へ'}).click();
+    await page.getByLabel('リンク検索').fill('slides');
+    await button('リンクを探す').click();
+    await page.getByRole('link',{name:'/slides'}).click();
+    await page.getByText('対象リンク　/slides',{exact:true}).waitFor();
+    assert.ok(page.url().includes('/links/'+two+'/analytics?'));
+    await page.getByLabel('開始日').fill(date(-100));
+    await button('分析を更新').click();
+    await page.getByText(/時間別に表示できるのは/).waitFor();
+    await page.reload();
+    await page.getByText('2 件',{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('開始日').inputValue(),date(-7));
+    await fits();
+    await context.close();
+  }
+  assert.deepEqual(external,[]);
+});
