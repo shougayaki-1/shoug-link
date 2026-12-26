@@ -171,3 +171,13 @@ test('top links rank weighted daily counts once and stop at fifty with a stable 
   assert.deepEqual(dimension.values.at(-1),{value:id(49),clicks:1});
   await assert.rejects(readAnalytics(db,{...period,dimension:'link',linkId:id(1)}),RangeError);
 });
+
+test('successful 303 grants aggregate with 302 while preserving distinct public URL attribution',async t=>{
+  const {db}=fixture(t);
+  const confirmation=point({alias:5});
+  confirmation.doubles[2]=303;
+  await replaceAnalyticsDay(db,snapshot([point(),confirmation]));
+  const report=await readAnalytics(db,{...period,linkId:id(1),dimension:'publicUrl'});
+  assert.equal(report.daily[0].clicks,2);
+  assert.deepEqual(report.dimension.values,[{value:id(2),clicks:1},{value:id(5),clicks:1}]);
+});

@@ -6,7 +6,7 @@ export interface RedirectPoint {
     os: string, browser: string, device: string, referrerDomain: string,
     ruleId: string, dailyId: string, bot: string, schema: '1',
   ];
-  doubles: [count: 1, elapsedMs: number, status: 302, revision: number];
+  doubles: [count: 1, elapsedMs: number, status: 302 | 303, revision: number];
 }
 
 export interface AnalyticsEnv {
@@ -71,9 +71,10 @@ export function recordRedirect(
   request: Request & { cf?: EdgeMetadata },
   env: AnalyticsEnv,
   linkId: string, domainId: string, publicUrlId: string, revision: number, started: number,
+  status: 302 | 303 = 302,
 ): void {
   try {
-    if (request.method !== 'GET' || env.ANALYTICS_ENABLED !== 'true') return;
+    if (request.method !== (status===303?'POST':'GET') || env.ANALYTICS_ENABLED !== 'true') return;
     const dataset = env.REDIRECT_ANALYTICS;
     if (!dataset || !Number.isSafeInteger(revision) || revision < 1 ||
         ![linkId, domainId, publicUrlId].every(id => typeof id === 'string' && uuidV7.test(id))) return;
@@ -84,7 +85,8 @@ export function recordRedirect(
       ? country + '-' + cf.regionCode : unknown;
     const agent = request.headers.get('User-Agent') ?? '';
     const { os, browser, device, bot } = classify(agent.length <= 1024 ? agent : '', cf);
-    const referrer = referrerDomain(request.headers.get('Referer'), env.ANALYTICS_REFERRER_DOMAINS);
+    // Confirmation is posted from our own form, never attribute it as a referral.
+    const referrer = status===303 ? unknown : referrerDomain(request.headers.get('Referer'), env.ANALYTICS_REFERRER_DOMAINS);
 
     // The Workers binding queues the point and returns immediately. Do not await
     // delivery, retry on uncertain results, or log request data on failure.
@@ -92,7 +94,7 @@ export function recordRedirect(
       indexes: [linkId],
       blobs: [domainId, publicUrlId, country, region, os, browser, device, referrer,
         unknown, unknown, bot, '1'],
-      doubles: [1, Math.max(0, Date.now() - started), 302, revision],
+      doubles: [1, Math.max(0, Date.now() - started), status, revision],
     });
     if (pending) void pending.catch(() => {});
   } catch {
