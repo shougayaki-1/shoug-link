@@ -1,3 +1,4 @@
+import { isBearerAuthorization } from '@shoug-link/admin-contract/oauth';
 import { createFolderInput, createTagInput, folder, tag, folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
 import { issueToken, validToken, webAssertion } from './web-session.js';
 import { Hono, type Context } from 'hono';
@@ -374,7 +375,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     }
     const bearer = request.headers.get('authorization') ?? '';
     const assertion = request.headers.get('cf-access-jwt-assertion');
-    if (!/^Bearer [A-Za-z0-9._~+/=-]{1,8192}$/i.test(bearer) || !assertion) {
+    if (!isBearerAuthorization(bearer) || !assertion) {
       return problem(requestId,'auth','access_required');
     }
     let owner: AccessOwner | null;
