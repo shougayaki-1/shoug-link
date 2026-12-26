@@ -9,6 +9,7 @@ import {
 
 const actions = { create: '作成', edit: '編集', delete: '削除', restore: '復元' };
 const fields = {
+  folderId:'フォルダID',tagIds:'タグID',
   startsAt:'開始日時',expiresAt:'終了日時',destinationUrl: 'リンク先URL', title: 'タイトル', description: '説明',
   status: '公開状態', domainId: 'ドメインID', slug: '短縮パス', isFavorite: 'お気に入り',
 };
@@ -18,6 +19,7 @@ const date = new Intl.DateTimeFormat('ja-JP', {
 });
 
 function display(field: VersionChange['field'], value: VersionChange['before']) {
+  if (Array.isArray(value)) return value.length ? value.join('、') : '未設定';
   if (typeof value === 'boolean') return value ? '登録済み' : '未登録';
   if (field === 'status') {
     if (value === 'active') return '公開中';

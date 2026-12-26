@@ -17,7 +17,7 @@ try {
   const s = (sql, ...args) => db.prepare(sql).bind(...args);
   const migrations = new URL('../migrations/',import.meta.url);
   for (const file of (await readdir(migrations)).sort()) {
-    const sql = (await readFile(new URL(file,migrations),'utf8')).trim();
+    const sql = (await readFile(new URL(file,migrations),'utf8')).replace(/^--.*$/gm,'').trim();
     await db.batch(sql.split(/\n(?=CREATE |ALTER TABLE )/).map(q=>s(q)));
   }
   await db.batch([
@@ -38,5 +38,26 @@ try {
   assert.equal(resume.revision,3);
   const counts=await s('SELECT (SELECT count(*) FROM links) AS links, (SELECT count(*) FROM public_urls) AS reservations, (SELECT count(*) FROM link_versions) AS history, (SELECT count(*) FROM audit_logs) AS audit, (SELECT count(*) FROM outbox_events) AS events, (SELECT count(*) FROM idempotency_keys) AS ids').first();
   assert.deepEqual(counts,{links:1,reservations:1,history:3,audit:3,events:3,ids:3});
-  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts']}));
+  const folderId='00000000-0000-7000-8000-000000000001';
+  const tagId='00000000-0000-7000-8000-000000000002';
+  const accessOwner={issuer:'https://synthetic.test',subject:'test',expiresAtSeconds:Math.floor(Date.now()/1000)+300};
+  const scope=idempotencyKey=>({...a(idempotencyKey),accessOwner});
+  await db.batch([
+    s("UPDATE principals SET external_issuer=?,external_subject=? WHERE id='fake-owner'",accessOwner.issuer,accessOwner.subject),
+    s("INSERT INTO principal_permissions VALUES ('fake-owner','links:read',123),('fake-owner','links:update',123)"),
+    s("INSERT INTO folders VALUES (?,NULL,'Example','example',0,123,123)",folderId),
+    s("INSERT INTO tags VALUES (?,'Tag','tag',NULL,123)",tagId),
+  ]);
+  const assign=()=>repo.edit(scope('assign'),x.id,3,{folderId,tagIds:[tagId]});
+  const [left,right]=await Promise.all([assign(),assign()]);
+  assert.deepEqual(left,right);
+  assert.equal(left.revision,4);
+  await assert.rejects(repo.replaceTags(scope('bad-tag'),x.id,4,[folderId]),{code:'invalid-classification'});
+  const saved=await s('SELECT snapshot_json FROM link_versions WHERE link_id=? AND version=4',x.id).first();
+  assert.deepEqual(JSON.parse(saved.snapshot_json).tagIds,[tagId]);
+  assert.equal((await s('SELECT tag_id FROM link_tags WHERE link_id=?',x.id).first()).tag_id,tagId);
+  await repo.replaceTags(scope('clear'),x.id,4,[]);
+  assert.equal(await s('SELECT 1 FROM link_tags WHERE link_id=?',x.id).first(),null);
+  assert.equal((await s('SELECT folder_id FROM links WHERE id=?',x.id).first()).folder_id,folderId);
+  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement']}));
 } finally { await mf.dispose(); }
