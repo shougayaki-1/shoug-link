@@ -5,11 +5,11 @@ import Typography from '@mui/material/Typography';
 import { downloadPageExport, type PageExportFormat } from './page-export.ts';
 import type { ListItem } from './model.ts';
 
-export function PageExport({ items }: { items: readonly ListItem[] }) {
+export function PageExport({ items, selected }: { selected:boolean; items: readonly ListItem[] }) {
   const [message, setMessage] = useState('');
   function save(format: PageExportFormat) {
     try {
-      downloadPageExport(items, format);
+      downloadPageExport(items, format, selected);
       setMessage('ダウンロードを開始しました。');
     } catch {
       setMessage('ダウンロードを開始できませんでした。ブラウザの設定を確認してください。');
@@ -18,7 +18,7 @@ export function PageExport({ items }: { items: readonly ListItem[] }) {
   if (!items.length) return null;
   return (
     <Stack component="section" aria-label="現在のページのエクスポート" spacing={0.5} sx={{ mt: 2 }}>
-      <Typography variant="subtitle2">現在のページを保存（{items.length}件）</Typography>
+      <Typography variant="subtitle2">{selected?'選択したリンク':'現在のページ'}を保存（{items.length}件）</Typography>
       <Typography variant="body2" color="text.secondary">
         転送先の完全なURL（クエリ・フラグメントを含む）と説明が入ります。共有先に注意してください。
       </Typography>

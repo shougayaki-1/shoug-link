@@ -31,24 +31,25 @@ function cell(value: string | boolean | null) {
   return '"' + (risky ? "'" : '') + text.replaceAll('"', '""') + '"';
 }
 
-export function serializePageExport(items: readonly ListItem[], format: PageExportFormat) {
+export function serializePageExport(items: readonly ListItem[], format: PageExportFormat, selected = false) {
+  const filename = selected ? 'shoug-link-selection' : 'shoug-link-page';
   const rows = items.map(exportRow);
   if (format === 'json') return {
-    filename: 'shoug-link-page.json',
+    filename: filename+'.json',
     mimeType: 'application/json;charset=utf-8',
-    text: JSON.stringify({ schemaVersion: 1, scope: 'current-page', items: rows }, null, 2) + '\n',
+    text: JSON.stringify({ schemaVersion: 1, scope: selected ? 'selection' : 'current-page', items: rows }, null, 2) + '\n',
   };
   return {
-    filename: 'shoug-link-page.csv',
+    filename: filename+'.csv',
     mimeType: 'text/csv;charset=utf-8',
     text: '\uFEFF' + [columns.map(cell).join(','), ...rows.map(row =>
       columns.map(key => cell(row[key])).join(','))].join('\r\n') + '\r\n',
   };
 }
 
-export function downloadPageExport(items: readonly ListItem[], format: PageExportFormat) {
+export function downloadPageExport(items: readonly ListItem[], format: PageExportFormat, selected = false) {
   if (!items.length) return;
-  const file = serializePageExport(items, format);
+  const file = serializePageExport(items, format, selected);
   const url = URL.createObjectURL(new Blob([file.text], { type: file.mimeType }));
   const link = document.createElement('a');
   link.href = url;

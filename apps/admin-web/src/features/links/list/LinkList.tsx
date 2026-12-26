@@ -36,7 +36,7 @@ function PublicationStatus({item}:{item:ListItem}) {
   return <Chip size="small" label={label} color={label === labels.active ? 'primary' : 'default'} />;
 }
 
-function LinkRow({ item, writeClipboard, reload }: { reload:()=>void; item: ListItem; writeClipboard?: Clipboard }) {
+function LinkRow({ item, writeClipboard, reload, selected, toggle }: { selected:boolean; toggle:()=>void; reload:()=>void; item: ListItem; writeClipboard?: Clipboard }) {
   const [message, setMessage] = useState('');
   const url = useRef<HTMLSpanElement>(null);
 
@@ -57,6 +57,8 @@ function LinkRow({ item, writeClipboard, reload }: { reload:()=>void; item: List
       '& + li': { borderTop: 1, borderColor: 'divider' } }}>
       <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
         <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
+          <Checkbox checked={selected} onChange={toggle} sx={{width:48,height:48}}
+            slotProps={{input:{'aria-label':item.shortUrl+' を選択'}}} />
           <PublicationStatus item={item} />
           <Typography component="h3" sx={{ fontSize: '1rem', fontWeight: 650 }}>
             {item.isFavorite && <span role="img" aria-label="お気に入り">★ </span>}
@@ -78,6 +80,25 @@ function LinkRow({ item, writeClipboard, reload }: { reload:()=>void; item: List
       </Box>
     </Box>
   );
+}
+
+function PageRows({items,writeClipboard,reload}:{items:ListItem[];writeClipboard?:Clipboard;reload:()=>void}) {
+  const [selected,setSelected]=useState<string[]>([]);
+  const chosen=items.filter(item=>selected.includes(item.id));
+  if (!items.length) return null;
+  return <>
+    <FormControlLabel label="このページをすべて選択" sx={{m:0,minHeight:48}}
+      control={<Checkbox checked={chosen.length===items.length}
+        indeterminate={chosen.length>0 && chosen.length<items.length}
+        onChange={event=>setSelected(event.target.checked?items.map(item=>item.id):[])} />} />
+    {chosen.length>0 && <Button onClick={()=>setSelected([])}>選択解除</Button>}
+    <PageExport key={selected.join(',')} items={chosen.length?chosen:items} selected={chosen.length>0} />
+    <Box component="ul" sx={{listStyle:'none',m:0,p:0}}>
+      {items.map(item=><LinkRow key={item.id} item={item} writeClipboard={writeClipboard} reload={reload}
+        selected={selected.includes(item.id)} toggle={()=>setSelected(previous=>previous.includes(item.id)
+          ?previous.filter(id=>id!==item.id):[...previous,item.id])} />)}
+    </Box>
+  </>;
 }
 
 type Props = { generation: number; listLinks: ListLinks; writeClipboard?: Clipboard };
@@ -184,11 +205,7 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
             {page.items.length ? `${cursors.length + 1}ページ目・${page.items.length}件（新しい順）`
               : filters.q || filters.status || filters.favorite || filters.folderId || filters.tagIds || cursors.length ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}
           </Typography>
-          <PageExport items={page.items} />
-          <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0 }}>
-            {page.items.map(item =>
-              <LinkRow key={item.id} item={item} writeClipboard={writeClipboard} reload={()=>setFilters({...filters})} />)}
-          </Box>
+          <PageRows items={page.items} writeClipboard={writeClipboard} reload={()=>setFilters({...filters})} />
         </>
       )}
       {(cursors.length > 0 || page?.nextCursor) && (

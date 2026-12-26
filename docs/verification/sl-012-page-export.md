@@ -12,3 +12,9 @@ The file projects title, description, short URL, full destination URL, stored li
 - Isolated synthetic Chromium fixture, widths 1280 and 320: actual CSV/JSON downloads; first/next page isolation; query pending, deny and empty-list export absence; no app storage or remote requests; 48px export button and no horizontal overflow. No real Access, D1, Safari/iPhone hardware, public deployment or production data used.
 
 Remaining #12: selected/all results export with independent server scope and safe bounds, import preview/duplicates/commit/idempotency, CSV/JSON/text import and bulk edits with partial results/retry. Do not claim a full release or enable live publication.
+
+## 選択範囲の追加（2026-12-26）
+
+Dots 候補 755bcd6 を #43 の 50b996c に取り込み、ページ内の個別選択、全選択、解除を追加。選択中は表示した件数に限定して保存し、JSON の scope は selection。再検索・再読込・ページ変更で選択を破棄する。選択なしでは現在のページを保存する。分類情報と履歴は出力対象外。
+
+pnpm check 95件、Chromium 25件成功。幅320・1280、合成認証とメモリーSQLiteで2件から1件を除外し、実際に保存したJSONの件数とURL、再検索時の解除を照合。合成一覧でCSV・JSONのページ分離、検索中・権限拒否・空一覧で保存不可を確認した。全検索結果の出力、登録・編集・再開、実機・実環境は未検証。

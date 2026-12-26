@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { execFileSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
@@ -222,6 +223,19 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await page.getByRole('button',{name:'分類を解除'}).click();
     await search();
     await page.getByRole('listitem').filter({hasText:'short.test/'}).nth(1).waitFor();
+    await page.getByRole('checkbox',{name:'このページをすべて選択'}).check();
+    await page.getByText('選択したリンクを保存（2件）').waitFor();
+    await original.getByRole('checkbox').uncheck();
+    await page.getByText('選択したリンクを保存（1件）').waitFor();
+    const download=page.waitForEvent('download');
+    await page.getByRole('button',{name:'JSONを保存'}).click();
+    const file=await download;
+    const content=JSON.parse(await readFile(await file.path(),'utf8'));
+    assert.equal(content.scope,'selection');
+    assert.equal(content.items.length,1);
+    assert.notEqual(content.items[0].shortUrl,short);
+    await search();
+    await page.getByText('現在のページを保存（2件）').waitFor();
     assert.deepEqual(unexpected,[]);
     await context.close();
   }
