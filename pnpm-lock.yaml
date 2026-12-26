@@ -93,6 +93,8 @@ importers:
 
   packages/core-db: {}
 
+  packages/outbound-policy: {}
+
   packages/repo-checks: {}
 
 packages:
