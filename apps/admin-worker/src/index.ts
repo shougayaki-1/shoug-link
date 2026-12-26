@@ -8,6 +8,7 @@ import type { AdminProblem } from '@shoug-link/admin-contract';
 import { accessKeys, validAccessConfig, verifyOwnerAssertion } from './access.js';
 import type { AccessConfig } from './access.js';
 import { versionSummary, createInput, storedSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
+import { healthGet, registerHealth, type HealthConfig } from './health.js';
 export { openapi };
 
 const API = '/api/v1';
@@ -16,10 +17,10 @@ const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
-type ApiContext = { requestId: string; owner: AccessOwner };
+export type ApiContext = { requestId: string; owner: AccessOwner };
 type OwnerAction = 'folders:create' | 'tags:create' | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
-type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
+export type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
 type LinkStatus = 'active' | 'paused' | 'deleted';
 type LinkRow = { id: string; slug: string; hostname: string; destination_url: string; status: LinkStatus;
   revision: number; created_at: number };
@@ -29,6 +30,7 @@ const problems = {
   conflict:[409,'Conflict','Conflict'], tooLarge:[413,'Content Too Large','Request body too large'],
   media:[415,'Unsupported Media Type','Unsupported request media type'], input:[422,'Unprocessable Content','Invalid input'],
   stale:[412,'Precondition Failed','Revision no longer current'], precondition:[428,'Precondition Required','If-Match required'],
+  rate:[429,'Too Many Requests','Manual check limit reached'],
   internal:[500,'Internal Server Error','Internal failure'], unavailable:[503,'Service Unavailable','Temporarily unavailable'],
 } as const;
 
@@ -321,7 +323,7 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   });
 }
 
-export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey) {
+export function createInternalAdminApi(config: AccessConfig & HealthConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey) {
   const app = new Hono<{Variables:ApiContext}>();
   app.use('/internal/api/*',async (c,next)=>{
     const requestId = crypto.randomUUID();
@@ -333,7 +335,7 @@ export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret
     const url = new URL(request.url);
     const filterable = request.method === 'GET' &&
       /^\/internal\/api\/(?:folders|tags|links(?:\/[a-f0-9-]{36}\/versions)?)$/.test(url.pathname);
-    if (url.origin !== config.origin || (url.search && !filterable)) return problem(requestId,'missing','not_found');
+    if (url.origin !== config.origin || (url.search && !filterable && !healthGet(request))) return problem(requestId,'missing','not_found');
     const assertion = webAssertion(request,config.origin);
     if (!assertion) return problem(requestId,'forbidden','web_session_required');
     const owner = await verifyOwnerAssertion(assertion,config,getKey ?? accessKeys(config.issuer));
@@ -353,12 +355,13 @@ export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret
     return Response.json({token},{headers:safeHeaders});
   });
   registerLinks(app,db,'/internal/api');
+  registerHealth(app,db,'/internal/api',config,{problem,safeHeaders,principalFilter,filterFingerprint});
   app.onError(handleError);
   app.notFound(c=>problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
   return app;
 }
 
-export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey) {
+export function createExternalAdminApi(config: AccessConfig & HealthConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey) {
   const app = new Hono<{Variables:ApiContext}>();
   app.use(`${API}/*`, async (c,next) => {
     const requestId = crypto.randomUUID();
@@ -395,6 +398,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
   });
 
   registerLinks(app,db,API);
+  registerHealth(app,db,API,config,{problem,safeHeaders,principalFilter,filterFingerprint});
   app.onError(handleError);
   app.notFound(c => problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
   return app;
