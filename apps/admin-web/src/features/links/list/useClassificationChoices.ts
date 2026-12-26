@@ -1,0 +1,62 @@
+import { useEffect, useState } from 'react';
+import { folderPage, tagPage } from '@shoug-link/admin-contract/links';
+
+type Item = {id:string;name:string;parentId?:string|null};
+
+async function load(resource:'folders'|'tags', signal:AbortSignal) {
+  const items:Item[]=[];
+  let cursor:string|null=null;
+  do {
+    const params=new URLSearchParams({limit:'200'});
+    if (cursor) params.set('cursor',cursor);
+    const response=await fetch('/internal/api/'+resource+'?'+params,{
+      headers:{'X-Shoug-Web':'1'},credentials:'same-origin',mode:'same-origin',
+      redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal,
+    });
+    if (response.status!==200 || response.headers.get('content-type')?.split(';')[0]!=='application/json') throw Error();
+    const page=(resource==='folders'?folderPage:tagPage).parse(await response.json());
+    for (const item of page.items) {
+      if (item.id<=(items.at(-1)?.id??'')) throw Error();
+      items.push(item);
+    }
+    cursor=page.nextCursor;
+    if (cursor && (!page.items.length || cursor!==resource+'.'+items.at(-1)?.id)) throw Error();
+  } while (cursor);
+  return items;
+}
+
+function folderPaths(items:Item[]) {
+  const byId=new Map(items.map(item=>[item.id,item]));
+  return items.map(item=>{
+    const names=[item.name];
+    const visited=new Set([item.id]);
+    let parent=item.parentId;
+    while (parent) {
+      const folder=byId.get(parent);
+      if (!folder || visited.has(parent)) throw Error();
+      visited.add(parent);
+      names.unshift(folder.name);
+      parent=folder.parentId;
+    }
+    return {...item,name:names.join(' / ')};
+  }).sort((a,b)=>a.name.localeCompare(b.name,'ja'));
+}
+
+// Fetch only when a picker is opened. Keep results scoped to that component
+// so a previous session's options never become an application-wide cache.
+export function useClassificationChoices(open:boolean) {
+  const [attempt,retry]=useState(0);
+  const [choices,setChoices]=useState<{folders:Item[];tags:Item[]}>();
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    if (!open || choices) return;
+    const controller=new AbortController();
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+    setFailed(false);
+    Promise.all([load('folders',signal),load('tags',signal)]).then(([folders,tags])=>{
+      if (!signal.aborted) setChoices({folders:folderPaths(folders),tags});
+    }).catch(()=>{if (!controller.signal.aborted) setFailed(true);});
+    return ()=>controller.abort();
+  },[open,choices,attempt]);
+  return { choices, failed, retry:()=>retry(n=>n+1), invalidate:()=>setChoices(undefined) };
+}
