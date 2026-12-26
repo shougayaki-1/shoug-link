@@ -24,3 +24,22 @@ test('long public slug produces a graphics-only SVG with a four-module quiet zon
   assert.match(svg, /width="2048" height="2048"/);
   assert.doesNotMatch(svg, /short\.test|<script|href=/i);
 });
+
+test('QR decoration validates margins and keeps externally supplied references out of SVG', () => {
+  const short = 'https://short.test/custom';
+  for (const margin of [0,3,-1,1000]) assert.equal(makeQr(short,margin),null);
+  const qr = makeQr(short,8,'H');
+  assert.ok(qr);
+  const svg = decodeURIComponent(svgUrl(qr,512,'#00483D','#FFF7E3'));
+  assert.match(svg,/fill="#FFF7E3"/);
+  assert.match(svg,/fill="#00483D"/);
+  for (const [,x,y] of qr.path.matchAll(/M(\d+) (\d+)h1v1h-1z/g)) {
+    assert.ok(Number(x)>=8 && Number(x)<qr.size-8);
+    assert.ok(Number(y)>=8 && Number(y)<qr.size-8);
+  }
+  for (const logo of ['https://example.test/image.png','data:image/svg+xml,<svg/>','data:image/png;base64,abc" onload="x']) {
+    assert.throws(()=>svgUrl(qr,512,'#000000','#FFFFFF',logo),/Invalid QR logo/);
+  }
+  assert.throws(()=>svgUrl(qr,512,'#000000" onload="invalid'),/Unsupported QR style/);
+  assert.throws(()=>svgUrl(makeQr(short),512,'#000000','#FFFFFF','data:image/png;base64,YQ=='),/Invalid QR logo/);
+});

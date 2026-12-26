@@ -1,3 +1,4 @@
+import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
 import { ClassificationFilters } from './ClassificationFilters.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
 import { BulkPause } from './BulkPause.tsx';
@@ -76,6 +77,7 @@ function LinkRow({ item, writeClipboard, reload, selected, toggle }: { selected:
       </Box>
       <Box sx={{display:'flex',alignItems:'center',flexWrap:'wrap',gap:0.5}}>
         <Button variant="outlined"  onClick={copy} aria-label={item.shortUrl + ' をコピー'}>コピー</Button>
+        {item.status !== 'deleted' && <LinkQrDialog shortUrl={item.shortUrl} />}
         {import.meta.env.VITE_WEB_API_ENABLED === 'true' && <LinkEditor item={item} reload={reload} />}
         <Typography role="status" variant="body2">{message}</Typography>
       </Box>
