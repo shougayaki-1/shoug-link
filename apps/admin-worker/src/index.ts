@@ -5,7 +5,7 @@ import type { AccessOwner, CoreD1, Statement } from '@shoug-link/core-db';
 import type { AdminProblem } from '@shoug-link/admin-contract';
 import { accessKeys, validAccessConfig, verifyOwnerAssertion } from './access.js';
 import type { AccessConfig } from './access.js';
-import { createInput, mutationSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
+import { versionSummary, createInput, mutationSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
 export { openapi };
 
 const API = '/api/v1';
@@ -82,6 +82,15 @@ async function readBody(request: Request): Promise<unknown> {
     if (error instanceof RequestProblem) throw error;
     throw new RequestProblem('invalid','malformed_json');
   } finally { reader.releaseLock(); }
+}
+
+type VersionRow = {version:number;change_type:string;created_at:number;restored_from_version:number|null};
+function validVersion(value:string) {
+  return /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value));
+}
+function versionBody(row:VersionRow) {
+  return versionSummary.parse({version:row.version, changeType:row.change_type,
+    createdAt:new Date(row.created_at).toISOString(), restoredFromVersion:row.restored_from_version});
 }
 
 type ListRow=LinkRow & {title:string;description:string|null};
@@ -199,6 +208,62 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
       WHERE l.id=? AND EXISTS (SELECT 1 FROM principals a WHERE ${principalFilter})`,
     ).bind(id.data,owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read').first<LinkRow>();
     return row ? linkResponse(row,200) : problem(requestId,'missing','not_found');
+  });
+
+  app.get(`${API}/links/:id/versions`, async c => {
+    const requestId = c.get('requestId');
+    const owner = c.get('owner');
+    const id = c.req.param('id');
+    if (!await principal(owner,'links:read')) return problem(requestId,'forbidden','links_read_denied');
+    if (!linkId.safeParse(id).success) return problem(requestId,'missing','not_found');
+
+    const query = new URL(c.req.url).searchParams;
+    const limit = query.get('limit') ?? '50';
+    const cursor = query.get('cursor');
+    if ([...query.keys()].some(key => !['cursor','limit'].includes(key) || query.getAll(key).length !== 1)
+        || !listInput.shape.limit.safeParse(limit).success) {
+      return problem(requestId,'invalid','invalid_list_query');
+    }
+    const [target, before] = cursor?.split('.') ?? [];
+    if (cursor !== null && (target !== id || !before || cursor !== id+'.'+before || !validVersion(before))) {
+      return problem(requestId,'invalid','invalid_cursor');
+    }
+    // Keep snapshots out of the timeline query, even for the lookahead row.
+    const result = await db.prepare(`WITH admitted AS (SELECT a.id FROM principals a WHERE ${principalFilter}),
+      page AS (SELECT version, change_type, created_at, restored_from_version FROM link_versions
+        WHERE link_id=? AND version<=? AND EXISTS(SELECT 1 FROM admitted)
+        ORDER BY version DESC LIMIT ?)
+      SELECT l.id, page.* FROM admitted LEFT JOIN links l ON l.id=?
+        LEFT JOIN page ON 1=1 ORDER BY page.version DESC`)
+      .bind(owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read',id,
+        before ? Number(before)-1 : Number.MAX_SAFE_INTEGER,Number(limit)+1,id)
+      .all<VersionRow & {id:string|null}>();
+    if (!result.success) throw new Error('History read failed');
+    const first = result.results[0];
+    if (!first) return problem(requestId,'forbidden','links_read_denied');
+    if (!first.id) return problem(requestId,'missing','not_found');
+    const items = first.version === null ? [] : result.results.slice(0,Number(limit)).map(versionBody);
+    const nextCursor = result.results.length > Number(limit) ? id+'.'+items.at(-1)?.version : null;
+    return Response.json({items,nextCursor},{headers:safeHeaders});
+  });
+
+  app.get(`${API}/links/:id/versions/:version`, async c => {
+    const requestId = c.get('requestId');
+    const owner = c.get('owner');
+    const {id,version} = c.req.param();
+    if (!await principal(owner,'links:read')) return problem(requestId,'forbidden','links_read_denied');
+    if (!linkId.safeParse(id).success || !validVersion(version)) return problem(requestId,'missing','not_found');
+    const row = await db.prepare(`SELECT v.version,v.change_type,v.created_at,v.restored_from_version,
+        v.schema_version,v.snapshot_json FROM principals a LEFT JOIN link_versions v
+        ON v.link_id=? AND v.version=? WHERE ${principalFilter}`)
+      .bind(id,Number(version),owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read')
+      .first<VersionRow & {schema_version:number;snapshot_json:string}>();
+    if (!row) return problem(requestId,'forbidden','links_read_denied');
+    if (row.version === null) return problem(requestId,'missing','not_found');
+    if (row.schema_version !== 1) return problem(requestId,'unavailable','unsupported_snapshot');
+    // Strip all unrecognized fields. Never return raw stored JSON to the client.
+    const snapshot = mutationSnapshot.parse(JSON.parse(row.snapshot_json));
+    return Response.json({...versionBody(row),snapshot},{headers:safeHeaders});
   });
 
   app.post(`${API}/links`, async c => {

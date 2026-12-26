@@ -34,6 +34,14 @@ const problem = z.strictObject({
   type:z.string(), title:z.string(), status:z.number().int(), code:z.string(), detail:z.string(), requestId:z.uuid(),
 });
 
+export const versionSummary = z.strictObject({
+  version:z.number().int().positive(),
+  changeType:z.enum(['create','edit','delete','restore']),
+  createdAt:z.iso.datetime(),
+  restoredFromVersion:z.number().int().positive().nullable(),
+});
+const historyPage = z.strictObject({items:versionSummary.array().max(200),nextCursor:z.string().nullable()});
+const historyDetail = versionSummary.extend({snapshot:mutationSnapshot});
 const json = (schema: z.ZodType) => ({'application/json':{schema:z.toJSONSchema(schema, {target:'draft-2020-12'})}});
 const failure = (description: string) => ({description, content:{'application/problem+json':{
   schema:z.toJSONSchema(problem, {target:'draft-2020-12'}),
@@ -55,6 +63,20 @@ export const openapi = {
   components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
   security:[{accessOAuth:[]}],
   paths:{
+    '/links/{id}/versions':{get:{
+      operationId:'listLinkVersions',summary:'Read version metadata, newest first, including logically deleted links',
+      parameters:[transitionParams[0],
+        {name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+        {name:'cursor',in:'query',schema:{type:'string'},description:'Opaque continuation for the same link'}],
+      responses:{'200':{description:'Version timeline',content:json(historyPage)},...authFailures,
+        '400':failure('Invalid query or cursor'),'404':failure('Link not found')},
+    }},
+    '/links/{id}/versions/{version}':{get:{
+      operationId:'getLinkVersion',summary:'Read a single version with allowlisted link settings',
+      parameters:[transitionParams[0],{name:'version',in:'path',required:true,schema:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}}],
+      responses:{'200':{description:'Version with settings',content:json(historyDetail)},...authFailures,
+        '404':failure('Version not found')},
+    }},
     '/links':{get:{operationId:'listLinks',summary:'List authorized short links (newest creation first)',
       parameters:[{name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
         {name:'q',in:'query',schema:{type:'string',minLength:1,maxLength:256}},{name:'status',in:'query',schema:{type:'string',enum:['active','paused','deleted']}},

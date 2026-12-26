@@ -190,9 +190,9 @@ test('Structured provider and transaction failures do not expose raw exceptions'
   assert.deepEqual(effects(db),[0,0,0,0,0,0]);
 });
 
-test('OpenAPI describes only implemented list/create/read/update/delete/restore and shares request schemas',()=>{
+test('OpenAPI describes implemented history and CRUD and shares request schemas',()=>{
   assert.equal(openapi.openapi,'3.1.0');
-  assert.deepEqual(Object.keys(openapi.paths),['/links','/links/{id}','/links/{id}/restore']);
+  assert.deepEqual(Object.keys(openapi.paths),['/links/{id}/versions','/links/{id}/versions/{version}','/links','/links/{id}','/links/{id}/restore']);
   assert.deepEqual(Object.keys(openapi.paths['/links/{id}']),['get','patch','delete']);
   for(const operation of [openapi.paths['/links/{id}'].delete,openapi.paths['/links/{id}/restore'].post]){
     assert.ok(operation.parameters.some(p=>p.name==='If-Match'&&p.required));assert.ok(operation.parameters.some(p=>p.name==='Idempotency-Key'&&p.required));
@@ -529,4 +529,51 @@ test('restore assertion expiry before final batch completion rolls back reservat
   assert.equal(db.prepare('SELECT revision FROM links').get().revision,2);assert.equal(db.prepare('SELECT enabled FROM public_urls').get().enabled,0);
   exp=null;assert.equal((await changeState(id,'restore',{'If-Match':deletedTag},await signed())).status,200);
   assert.deepEqual(effects(db),[1,1,3,3,3,3]);
+});
+
+test('history keyset remains stable across edits and exposes only approved settings',async t=>{
+  const {post,patch,get,db}=setup(t,{permissions:['links:create','links:read','links:update']});
+  const created=await post({...secretFree,title:'Previous'});
+  const {id}=await created.json();
+  const path=`/links/${id}/versions`;
+  const second=await patch(id,{title:'Current'},{'If-Match':created.headers.get('ETag')});
+  assert.equal(second.status,200);
+  const page=await get(path+'?limit=1');
+  assert.equal(page.headers.get('cache-control'),'no-store');
+  const {items,nextCursor}=await page.json();
+  assert.deepEqual(items.map(x=>[x.version,x.changeType]),[[2,'edit']]);
+  assert.deepEqual(Object.keys(items[0]).sort(),['changeType','createdAt','restoredFromVersion','version']);
+  const third=await patch(id,{status:'paused'},{'If-Match':second.headers.get('ETag'),'Idempotency-Key':'third'});
+  assert.equal(third.status,200);
+  const rest=await (await get(path+'?cursor='+nextCursor)).json();
+  assert.deepEqual(rest.items.map(x=>x.version),[1]);
+  assert.equal(rest.nextCursor,null);
+  db.exec("UPDATE link_versions SET snapshot_json=json_set(snapshot_json,'$.credential','synthetic-private','$.usedCount',13) WHERE version=1");
+  const detail=await get(path+'/1');
+  assert.equal(detail.headers.get('cache-control'),'no-store');
+  const {snapshot}=await detail.json();
+  assert.equal(snapshot.title,'Previous');
+  assert.deepEqual(Object.keys(snapshot).sort(),['description','destinationUrl','domainId','slug','status','title']);
+  assert.equal((await (await get(path+'/2')).json()).snapshot.title,'Current');
+  for(const query of ['limit=0','limit=201','limit=2&limit=1','q=a','cursor='+nextCursor+'.1','cursor=bad.1']){
+    assert.equal((await get(path+'?'+query)).status,400);
+  }
+  for(const version of ['0','01','-1','4','9007199254740992']){
+    await problem(await get(path+'/'+version),404,'not_found');
+  }
+  db.exec('UPDATE link_versions SET schema_version=2 WHERE version=1');
+  await problem(await get(path+'/1'),503,'unsupported_snapshot');
+});
+
+test('history denies revoked reads and separates missing links from empty pages',async t=>{
+  let revoke=false;
+  const {db,get,post}=setup(t,{beforeList(db){if(revoke)db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");}});
+  const {id}=await (await post()).json();
+  const path=`/links/${id}/versions`;
+  await problem(await get('/links/aaaaaaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa/versions'),404,'not_found');
+  assert.deepEqual(await (await get(path+'?cursor='+id+'.1')).json(),{items:[],nextCursor:null});
+  revoke=true;
+  await problem(await get(path),403,'links_read_denied');
+  await problem(await get(path+'/1'),403,'links_read_denied');
+  assert.equal(db.prepare('SELECT count(*) n FROM link_versions').get().n,1);
 });
