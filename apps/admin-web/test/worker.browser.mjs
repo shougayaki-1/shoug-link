@@ -198,6 +198,30 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await save();
     await original.getByText('期間終了',{exact:true}).waitFor();
     assert.equal((await redirect.fetch(new Request(short),{CORE_DB:binding})).status,410);
+    const parent='00000000-0000-7000-8000-000000000010';
+    const folder='00000000-0000-7000-8000-000000000011';
+    db.prepare("INSERT INTO folders VALUES (?,NULL,'業務','業務',0,0,0)").run(parent);
+    db.prepare("INSERT INTO folders VALUES (?,?,'資料','資料',0,0,0)").run(folder,parent);
+    db.prepare('UPDATE links SET folder_id=? WHERE id=?').run(folder,id);
+    for (const name of ['共有','確認済み']) {
+      const tag=crypto.randomUUID().replace(/^(........-....-)4/,'$17');
+      db.prepare('INSERT INTO tags VALUES (?,?,?,NULL,0)').run(tag,name,name);
+      db.prepare('INSERT INTO link_tags VALUES (?,?,0)').run(id,tag);
+    }
+    await page.getByRole('button',{name:'フォルダ・タグ'}).click();
+    const choice=page.getByRole('combobox',{name:'フォルダ'});
+    await choice.selectOption({label:'業務 / 資料'});
+    for (const name of ['共有','確認済み']) await page.getByRole('checkbox',{name}).check();
+    await search();
+    await page.waitForURL(url=>url.searchParams.get('folderId')===folder);
+    await page.reload();
+    await original.waitFor();
+    assert.equal(await choice.inputValue(),folder);
+    assert.equal(await page.getByRole('listitem').filter({hasText:'short.test/'}).count(),1);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.getByRole('button',{name:'分類を解除'}).click();
+    await search();
+    await page.getByRole('listitem').filter({hasText:'short.test/'}).nth(1).waitFor();
     assert.deepEqual(unexpected,[]);
     await context.close();
   }

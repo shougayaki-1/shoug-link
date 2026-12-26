@@ -1,5 +1,7 @@
+import { listInput } from '@shoug-link/admin-contract/links';
+
 export type Status = 'active' | 'paused' | 'deleted';
-export type ListQuery = { favorite?: 'true'; q?: string; cursor?: string; limit?: number; status?: Status };
+export type ListQuery = { folderId?:string; tagIds?:string; favorite?: 'true'; q?: string; cursor?: string; limit?: number; status?: Status };
 export type ListItem = {
   id: string;
   startsAt?: string|null;
@@ -28,18 +30,26 @@ export function fromLocation(): ListQuery {
   const params = new URLSearchParams(location.search);
   const q = params.get('q')?.trim();
   const status = params.get('status');
+  const classification = listInput.pick({folderId:true,tagIds:true}).safeParse({
+    folderId:params.get('folderId')??undefined,tagIds:params.get('tagIds')??undefined,
+  });
   return {
+    ...(classification.success && classification.data),
     ...(params.get('favorite') === 'true' && { favorite: 'true' as const }),
     ...(q && validSearch(q) && { q }),
     ...(isStatus(status) && { status }),
   };
 }
 
-export function saveFilters({ q, status, favorite }: ListQuery) {
+export function saveFilters({ q, status, favorite, folderId, tagIds }: ListQuery) {
   const url = new URL(location.href);
   // Keep pasted URLs and query strings out of navigation history.
   if (q && !/[:/?#@=&%]/.test(q)) url.searchParams.set('q', q);
   else url.searchParams.delete('q');
+  if (folderId) url.searchParams.set('folderId',folderId);
+  else url.searchParams.delete('folderId');
+  if (tagIds) url.searchParams.set('tagIds',tagIds);
+  else url.searchParams.delete('tagIds');
   if (favorite) url.searchParams.set('favorite', favorite);
   else url.searchParams.delete('favorite');
   if (status) url.searchParams.set('status', status);

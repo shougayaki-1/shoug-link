@@ -1,3 +1,4 @@
+import { ClassificationFilters } from './ClassificationFilters.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
 import { useEffect, useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
@@ -136,6 +137,8 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
         const q = draft.q?.trim();
         const next = {
           ...(q && { q }),
+          ...(draft.folderId && {folderId:draft.folderId}),
+          ...(draft.tagIds && {tagIds:draft.tagIds}),
           ...(draft.status && { status: draft.status }),
           ...(draft.favorite && { favorite: draft.favorite }),
         };
@@ -161,6 +164,8 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
         <FormControlLabel label="お気に入りのみ" sx={{ gridColumn: '1 / -1', minHeight: 48, m: 0 }}
           control={<Checkbox checked={draft.favorite === 'true'} onChange={event =>
             setDraft({ ...draft, favorite: event.target.checked ? 'true' : undefined })} />} />
+        {import.meta.env.VITE_WEB_API_ENABLED==='true' &&
+          <ClassificationFilters draft={draft} onChange={setDraft} />}
       </Box>
       {failure ? (
         <Alert severity="error" sx={{ mt: 2 }} action={
@@ -170,7 +175,7 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
         <>
           <Typography role="status" variant="body2" color="text.secondary" sx={{ mt: 2 }}>
             {page.items.length ? `${cursors.length + 1}ページ目・${page.items.length}件（新しい順）`
-              : filters.q || filters.status || filters.favorite || cursors.length ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}
+              : filters.q || filters.status || filters.favorite || filters.folderId || filters.tagIds || cursors.length ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}
           </Typography>
           <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0 }}>
             {page.items.map(item =>
