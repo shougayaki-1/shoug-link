@@ -96,6 +96,29 @@ private actor Fixture: HTTPTransport {
     }
 }
 
+@Test func macOSHasItsOwnCallbackAndPrivateStore() throws {
+    let desktop = try PublicClient(metadata, application: .macOS)
+    let phone = try PublicClient(metadata)
+    #expect(desktop.account != phone.account)
+    #expect(desktop.callback == "org.shoug.link.macos.staging:/oauth/callback")
+    #expect(phone.callback == "org.shoug.link.staging:/oauth/callback")
+    #expect(throws: LinkError.unconfigured) {
+        try KeychainStore(profile: desktop, role: .extensionReader, teamPrefix: "SYNTHETIC1.")
+    }
+    // Construct the descriptors without opening a real Keychain.
+    _ = try KeychainStore(profile: desktop, role: .app, teamPrefix: "SYNTHETIC1.")
+    _ = try KeychainStore(profile: phone, role: .extensionReader, teamPrefix: "SYNTHETIC1.")
+    for (expected, other) in [(desktop,phone),(phone,desktop)] {
+        let flow = try Authorization(client: expected)
+        let values = URLComponents(url: flow.url, resolvingAgainstBaseURL: false)?.queryItems
+        #expect(values?.first(where: { $0.name == "redirect_uri" })?.value == expected.callback)
+        let suffix = "?state=\(flow.state)&code=synthetic"
+        let grant = try flow.exchange(URL(string: expected.callback + suffix)!)
+        #expect(grant["redirect_uri"] == expected.callback)
+        #expect(throws: LinkError.callback) { try flow.exchange(URL(string: other.callback + suffix)!) }
+    }
+}
+
 @Test func signInCreateSearchGetAndSignOut() async throws {
     let store = Memory()
     let profile = try PublicClient(metadata)
