@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { ShortUrlQr } from '../qr/ShortUrlQr.tsx';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -191,6 +192,7 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
               自動でコピーできませんでした。選択したURLを手動でコピーしてください。
             </Alert>}
           </Box>
+          <ShortUrlQr shortUrl={state.shortUrl} />
         </Stack>
       )}
     </Paper>

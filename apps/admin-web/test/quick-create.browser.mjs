@@ -75,6 +75,46 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     });
   }
 
+  for (const [width, size, ink] of [[1280, 512, '#000000'], [320, 256, '#182962']]) {
+    await t.test('decode both QR downloads at width ' + width, async sub => {
+      const page = await pageFor(sub, { viewport: { width, height: 800 }, colorScheme: 'dark' });
+      await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+      await page.getByRole('button', { name: '短縮する', exact: true }).click();
+      await page.getByRole('button', { name: 'QRコードを表示' }).click();
+      await page.getByRole('combobox', { name: '保存サイズ' }).selectOption(String(size));
+      await page.getByRole('combobox', { name: 'コードの色' }).selectOption(ink);
+      const preview = page.getByRole('img', { name: '短縮URLのQRコード' });
+      assert.equal(await preview.locator('path').getAttribute('fill'), ink);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      // Independent decoder is injected into this isolated fixture only.
+      await page.addScriptTag({ path: fileURLToPath(import.meta.resolve('jsqr')) });
+      for (const [format, mime] of [['png', 'image/png'], ['svg', 'image/svg+xml']]) {
+        const saved = page.waitForEvent('download');
+        await page.getByRole('button', { name: format.toUpperCase() + 'で保存' }).click();
+        const download = await saved;
+        assert.equal(download.suggestedFilename(), 'shoug-link.' + format);
+        const file = readFileSync(await download.path());
+        if (format === 'svg') assert.doesNotMatch(file.toString(), /target\.test|<script|href=/i);
+        const decoded = await page.evaluate(async src => {
+          const image = new Image();
+          image.src = src;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          const w = canvas.width = image.naturalWidth;
+          const h = canvas.height = image.naturalHeight;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(image, 0, 0);
+          const rgba = ctx.getImageData(0, 0, w, h).data;
+          return [w, h, window.jsQR(rgba, w, h)?.data];
+        }, 'data:' + mime + ';base64,' + file.toString('base64'));
+        assert.deepEqual(decoded, [size, size, shortUrl]);
+      }
+      await page.getByRole('button', { name: '別のリンクを作る' }).click();
+      assert.equal(await preview.count(), 0);
+      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    });
+  }
+
   await t.test('system changes, manual override and reload only persist the theme', async sub => {
     const page = await pageFor(sub, { viewport: { width: 320, height: 650 }, colorScheme: 'light' });
     const picker = page.getByRole('combobox', { name: '外観' });
