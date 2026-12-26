@@ -1,3 +1,4 @@
+import {rulesInput,rulesView,simulationInput,simulationResult} from '@shoug-link/admin-contract/rules';
 import { aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput } from '@shoug-link/admin-contract/links';
 import { z } from 'zod';
 import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
@@ -86,6 +87,20 @@ export const openapi = {
       description:'Requires links:read, links:update and links:delete. No body or query.',
       parameters:aliasParams,responses:{'200':aliasSuccess,...transitionFailures},
     }},
+    '/links/{id}/rules':{
+      get:{operationId:'getLinkRules',summary:'Read ordered rules and default destination with links:read',
+        parameters:[transitionParams[0]],responses:{...authFailures,'404':failure('Link not found'),
+          '200':{description:'Ordered rules and current link revision',headers:{ETag:etag},content:json(rulesView)}}},
+      put:{operationId:'replaceLinkRules',summary:'Replace rules with links:read and links:update',
+        parameters:transitionParams,requestBody:{required:true,content:json(rulesInput)},
+        responses:{...transitionFailures,'413':failure('Request body too large'),'415':failure('Unsupported media type'),
+          '200':{description:'Saved rules for this revision',headers:{ETag:etag},content:json(rulesView)}}},
+    },
+    '/links/{id}/rules/evaluate':{post:{operationId:'evaluateLinkRules',
+      summary:'Simulate proposed rules against the current default URL with links:read. No mutation.',
+      parameters:transitionParams.slice(0,2),requestBody:{required:true,content:json(simulationInput)},
+      responses:{...transitionFailures,'413':failure('Request body too large'),'415':failure('Unsupported media type'),
+        '200':{description:'Index of first match or null for the default',content:json(simulationResult)}}}},
     '/folders':{...classificationList('listFolders',folderPage),
       post:classificationCreate('createFolder','folders:create',createFolderInput,folder)},
     '/tags':{...classificationList('listTags',tagPage),

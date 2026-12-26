@@ -1,13 +1,20 @@
+import { evaluateRules, savedRules } from '@shoug-link/admin-contract/rules';
+import { RULES_JSON } from '@shoug-link/core-db/rules';
+import { requestContext } from './rule-context.js';
+
 interface ReadStatement {
   bind(...values: (string | number)[]): ReadStatement;
   first<T>(): Promise<T | null>;
 }
 
 interface Env {
+  REDIRECT_RULES_ENABLED?: string;
   CORE_DB: { prepare(sql: string): ReadStatement };
 }
 
 interface PublicLink {
+  link_id: string;
+  rules_json: string;
   url_id: string;
   revision: number | null;
   enabled: number;
@@ -30,7 +37,7 @@ const RESERVATION = `
     AND p.normalized_slug = ?`;
 
 const LOOKUP = `
-  SELECT p.id AS url_id, l.revision, p.enabled, p.deleted_at AS url_deleted_at,
+  SELECT p.id AS url_id, l.id AS link_id, ${RULES_JSON} AS rules_json, l.revision, p.enabled, p.deleted_at AS url_deleted_at,
          l.status, l.deleted_at AS link_deleted_at, l.starts_at, l.expires_at,
          l.destination_url, l.query_policy
   ${RESERVATION}`;
@@ -43,7 +50,8 @@ const CONFIRM_LOCATION = `
     AND p.enabled = 1 AND p.deleted_at IS NULL
     AND (l.starts_at IS NULL OR l.starts_at <= ?)
     AND (l.expires_at IS NULL OR l.expires_at > ?)
-    AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname = ?)`;
+    AND ${RULES_JSON} = ?
+    AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname IN (?,?))`;
 
 const errors = {
   404: 'リンクが見つかりません。 / Link not found.',
@@ -133,8 +141,21 @@ export default {
 
       // Query forwarding and fallback are outside the ordinary redirect path.
       if (link.query_policy !== 'discard') return failure(request, 503);
-      const destination = parseDestination(link.destination_url);
-      if (!destination) return failure(request, 503);
+      const fallback = parseDestination(link.destination_url);
+      if (!fallback) return failure(request, 503);
+      let destination=fallback;
+      if (link.rules_json!=='[]') {
+        // Never silently bypass a stored decision if execution is disabled
+        // or the stored settings cannot be interpreted.
+        if (env.REDIRECT_RULES_ENABLED!=='true') return failure(request,503);
+        const rules=savedRules.parse(JSON.parse(link.rules_json));
+        const index=evaluateRules(rules,requestContext(request,now));
+        if (index!==null) {
+          const selected=parseDestination(rules[index]!.destinationUrl);
+          if (!selected) return failure(request,503);
+          destination=selected;
+        }
+      }
 
       // Recheck the candidate and the loop guard in the same read, including all
       // reserved hosts. Do not emit an old Location if the candidate changed.
@@ -142,7 +163,8 @@ export default {
       const confirmationTime = Date.now();
       const confirmation = await env.CORE_DB.prepare(CONFIRM_LOCATION).bind(
         url.hostname, slug, link.url_id, link.revision, link.destination_url,
-        confirmationTime, confirmationTime, destinationHost,
+        confirmationTime, confirmationTime, link.rules_json,
+        destinationHost, fallback.hostname.replace(/\.+$/, ''),
       ).first<{ confirmed: number }>();
       if (confirmation?.confirmed !== 1) return failure(request, 503);
 
