@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { createFolderInput, createTagInput, folder, tag, folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
 export { versionSummary, linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
 
+import { analyticsDimension, analyticsReport, analyticsQuality, analyticsTopLinks } from '@shoug-link/admin-contract/analytics';
+
 // V1 stores SQLite booleans as 0/1. Decode before exposing snapshots or replay receipts.
 const storedTime = z.number().int().nonnegative().max(253402300799999).nullable()
   .transform(value => value===null?null:new Date(value).toISOString());
@@ -47,6 +49,18 @@ const classificationCreate = (operationId:string, permission:string, input:z.Zod
     '409':failure('Name or idempotency conflict'),'413':failure('Request body too large'),
     '415':failure('Unsupported request media type'),'422':failure('Invalid input or unknown parent')},
 });
+function analyticsRead(operationId:string,result:z.ZodType,options:{link?:boolean; ranking?:boolean; hourly?:boolean; dimension?:'optional'|'required'}={}) {
+  const dates=['from','through'].map(name=>({name,in:'query',schema:{type:'string',format:'date'},required:true}));
+  return {get:{
+    operationId, summary:'Read estimated redirects with analytics:read'+(options.link||options.ranking?' and links:read':''),
+    description:'Inclusive Japan dates through today, up to 366 days. Hourly series is limited to the latest 90 days. Missing or unobserved sampled periods can have null counts. Read daily coverage before interpreting estimates.',
+    parameters:[...(options.link?[transitionParams[0]]:[]),...dates,
+      ...(options.hourly?[{name:'hourly',in:'query',schema:{type:'boolean',default:false}}]:[]),
+      ...(options.dimension?[{name:'dimension',in:'query',required:options.dimension==='required',schema:z.toJSONSchema(analyticsDimension)}]:[])],
+    responses:{'200':{description:'Estimates and daily extraction quality',content:json(result)},...authFailures,
+      '400':failure('Invalid query, period or retention window'),...(options.link?{'404':failure('Link not found')}: {})},
+  }};
+}
 export const openapi = {
   openapi:'3.1.0', info:{title:'Shoug Link Admin API',version:'0.1.0-draft'}, servers:[{url:'/api/v1'}],
   components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
@@ -112,5 +126,11 @@ export const openapi = {
     '/links/{id}/restore':{post:{operationId:'restoreLink',summary:'Restore the exact preserved logical deletion',
       description:'No request body or query. Requires separate restore and read permissions; restores original active/paused state.',
       parameters:transitionParams,responses:transitionResponses}},
+    '/analytics/overview':analyticsRead('getAnalyticsOverview',analyticsReport,{hourly:true,dimension:'optional'}),
+    '/analytics/timeseries':analyticsRead('getAnalyticsTimeseries',analyticsReport,{hourly:true}),
+    '/analytics/dimensions':analyticsRead('getAnalyticsDimensions',analyticsReport,{dimension:'required'}),
+    '/analytics/top-links':analyticsRead('getAnalyticsTopLinks',analyticsTopLinks,{ranking:true}),
+    '/analytics/quality':analyticsRead('getAnalyticsQuality',analyticsQuality),
+    '/links/{id}/analytics':analyticsRead('getLinkAnalytics',analyticsReport,{link:true,hourly:true,dimension:'optional'}),
   },
 };

@@ -8,6 +8,8 @@ import type { AdminProblem } from '@shoug-link/admin-contract';
 import { accessKeys, validAccessConfig, verifyOwnerAssertion } from './access.js';
 import type { AccessConfig } from './access.js';
 import { versionSummary, createInput, storedSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
+import type { AnalyticsD1 } from '@shoug-link/analytics-db';
+import { analyticsGet, registerAnalytics } from './analytics.js';
 export { openapi };
 
 const API = '/api/v1';
@@ -16,10 +18,10 @@ const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
-type ApiContext = { requestId: string; owner: AccessOwner };
+export type ApiContext = { requestId: string; owner: AccessOwner };
 type OwnerAction = 'folders:create' | 'tags:create' | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
-type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
+export type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
 type LinkStatus = 'active' | 'paused' | 'deleted';
 type LinkRow = { id: string; slug: string; hostname: string; destination_url: string; status: LinkStatus;
   revision: number; created_at: number };
@@ -321,7 +323,7 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   });
 }
 
-export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey) {
+export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey, analytics?: AnalyticsD1) {
   const app = new Hono<{Variables:ApiContext}>();
   app.use('/internal/api/*',async (c,next)=>{
     const requestId = crypto.randomUUID();
@@ -333,7 +335,7 @@ export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret
     const url = new URL(request.url);
     const filterable = request.method === 'GET' &&
       /^\/internal\/api\/(?:folders|tags|links(?:\/[a-f0-9-]{36}\/versions)?)$/.test(url.pathname);
-    if (url.origin !== config.origin || (url.search && !filterable)) return problem(requestId,'missing','not_found');
+    if (url.origin !== config.origin || (url.search && !filterable && !analyticsGet(request))) return problem(requestId,'missing','not_found');
     const assertion = webAssertion(request,config.origin);
     if (!assertion) return problem(requestId,'forbidden','web_session_required');
     const owner = await verifyOwnerAssertion(assertion,config,getKey ?? accessKeys(config.issuer));
@@ -353,12 +355,13 @@ export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret
     return Response.json({token},{headers:safeHeaders});
   });
   registerLinks(app,db,'/internal/api');
+  registerAnalytics(app,db,'/internal/api',analytics,{problem,safeHeaders,principalFilter});
   app.onError(handleError);
   app.notFound(c=>problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
   return app;
 }
 
-export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey) {
+export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey, analytics?: AnalyticsD1) {
   const app = new Hono<{Variables:ApiContext}>();
   app.use(`${API}/*`, async (c,next) => {
     const requestId = crypto.randomUUID();
@@ -395,6 +398,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
   });
 
   registerLinks(app,db,API);
+  registerAnalytics(app,db,API,analytics,{problem,safeHeaders,principalFilter});
   app.onError(handleError);
   app.notFound(c => problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
   return app;
@@ -505,11 +509,12 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   app.post(`${base}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 }
 
-type WorkerEnv = { WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
+type WorkerEnv = { ANALYTICS_API_ENABLED?:string; ANALYTICS_DB?:AnalyticsD1; WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
   ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string; ACCESS_OWNER_SUBJECT?: string };
 type WorkerContext = { access?: { aud?: string } };
 export default {
   fetch(request: Request, env: WorkerEnv, ctx?: WorkerContext): Response | Promise<Response> {
+    const analytics=env.ANALYTICS_API_ENABLED==='true' ? env.ANALYTICS_DB : undefined;
     if (new URL(request.url).pathname.startsWith('/internal/api/')) {
       if (env.WEB_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
           !env.ACCESS_OWNER_SUBJECT || !env.WEB_CSRF_SECRET || !env.WEB_ACCESS_AUDIENCE ||
@@ -518,7 +523,7 @@ export default {
       }
       if (ctx?.access?.aud !== env.WEB_ACCESS_AUDIENCE) return problem(crypto.randomUUID(),'auth','access_required');
       return createInternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.WEB_ACCESS_AUDIENCE,
-        ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB,env.WEB_CSRF_SECRET).fetch(request);
+        ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB,env.WEB_CSRF_SECRET,undefined,analytics).fetch(request);
     }
     if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
       !env.ACCESS_AUDIENCE || !env.ACCESS_OWNER_SUBJECT) {
@@ -530,6 +535,6 @@ export default {
       return problem(crypto.randomUUID(),'auth','access_required');
     }
     return createExternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUDIENCE,
-      ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB).fetch(request);
+      ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB,undefined,analytics).fetch(request);
   },
 };
