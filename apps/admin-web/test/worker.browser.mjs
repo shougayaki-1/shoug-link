@@ -26,7 +26,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
   const jwt = await signed({audience:web.audience});
   for (const width of [1280,320]) {
     const {binding,db,patch} = setup(t,{permissions:[
-      'links:read','links:create','links:update','links:delete','links:restore',
+      'links:read','links:create','links:update','links:delete','links:restore','folders:create','tags:create',
     ]});
     const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     const app = createInternalAdminApi(web,binding,secret,getKey);
@@ -285,6 +285,15 @@ test('isolated web build → signed session → SQLite → public redirect', asy
       assert.equal(db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(destination).n,1);
     }
     assert.equal(count(),prior+4);
+    await page.getByText('分類を作成',{exact:true}).click();
+    await page.getByLabel('分類名').fill('参考文献');
+    await page.getByRole('button',{name:'最上位にフォルダを作成'}).click();
+    await page.getByText('参考文献を作成しました。').waitFor();
+    await choice.selectOption({label:'参考文献'});
+    await page.getByText('分類を作成',{exact:true}).click();
+    await page.getByLabel('分類名').fill('閲覧用');
+    await page.getByRole('button',{name:'タグを作成'}).click();
+    await page.getByRole('checkbox',{name:'閲覧用'}).waitFor();
     assert.deepEqual(unexpected,[]);
     await context.close();
   }
