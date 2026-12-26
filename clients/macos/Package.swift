@@ -9,7 +9,7 @@ let package = Package(
     targets: [
         .executableTarget(name: "ShougLinkMenu", dependencies: [
             .product(name: "ShougLinkCore", package: "apple-core"),
-        ], path: ".", exclude: ["Config", "Tests", "ShougLinkMenu.xcodeproj"], sources: ["App", "Features"]),
+        ], path: ".", exclude: ["Config", "Tests", "ShougLinkMenu.xcodeproj", "README.md"], sources: ["App", "Features"]),
         .testTarget(name: "MenuFeaturesTests", dependencies: [
             "ShougLinkMenu", .product(name: "ShougLinkCore", package: "apple-core"),
         ], path: "Tests"),

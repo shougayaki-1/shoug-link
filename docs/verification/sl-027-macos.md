@@ -22,8 +22,11 @@
 
 [再現手順](../../clients/macos/README.md) に従い、Xcode 27.3 と Swift 6.4.4 で検証。
 
-1. 共通 Swift テスト 13 件成功。OS ごとのコールバック分離、認証中断後の再試行、
+1. 共通 Swift テスト 14 件成功。OS ごとのコールバック分離、認証中断後の再試行、
    更新競合、失効、短縮 URL 照合、QR 読取を含む。
+   [Managed OAuth の公式形式](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/#token-format)
+   に合わせ、任意で小文字の oauth: が付いた不透明なアクセス資格を合計 8192 バイト以内で扱う。
+   内部のコロン、改行、空値、超過は拒否し、模擬 API への送信時にプレフィックスを維持した。
 2. macOS 専用テスト 7 件成功。実際の専用 NSPasteboard とサービスメソッドを使い、
    異常入力、確認前の作成抑止、応答喪失と再送、コピー失敗の表示、ログアウト、設定を検証。
    合成の認証・通信・資格ストアを使用した。

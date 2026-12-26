@@ -78,12 +78,12 @@ private actor OfflineTransport: HTTPTransport {
             #expect(url.path == "/token")
             let grant = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
             #expect(grant.contains("redirect_uri=org.shoug.link.macos.staging%3A%2Foauth%2Fcallback"))
-            let json = #"{"access_token":"demo","token_type":"Bearer","expires_in":900}"#
+            let json = #"{"access_token":"oauth:demo","token_type":"Bearer","expires_in":900}"#
             return Reply(status: 200, contentType: "application/json", data: Data(json.utf8))
         }
         #expect(url.host == PublicClient.origin.host)
         #expect(url.path == "/api/v1/links")
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer demo")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer oauth:demo")
         let body = try JSONDecoder().decode([String:String].self, from: request.httpBody ?? Data())
         #expect(body == ["destinationUrl":destination])
         let key = try #require(request.value(forHTTPHeaderField: "Idempotency-Key"))

@@ -13,7 +13,7 @@ private let body = """
 {"id":"\(id)","shortUrl":"https://short.test/example","slug":"example","destinationUrl":"https://site.test/path?private",
  "status":"active","revision":1,"createdAt":"2026-12-12T00:00:00.000Z"}
 """
-private let authorization = #"{"access_token":"next","refresh_token":"rotated","token_type":"Bearer","expires_in":900}"#
+private let authorization = #"{"access_token":"oauth:next","refresh_token":"rotated","token_type":"Bearer","expires_in":900}"#
 private func json(_ text: String, status: Int = 200) -> Reply {
     Reply(status: status, contentType: "application/json; charset=utf-8", data: Data(text.utf8), etag: "\"sl-\(id)-v1\"")
 }
@@ -73,6 +73,18 @@ private actor Fixture: HTTPTransport {
     keys.complete(first)
     #expect(keys.key(for: first) != key)
     #expect(credential().shared.refresh == nil)
+}
+
+@Test func managedOpaqueTokensAreBounded() {
+    func accepted(_ value: String) -> Bool {
+        Credentials(access: value, refresh: nil, expires: Date().addingTimeInterval(600)).valid
+    }
+    let longest = "oauth:" + String(repeating: "x", count: 8186)
+    #expect(accepted(longest))
+    #expect(accepted("test.unprefixed"))
+    for bad in ["", "oauth:", "OAuth:x", "other:x", "oauth:a:b", "oauth: x", "oauth:x\r\n", longest + "x"] {
+        #expect(!accepted(bad))
+    }
 }
 
 @Test func callbackExactness() throws {
@@ -142,7 +154,7 @@ private actor Fixture: HTTPTransport {
             return json("{}")
         }
         #expect(request.url?.host == PublicClient.origin.host)
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer next")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer oauth:next")
         if request.httpMethod == "POST" { return json(body, status: 201) }
         if request.url?.lastPathComponent == id { return json(body) }
         #expect(request.url!.absoluteString.contains("q=a%2Bb%20%26c"))

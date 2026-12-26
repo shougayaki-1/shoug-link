@@ -118,7 +118,9 @@ public struct Credentials: Codable, Sendable, Equatable {
     let expires: Date
 
     var valid: Bool {
-        access.matches("[A-Za-z0-9._~+/=-]{1,8192}") && (refresh?.matches("[!-~]{1,8192}") ?? true)
+        // Cloudflare Managed OAuth may include a literal "oauth:" in its opaque access token.
+        access.utf8.count <= 8192 && access.matches("(?:oauth:)?[A-Za-z0-9._~+/=-]+")
+            && (refresh?.matches("[!-~]{1,8192}") ?? true)
     }
     var shared: Credentials { Credentials(access: access, refresh: nil, expires: expires) }
 }
