@@ -130,13 +130,15 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
         const fields = new FormData(event.currentTarget);
         const destinationUrl = parseDestination(String(fields.get('destinationUrl')));
         if (!destinationUrl) return setMessage('有効なHTTPまたはHTTPSのURLを入力してください。');
-        const title = String(fields.get('title')).trim();
-        const description = String(fields.get('description')).trim() || null;
+        const title = String(fields.get('title'));
+        const description = String(fields.get('description'));
         const status = fields.get('status')==='active'?'active':'paused';
         const changes:UpdateLink = {...classification};
         if (destinationUrl!==item.destinationUrl) changes.destinationUrl=destinationUrl;
-        if (title!==item.title) changes.title=title;
-        if (description!==item.description) changes.description=description;
+        // HTML text fields normalize line breaks. Do not write those display
+        // conversions back to the API when only another setting changed.
+        if (title!==item.title.replace(/[\r\n]/g,'')) changes.title=title.trim();
+        if (description!==(item.description ?? '').replace(/\r\n?/g,'\n')) changes.description=description || null;
         if (status!==item.status) changes.status=status;
         for (const [key] of periodFields) {
           const raw=String(fields.get(key));

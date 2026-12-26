@@ -30,7 +30,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     ]});
     const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     const app = createInternalAdminApi(web,binding,secret,getKey);
-    let losePauseResponse=false;
+    let losePatchResponse=false;
     const statuses = [];
     const unexpected = [];
     // Route interception precedes Chromium's Fetch Metadata headers. Use a
@@ -43,8 +43,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
         const response = await app.request(web.origin+req.url,{method:req.method,headers,
           body:chunks.length ? Buffer.concat(chunks) : undefined});
         statuses.push(response.status);
-        if (losePauseResponse && req.method==='PATCH' && response.status===200) {
-          losePauseResponse=false;
+        if (losePatchResponse && req.method==='PATCH' && response.status===200) {
+          losePatchResponse=false;
           res.writeHead(503).end();
           return;
         }
@@ -205,6 +205,12 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await save();
     await original.getByText('期間終了',{exact:true}).waitFor();
     assert.equal((await redirect.fetch(new Request(short),{CORE_DB:binding})).status,410);
+    const preserved=width===320?'':'  行1\r\n行2  ';
+    const {revision}=db.prepare('SELECT revision FROM links WHERE id=?').get(id);
+    const metadata=await patch(id,{description:preserved},{'If-Match':'"sl-'+id+'-v'+revision+'"','Idempotency-Key':'metadata'});
+    assert.equal(metadata.status,200);
+    await page.reload();
+    await original.getByText('期間終了',{exact:true}).waitFor();
     const parent='00000000-0000-7000-8000-000000000010';
     const folder='00000000-0000-7000-8000-000000000011';
     db.prepare("INSERT INTO folders VALUES (?,NULL,'業務','業務',0,0,0)").run(parent);
@@ -229,7 +235,10 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
     const assignment=page.waitForResponse(r=>r.request().method()==='PATCH');
     await save();
-    assert.equal((await assignment).status(),200);
+    const receipt=await assignment;
+    assert.equal(receipt.status(),200);
+    assert.deepEqual(Object.keys(receipt.request().postDataJSON()).sort(),['folderId','tagIds']);
+    assert.equal(db.prepare('SELECT description FROM links WHERE id=?').get(id).description,preserved);
     await dialog.waitFor({state:'hidden'});
     assert.equal(db.prepare('SELECT folder_id FROM links WHERE id=?').get(id).folder_id,folder);
     assert.equal(db.prepare('SELECT count(*) n FROM link_tags WHERE link_id=?').get(id).n,2);
@@ -269,11 +278,56 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await search();
     await page.getByText('現在のページを保存（2件）').waitFor();
     await page.getByRole('checkbox',{name:'このページをすべて選択'}).check();
+    const classify=()=>page.getByRole('button',{name:/選択したリンクを分類/}).click();
+    const selectAll=()=>page.getByRole('checkbox',{name:'このページをすべて選択'}).check();
+    const refresh=()=>dialog.getByRole('button',{name:'一覧を再取得'}).click();
+    const apply=()=>dialog.getByRole('button',{name:'分類を適用'}).click();
+    const operation=dialog.getByRole('combobox',{name:'操作'});
+    const selectedTag=dialog.getByRole('combobox',{name:'対象タグ'});
+    const currentRevision=()=>db.prepare('SELECT revision FROM links WHERE id=?').get(id).revision;
+    const priorAssignment=currentRevision();
+    const tagCount=()=>db.prepare('SELECT count(*) n FROM link_tags').get().n;
+    await classify();
+    await selectedTag.selectOption({label:'共有'});
+    await dialog.getByText('変更対象 1 / 2 件').waitFor();
+    await dialog.getByText(/変更不要/).waitFor();
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    losePatchResponse=true;
+    await apply();
+    await dialog.getByText(/結果未確認/).waitFor();
+    assert.equal(tagCount(),3);
+    assert.ok(await operation.isDisabled());
+    const otherRevision=()=>db.prepare('SELECT revision FROM links WHERE id<>?').get(id).revision;
+    const recorded=otherRevision();
+    await dialog.getByRole('button',{name:'未確認・未実行分を再試行'}).click();
+    await dialog.getByText('分類済み 1 / 1 件').waitFor();
+    assert.equal(currentRevision(),priorAssignment);
+    assert.equal(otherRevision(),recorded);
+    await refresh();
+    await selectAll();
+    await classify();
+    await operation.selectOption('remove');
+    await selectedTag.selectOption({label:'共有'});
+    await apply();
+    await dialog.getByText('分類済み 2 / 2 件').waitFor();
+    assert.equal(tagCount(),1);
+    assert.equal(db.prepare('SELECT name FROM tags t JOIN link_tags lt ON t.id=lt.tag_id WHERE link_id=?').get(id).name,'確認済み');
+    await refresh();
+    await selectAll();
+    await classify();
+    await operation.selectOption('move');
+    await dialog.getByRole('combobox',{name:'移動先'}).selectOption({label:'業務'});
+    await apply();
+    await dialog.getByText('分類済み 2 / 2 件').waitFor();
+    assert.equal(db.prepare('SELECT count(*) n FROM links WHERE folder_id=?').get(parent).n,2);
+    assert.equal(tagCount(),1);
+    await refresh();
+    await selectAll();
     await page.getByRole('button',{name:/選択した公開設定のリンクを停止/}).click();
     const current=db.prepare('SELECT revision FROM links WHERE id=?').get(id);
     const concurrent=await patch(id,{title:'並行編集'},{'If-Match':'"sl-'+id+'-v'+current.revision+'"','Idempotency-Key':'bulk-race'});
     assert.equal(concurrent.status,200);
-    losePauseResponse=true;
+    losePatchResponse=true;
     await dialog.getByRole('button',{name:'停止する'}).click();
     await dialog.getByText(/結果未確認/).waitFor();
     const firstRevision=db.prepare('SELECT revision FROM links WHERE id<>?').get(id).revision;
@@ -320,6 +374,18 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await page.getByLabel('分類名').fill('閲覧用');
     await page.getByRole('button',{name:'タグを作成'}).click();
     await page.getByRole('checkbox',{name:'閲覧用'}).waitFor();
+    await original.getByRole('checkbox').check();
+    const trash=page.getByRole('button',{name:/選択したリンクをゴミ箱に移動/});
+    await trash.click();
+    await dialog.getByRole('button',{name:'キャンセル'}).click();
+    assert.equal(db.prepare('SELECT status FROM links WHERE id=?').get(id).status,'active');
+    await trash.click();
+    await dialog.getByRole('button',{name:'ゴミ箱に移動する'}).click();
+    await dialog.getByText('ゴミ箱に移動済み 1 / 1 件').waitFor();
+    await refresh();
+    await original.waitFor({state:'detached'});
+    assert.equal(db.prepare('SELECT status FROM links WHERE id=?').get(id).status,'deleted');
+    assert.equal(db.prepare('SELECT count(*) n FROM public_urls WHERE link_id=?').get(id).n,1);
     assert.deepEqual(unexpected,[]);
     await context.close();
   }
