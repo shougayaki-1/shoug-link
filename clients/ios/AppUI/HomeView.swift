@@ -1,0 +1,99 @@
+import ShougLinkCore
+import SwiftUI
+
+struct HomeView: View {
+    let client: LinkClient?
+    let browser: @MainActor @Sendable (URL) async throws -> URL
+    let copy: (URL) -> Void
+    @State private var connection: Connection?
+    @State private var busy = false
+    @State private var error = ""
+    @State private var warning = ""
+    @Environment(\.scenePhase) private var scene
+
+    var body: some View {
+        Group {
+            if let client {
+                if connection == .connected {
+                    TabView {
+                        Tab("短縮", systemImage: "link") {
+                            NavigationStack { ComposeView(client: client, copy: copy) }
+                        }
+                        Tab("検索", systemImage: "magnifyingglass") {
+                            NavigationStack { SearchView(client: client, copy: copy) }
+                        }
+                        Tab("接続", systemImage: "person.crop.circle") {
+                            NavigationStack { account(client) }
+                        }
+                    }
+                } else {
+                    NavigationStack { account(client) }
+                }
+            } else {
+                ContentUnavailableView("接続設定がありません", systemImage: "lock.shield",
+                                       description: Text("承認済みの検証版が必要です。"))
+            }
+        }
+        .tint(Color(red: 0.03, green: 0.44, blue: 0.45))
+        .task { await reload() }
+        .onChange(of: scene) { _, value in
+            if value == .active && !busy { Task { await reload() } }
+        }
+    }
+
+    private func account(_ client: LinkClient) -> some View {
+        Form {
+            Section {
+                Label("shoug-link", systemImage: "link.circle.fill").font(.title.bold())
+                Text("検証用のリンク管理に接続します。認証はシステムのブラウザで行います。")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                if connection == .signedOut {
+                    Button("接続する") {
+                        run { try await client.signIn(using: browser) }
+                    }.accessibilityIdentifier("signIn")
+                } else {
+                    if connection == .expired {
+                        Text("認証の有効期限が切れています。更新できない場合はログアウトして再接続してください。")
+                        Button("接続を更新") { run { try await client.restoreConnection() } }
+                            .accessibilityIdentifier("renew")
+                    }
+                    if connection == .connected {
+                        Label("接続済み", systemImage: "checkmark.circle")
+                        Link("管理画面を開く", destination: PublicClient.origin)
+                    }
+                    if connection != nil || !error.isEmpty {
+                        Button("ログアウト", role: .destructive) {
+                            run {
+                                let revoked = try await client.signOut()
+                                if !revoked { warning = "端末から削除しました。サーバーでの失効は未確認です。" }
+                            }
+                        }.accessibilityIdentifier("signOut")
+                    }
+                }
+                if busy { ProgressView("処理中") }
+                if !error.isEmpty { Label(error, systemImage: "exclamationmark.triangle") }
+                if !warning.isEmpty { Text(warning) }
+            }.disabled(busy)
+        }.navigationTitle("接続")
+    }
+
+    private func reload() async {
+        do { connection = try await client?.connection() }
+        catch { connection = nil; self.error = LinkError.message(error) }
+    }
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        error = ""
+        warning = ""
+        Task {
+            do { try await action() }
+            catch { self.error = LinkError.message(error) }
+            await reload()
+            busy = false
+        }
+    }
+}
