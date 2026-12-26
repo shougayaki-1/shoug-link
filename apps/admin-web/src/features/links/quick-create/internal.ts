@@ -8,20 +8,28 @@ const options = {
 const json = (response: Response) =>
   response.headers.get('content-type')?.split(';')[0]?.trim() === 'application/json';
 
-export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey}) => {
+export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST', key: string,
+                                  body?: object, etag?: string) {
+  if (!/^\/internal\/api\/links(?:\/[a-f0-9-]{36}(?:\/restore)?)?$/.test(path)) throw Error('Invalid route');
   const signal = AbortSignal.timeout(15000);
   const headers = {'X-Shoug-Web':'1'};
   const csrf = await fetch('/internal/api/csrf',{...options,headers,signal});
-  if (csrf.status === 401 || csrf.status === 403) return {kind:'rejected',reason:'auth'};
-  if (csrf.status !== 200 || !json(csrf)) return {kind:'unknown'};
+  if (csrf.status !== 200 || !json(csrf)) return {sent:false,response:csrf};
   const {token} = await csrf.json();
-  if (typeof token !== 'string' || !/^\d{10}\.[0-9a-f]{64}$/.test(token)) return {kind:'unknown'};
-
-  const response = await fetch('/internal/api/links',{
-    ...options, signal, method:'POST',
-    headers:{...headers,'Content-Type':'application/json','X-CSRF-Token':token,'Idempotency-Key':idempotencyKey},
-    body:JSON.stringify({destinationUrl}),
+  if (typeof token !== 'string' || !/^\d{10}\.[0-9a-f]{64}$/.test(token)) throw Error('Invalid CSRF response');
+  const response = await fetch(path,{
+    ...options, signal, method,
+    headers:{...headers,'X-CSRF-Token':token,'Idempotency-Key':key,
+      ...(body && {'Content-Type':'application/json'}), ...(etag && {'If-Match':etag})},
+    body:JSON.stringify(body),
   });
+  return {sent:true,response};
+}
+
+export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey}) => {
+  const {sent,response} = await webMutation('/internal/api/links','POST',idempotencyKey,{destinationUrl});
+  if (!sent) return response.status === 401 || response.status === 403
+    ? {kind:'rejected',reason:'auth'} : {kind:'unknown'};
   if (response.status === 201 && json(response)) {
     const link = await response.json();
     const shortUrl = parseShortUrl(link.shortUrl);

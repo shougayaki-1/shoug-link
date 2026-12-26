@@ -1,0 +1,133 @@
+import { LinkHistory } from './history/LinkHistory.tsx';
+import { useRef, useState } from 'react';
+import Alert from '@mui/material/Alert';
+import Button from '@mui/material/Button';
+import Dialog from '@mui/material/Dialog';
+import DialogActions from '@mui/material/DialogActions';
+import DialogContent from '@mui/material/DialogContent';
+import DialogTitle from '@mui/material/DialogTitle';
+import Stack from '@mui/material/Stack';
+import TextField from '@mui/material/TextField';
+import Typography from '@mui/material/Typography';
+import { detailedLink, type UpdateLink } from '@shoug-link/admin-contract/links';
+import { webMutation } from './quick-create/internal.ts';
+import { parseDestination } from './quick-create/model.ts';
+import type { ListItem } from './list/model.ts';
+
+type Action = 'edit'|'delete'|'restore';
+const labels = {edit:'編集',delete:'ゴミ箱に移動',restore:'復元'};
+
+export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
+  const [history,setHistory] = useState(false);
+  const [action,setAction] = useState<Action|null>(null);
+  const [message,setMessage] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [stale,setStale] = useState(false);
+  const pending = useRef<{key:string;intent:string}|null>(null);
+  const sending = useRef(false);
+
+  async function save(op:Action, body?:UpdateLink) {
+    if (sending.current || stale) return;
+    const intent = JSON.stringify([item.etag,op,body]);
+    if (pending.current && pending.current.intent !== intent) {
+      setMessage('直前の変更結果が不明です。一覧を再取得して確認してください。');
+      setStale(true);
+      return;
+    }
+    sending.current = true;
+    setBusy(true);
+    try {
+      pending.current ??= {key:crypto.randomUUID(),intent};
+      const path = '/internal/api/links/'+item.id+(op==='restore'?'/restore':'');
+      const {sent,response} = await webMutation(path,op==='edit'?'PATCH':op==='delete'?'DELETE':'POST',
+        pending.current.key,body,item.etag);
+      if (!sent || [401,403].includes(response.status)) {
+        setMessage('ログイン状態と操作権限を確認し、一覧を再取得してください。');
+        setStale(true);
+        return;
+      }
+      if ([404,409,412].includes(response.status)) {
+        setMessage('別の変更があるため保存できません。一覧を再取得して最新の内容を確認してください。');
+        setStale(true);
+        return;
+      }
+      if (response.status===422) {
+        pending.current = null;
+        setMessage('指定した設定を適用できません。転送先やドメインを確認してください。');
+        return;
+      }
+      if (response.status!==200) throw Error();
+      const result = detailedLink.parse(await response.json());
+      if (result.id!==item.id || result.revision!==item.revision+1) throw Error();
+      pending.current = null;
+      setAction(null);
+      reload();
+    } catch {
+      setMessage('変更結果を確認できません。同じ内容で再試行するか、一覧を再取得してください。');
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+
+  function close() {
+    if (busy) return;
+    setAction(null);
+    setMessage('');
+    if (pending.current || stale) reload();
+  }
+
+  return <>
+    {item.status==='deleted'
+      ? <Button onClick={()=>setAction('restore')}>復元</Button>
+      : <><Button onClick={()=>setAction('edit')}>編集</Button>
+        <Button color="error" onClick={()=>setAction('delete')}>ゴミ箱に移動</Button></>}
+    <Button onClick={()=>setHistory(true)}>履歴</Button>
+    <Dialog open={history} onClose={()=>setHistory(false)} fullWidth maxWidth="md" aria-label="変更履歴">
+      <DialogContent>{history && <LinkHistory linkId={item.id} />}</DialogContent>
+      <DialogActions><Button onClick={()=>setHistory(false)}>閉じる</Button></DialogActions>
+    </Dialog>
+    <Dialog open={action!==null} onClose={close} fullWidth maxWidth="sm" aria-labelledby="edit-title">
+      <DialogTitle id="edit-title">{action && labels[action]}</DialogTitle>
+      <form onSubmit={event=>{
+        event.preventDefault();
+        if (!action) return;
+        if (action!=='edit') return void save(action);
+        const fields = new FormData(event.currentTarget);
+        const destinationUrl = parseDestination(String(fields.get('destinationUrl')));
+        if (!destinationUrl) return setMessage('有効なHTTPまたはHTTPSのURLを入力してください。');
+        const title = String(fields.get('title')).trim();
+        const description = String(fields.get('description')).trim() || null;
+        const status = fields.get('status')==='active'?'active':'paused';
+        const changes:UpdateLink = {};
+        if (destinationUrl!==item.destinationUrl) changes.destinationUrl=destinationUrl;
+        if (title!==item.title) changes.title=title;
+        if (description!==item.description) changes.description=description;
+        if (status!==item.status) changes.status=status;
+        if (!Object.keys(changes).length) return setMessage('変更はありません。');
+        void save('edit',changes);
+      }}>
+        <DialogContent dividers>
+          <Stack spacing={2}>
+            <Typography sx={{overflowWrap:'anywhere'}}>{item.shortUrl}</Typography>
+            {action==='edit' ? <>
+              <TextField name="title" label="タイトル" defaultValue={item.title} disabled={busy} />
+              <TextField name="destinationUrl" label="転送先URL" required defaultValue={item.destinationUrl} disabled={busy} />
+              <TextField name="description" label="説明" multiline defaultValue={item.description ?? ''} disabled={busy} />
+              <label>公開状態　<select name="status" defaultValue={item.status} disabled={busy} style={{minHeight:48,font:'inherit'}}>
+                <option value="active">公開中</option><option value="paused">停止中</option>
+              </select></label>
+            </> : <Typography>{action==='delete'?'転送を停止し、ゴミ箱に移動します。短縮URLは引き続き予約されます。':
+              '削除前の状態に戻します。公開中だった場合は転送も再開します。'}</Typography>}
+            {message && <Alert severity="warning">{message}</Alert>}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{flexWrap:'wrap'}}>
+          <Button disabled={busy} onClick={close}>{stale||pending.current?'一覧を再取得':'キャンセル'}</Button>
+          {!stale && action && <Button disabled={busy} type="submit" variant="contained"
+            color={action==='delete'?'error':'primary'}>{action==='edit'?'保存':labels[action]}</Button>}
+        </DialogActions>
+      </form>
+    </Dialog>
+  </>;
+}

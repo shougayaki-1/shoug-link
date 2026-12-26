@@ -24,7 +24,9 @@ test('isolated web build → signed session → SQLite → public redirect', asy
   const web = {...config,audience:'b'.repeat(64)};
   const jwt = await signed({audience:web.audience});
   for (const width of [1280,320]) {
-    const {binding,db} = setup(t);
+    const {binding,db,patch} = setup(t,{permissions:[
+      'links:read','links:create','links:update','links:delete','links:restore',
+    ]});
     const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     const app = createInternalAdminApi(web,binding,secret,getKey);
     const statuses = [];
@@ -69,17 +71,54 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(web.origin);
+    await page.getByText("まだリンクがありません。").waitFor();
     const destination = 'https://destination.test/article?keep=1#part';
     await page.getByRole('textbox',{name:'リンク先URL'}).fill(destination);
     await page.getByRole('button',{name:'短縮する'}).click();
     await page.getByText(/短縮URLを作成しました|確認できません|ログインが必要/).first().waitFor();
-    assert.deepEqual(statuses,[200,201]);
+    const row = page.getByRole('listitem').filter({hasText:'short.test/'});
+    await row.waitFor();
+    assert.deepEqual(statuses,[200,200,201,200]);
     const short = await page.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue();
     assert.match(short,/^https:\/\/short\.test\/[a-z0-9]{6}$/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM links').get().n,1);
     const response = await redirect.fetch(new Request(short+'?drop=1'),{CORE_DB:binding});
     assert.equal(response.status,302);
     assert.equal(response.headers.get('Location'),destination);
+    const dialog = page.getByRole('dialog');
+    const edit = () => row.getByRole('button',{name:'編集',exact:true}).click();
+    const save = () => dialog.getByRole('button',{name:'保存'}).click();
+    await edit();
+    await dialog.getByRole('textbox',{name:'タイトル'}).fill('試験用');
+    await dialog.locator('select').selectOption('paused');
+    await save();
+    await row.getByText('試験用',{exact:true}).waitFor();
+    assert.equal((await redirect.fetch(new Request(short),{CORE_DB:binding})).status,410);
+    await row.getByRole('button',{name:'履歴'}).click();
+    await dialog.getByText('変更された項目 2 件').waitFor();
+    await dialog.getByText('試験用',{exact:true}).waitFor();
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await dialog.getByRole('button',{name:'閉じる'}).click();
+    await edit();
+    const {id} = db.prepare('SELECT id FROM links').get();
+    const race = await patch(id,{title:'別の変更'},{'If-Match':'"sl-'+id+'-v2"'});
+    assert.equal(race.status,200);
+    await dialog.getByRole('textbox',{name:'タイトル'}).fill('古い編集');
+    await save();
+    await dialog.getByText(/別の変更があるため/).waitFor();
+    await dialog.getByRole('button',{name:'一覧を再取得'}).click();
+    await row.getByText('別の変更',{exact:true}).waitFor();
+    const confirm = async name=>{
+      await row.getByRole('button',{name,exact:true}).click();
+      await dialog.getByRole('button',{name,exact:true}).click();
+      await row.waitFor({state:'detached'});
+    };
+    await confirm('ゴミ箱に移動');
+    await page.getByRole('combobox',{name:'状態'}).selectOption('deleted');
+    await page.getByRole('button',{name:'検索',exact:true}).click();
+    await confirm('復元');
+    await page.getByText('条件に合うリンクがありません。').waitFor();
+    assert.deepEqual({...db.prepare('SELECT status,revision FROM links').get()},{status:'paused',revision:5});
     assert.deepEqual(unexpected,[]);
     await context.close();
   }

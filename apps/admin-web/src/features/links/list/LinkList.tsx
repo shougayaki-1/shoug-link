@@ -1,3 +1,4 @@
+import { LinkEditor } from '../LinkEditor.tsx';
 import { useEffect, useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -13,7 +14,7 @@ import { fromLocation, isStatus, listError, saveFilters, validSearch,
 type Clipboard = (text: string) => Promise<void>;
 const labels = { active: '公開中', paused: '停止中', deleted: '削除済み' };
 
-function LinkRow({ item, writeClipboard }: { item: ListItem; writeClipboard?: Clipboard }) {
+function LinkRow({ item, writeClipboard, reload }: { reload:()=>void; item: ListItem; writeClipboard?: Clipboard }) {
   const [message, setMessage] = useState('');
   const url = useRef<HTMLSpanElement>(null);
 
@@ -30,7 +31,7 @@ function LinkRow({ item, writeClipboard }: { item: ListItem; writeClipboard?: Cl
 
   return (
     <Box component="li" sx={{ py: 2, display: 'grid', alignItems: 'center', gap: 1.5,
-      gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) auto' },
+      gridTemplateColumns: 'minmax(0, 1fr)',
       '& + li': { borderTop: 1, borderColor: 'divider' } }}>
       <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
         <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
@@ -47,8 +48,9 @@ function LinkRow({ item, writeClipboard }: { item: ListItem; writeClipboard?: Cl
           転送先　{item.destinationUrl.split(/[?#]/, 1)[0]}
         </Typography>
       </Box>
-      <Box>
-        <Button variant="outlined" onClick={copy} aria-label={item.shortUrl + ' をコピー'}>コピー</Button>
+      <Box sx={{display:'flex',alignItems:'center',flexWrap:'wrap',gap:0.5}}>
+        <Button variant="outlined"  onClick={copy} aria-label={item.shortUrl + ' をコピー'}>コピー</Button>
+        {import.meta.env.VITE_WEB_API_ENABLED === 'true' && <LinkEditor item={item} reload={reload} />}
         <Typography role="status" variant="body2">{message}</Typography>
       </Box>
     </Box>
@@ -144,7 +146,7 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
           </Typography>
           <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0 }}>
             {page.items.map(item =>
-              <LinkRow key={item.id} item={item} writeClipboard={writeClipboard} />)}
+              <LinkRow key={item.id} item={item} writeClipboard={writeClipboard} reload={()=>setFilters({...filters})} />)}
           </Box>
         </>
       )}

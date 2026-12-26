@@ -18,3 +18,9 @@ develop a94e039 から派生した #35〜#38 と追加の #39〜#42 を codex/sl
 pnpm check（78件）の後、OpenSSL 3 と Playwright Chromium がある環境で `pnpm --filter @shoug-link/admin-web test:browser` を実行。Chromium 16ケース成功（親テストを含む出力は17）。幅1280と320で、Web有効のメモリー内ビルドから合成セッション・CSRF取得・作成・SQLite保存・公開Workerの302まで確認。転送先の元クエリとフラグメントが保たれ、追加クエリは破棄された。
 
 APIのHTTP要求はループバックHTTPSで受け、OriginやFetch Metadataはブラウザー生成値を検証。証明書は試験プロセスで一時生成し、その公開鍵だけを試験ブラウザーで許可。Accessエッジが渡すJWTは合成鍵で署名。実際のctx.access、クラウドのCookie転送、TLS配備、D1は検証対象外。配備設定の変更なし。
+
+## 一覧・編集と履歴の統合（#6・#7・#10）
+
+#48 と #49 を Web セッション経路に接続。pnpm check 79件、Chromium の test:browser は親を含め22件成功。幅320・1280で作成後の一覧、停止、履歴の2項目差分、別更新による保存競合と再取得、ゴミ箱移動、復元後の停止状態と版番号をローカルHTTPSと合成署名、SQLiteで確認。検索条件は q と status をURLに保持し、URL記号を含む検索とページカーソルは履歴に書き込まない。末尾の複数ドットで自ドメインを登録できる不一致も修正。
+
+実Access・実D1・実機は検証待ち。Webは既定OFF。次は過去版の復元と複製。ゴミ箱からの復元と区別し、認可、既存URL、利用回数、認証情報を保護する。
