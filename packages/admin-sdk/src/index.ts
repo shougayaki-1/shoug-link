@@ -1,3 +1,4 @@
+import { isAccessToken } from '@shoug-link/admin-contract/oauth';
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
 import {
   createFolderInput, createTagInput, folder, tag,
@@ -118,7 +119,7 @@ export function createAdminClient(options: AdminOptions) {
           token = await accessToken();
         } while (generation !== started || refreshing);
 
-        if (typeof token !== 'string' || !/^[A-Za-z0-9._~+/=-]{1,8192}$/.test(token)) throw Error();
+        if (!isAccessToken(token)) throw Error();
         headers.set('Authorization', 'Bearer ' + token);
       } catch {
         throw new AdminApiError({ kind: 'authentication' });
