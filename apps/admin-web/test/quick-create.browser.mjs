@@ -115,6 +115,69 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     });
   }
 
+  for (const width of [320, 900, 1280]) {
+    await t.test('list navigation, copy and create refresh at ' + width, async sub => {
+      const page = await pageFor(sub, { viewport: { width, height: 780 } }, 'list');
+      page.setDefaultTimeout(4000);
+      const list = page.getByRole('region', { name: 'リンク一覧' });
+      await list.getByText('最初のリンク').waitFor();
+      assert.doesNotMatch(await list.innerText(), /token=|#private/);
+      await list.getByRole('button', { name: 'https://short.test/one をコピー' }).click();
+      await list.getByText('コピーしました。').waitFor();
+      assert.equal(await page.evaluate(() => window.quickCreateFixture.clipboard), 'https://short.test/one');
+      await list.getByRole('searchbox').fill('検索語');
+      await list.getByLabel('状態').selectOption('paused');
+      await list.getByRole('button', { name: '検索' }).click();
+      await list.getByText('検索語').waitFor();
+      assert.equal(new URL(page.url()).searchParams.get('q'), '検索語');
+      assert.equal(new URL(page.url()).searchParams.get('status'), 'paused');
+      await list.getByRole('button', { name: '次へ' }).click();
+      await list.getByText('次のリンク').waitFor();
+      assert.deepEqual(await page.evaluate(() => window.listFixture.queries.at(-1)),
+        { q: '検索語', status: 'paused', cursor: 'synthetic-cursor' });
+      assert.ok(!page.url().includes('synthetic-cursor'));
+      await list.getByRole('button', { name: '前へ' }).click();
+      await list.getByText('検索語').waitFor();
+      await page.goBack();
+      await list.getByText('最初のリンク').waitFor();
+      await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+      await page.getByRole('button', { name: '短縮する' }).click();
+      await list.getByText('新しいリンク').waitFor();
+      await page.getByText('短縮URLを作成しました').waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    });
+  }
+
+  await t.test('list rejects stale responses, redacts errors and distinguishes empty results', async sub => {
+    const page = await pageFor(sub, { viewport: { width: 320, height: 750 } }, 'list');
+    page.setDefaultTimeout(4000);
+    const list = page.getByRole('region', { name: 'リンク一覧' });
+    async function search(value) {
+      const input = list.getByRole('searchbox');
+      await input.fill(value);
+      await input.press('Enter');
+    }
+    await search('遅い');
+    await list.getByText('読み込み中…').waitFor();
+    await search('空');
+    await list.getByText('条件に合うリンクがありません。').waitFor();
+    await page.evaluate(() => window.listFixture.finish());
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await list.getByRole('listitem').count(), 0);
+    await search('失敗');
+    await list.getByText('リンクを閲覧する権限がありません。').waitFor();
+    assert.doesNotMatch(await list.innerText(), /hidden sample|条件に合う/);
+    await list.getByRole('button', { name: '再試行' }).click();
+    await list.getByText('失敗', { exact: true }).waitFor();
+    await search('https://target.test/?token=hidden');
+    await list.getByRole('heading', { name: 'https://target.test/?token=hidden' }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.has('q'), false);
+    await search('a'.repeat(257));
+    await list.getByText(/256文字以内/).waitFor();
+    assert.equal(await page.evaluate(() => window.listFixture.queries.at(-1).q), 'https://target.test/?token=hidden');
+  });
+
   await t.test('system changes, manual override and reload only persist the theme', async sub => {
     const page = await pageFor(sub, { viewport: { width: 320, height: 650 }, colorScheme: 'light' });
     const picker = page.getByRole('combobox', { name: '外観' });

@@ -1,3 +1,4 @@
+import { listFixture, listLinks } from './list.tsx';
 import { internalCreate } from '../../src/features/links/quick-create/internal.ts';
 import { createRoot } from 'react-dom/client';
 import { AdminApp } from '../../src/AdminApp.tsx';
@@ -14,6 +15,7 @@ const shortUrl = 'https://short.test/test-id';
 async function createLink(input: CreateInput): Promise<CreateOutcome> {
   if (scenario === 'web') return internalCreate(input);
   fixture.calls.push(input);
+  if (scenario === 'list') listFixture.created = true;
   if (scenario === 'slow') await new Promise(resolve => setTimeout(resolve, 180));
   if (scenario === 'unknown' && fixture.calls.length === 1) return { kind: 'unknown' };
   if (scenario === 'interleaved') {
@@ -38,4 +40,5 @@ async function writeClipboard(text: string) {
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Fixture root missing');
-createRoot(root).render(<AdminApp createLink={createLink} writeClipboard={writeClipboard} />);
+Object.defineProperty(window, 'listFixture', { value: listFixture });
+createRoot(root).render(<AdminApp listLinks={scenario === 'list' ? listLinks : undefined} createLink={createLink} writeClipboard={writeClipboard} />);

@@ -1,0 +1,160 @@
+import { useEffect, useRef, useState } from 'react';
+import Alert from '@mui/material/Alert';
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import Chip from '@mui/material/Chip';
+import Paper from '@mui/material/Paper';
+import Stack from '@mui/material/Stack';
+import TextField from '@mui/material/TextField';
+import Typography from '@mui/material/Typography';
+import { fromLocation, isStatus, listError, saveFilters, validSearch,
+  type ListItem, type ListLinks, type ListPage, type ListQuery } from './model.ts';
+
+type Clipboard = (text: string) => Promise<void>;
+const labels = { active: '公開中', paused: '停止中', deleted: '削除済み' };
+
+function LinkRow({ item, writeClipboard }: { item: ListItem; writeClipboard?: Clipboard }) {
+  const [message, setMessage] = useState('');
+  const url = useRef<HTMLSpanElement>(null);
+
+  async function copy() {
+    try {
+      if (writeClipboard) await writeClipboard(item.shortUrl);
+      else await navigator.clipboard.writeText(item.shortUrl);
+      setMessage('コピーしました。');
+    } catch {
+      if (url.current) window.getSelection()?.selectAllChildren(url.current);
+      setMessage('短縮URLを選択してコピーしてください。');
+    }
+  }
+
+  return (
+    <Box component="li" sx={{ py: 2, display: 'grid', alignItems: 'center', gap: 1.5,
+      gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) auto' },
+      '& + li': { borderTop: 1, borderColor: 'divider' } }}>
+      <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+        <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
+          <Chip size="small" label={labels[item.status]} color={item.status === 'active' ? 'primary' : 'default'} />
+          <Typography component="h3" sx={{ fontSize: '1rem', fontWeight: 650 }}>
+            {item.title || '無題'}
+          </Typography>
+        </Stack>
+        <Typography component="span" ref={url} dir="ltr"
+          sx={{ display: 'block', my: 0.5, fontFamily: 'monospace', userSelect: 'all' }}>
+          {item.shortUrl}
+        </Typography>
+        <Typography variant="body2" color="text.secondary" noWrap>
+          転送先　{item.destinationUrl.split(/[?#]/, 1)[0]}
+        </Typography>
+      </Box>
+      <Box>
+        <Button variant="outlined" onClick={copy} aria-label={item.shortUrl + ' をコピー'}>コピー</Button>
+        <Typography role="status" variant="body2">{message}</Typography>
+      </Box>
+    </Box>
+  );
+}
+
+type Props = { generation: number; listLinks: ListLinks; writeClipboard?: Clipboard };
+
+export function LinkList({ generation, listLinks, writeClipboard }: Props) {
+  const [filters, setFilters] = useState<ListQuery>(fromLocation);
+  const [draft, setDraft] = useState(filters);
+  const [pagination, setPagination] = useState({ generation, cursors: [] as string[] });
+  const { cursors } = pagination;
+  function setCursors(next: string[]) {
+    setPagination({ generation, cursors: next });
+  }
+  // After creating a link, refresh page one without clearing any search draft.
+  if (generation !== pagination.generation) setCursors([]);
+  const [page, setPage] = useState<ListPage | null>(null);
+  const [failure, setFailure] = useState('');
+  const heading = useRef<HTMLHeadingElement>(null);
+  const invalid = !validSearch(draft.q ?? '');
+
+  function reset(next: ListQuery) {
+    setDraft(next);
+    setFilters(next);
+    setCursors([]);
+  }
+
+  useEffect(() => {
+    const restore = () => reset(fromLocation());
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, []);
+
+  useEffect(() => {
+    let current = true;
+    setPage(null);
+    setFailure('');
+    const cursor = cursors.at(-1);
+    listLinks({ ...filters, ...(cursor && { cursor }) }).then(
+      result => { if (current) setPage(result); },
+      error => { if (current) setFailure(listError(error)); },
+    );
+    return () => { current = false; };
+  }, [listLinks, filters, cursors]);
+
+  function changePage(next: string[]) {
+    setCursors(next);
+    heading.current?.focus();
+    heading.current?.scrollIntoView({ block: 'start' });
+  }
+
+  return (
+    <Paper component="section" aria-labelledby="link-list" elevation={0}
+      sx={{ p: { xs: 2.5, sm: 4 }, border: 1, borderColor: 'divider', borderRadius: 5 }}>
+      <Typography id="link-list" variant="h5" component="h2" tabIndex={-1} ref={heading}
+        sx={{ mb: 2, fontWeight: 700 }}>リンク一覧</Typography>
+      <Box component="form" aria-label="リンクの検索" onSubmit={event => {
+        event.preventDefault();
+        if (invalid) return;
+        const q = draft.q?.trim();
+        const next = { ...(q && { q }), ...(draft.status && { status: draft.status }) };
+        saveFilters(next);
+        reset(next);
+      }} sx={{ display: 'grid', gap: 1.5, alignItems: 'start',
+        gridTemplateColumns: { xs: '1fr auto', sm: '1fr auto auto' } }}>
+        <TextField type="search" label="リンクを検索" autoComplete="off" value={draft.q ?? ''}
+          helperText={invalid ? '制御文字を除き256文字以内で入力してください。' : 'タイトル・短縮名・転送先'}
+          error={invalid} sx={{ gridColumn: { xs: '1 / -1', sm: 'auto' }, minWidth: 0 }}
+          onChange={event => setDraft({ ...draft, q: event.target.value })} />
+        <Box component="select" aria-label="状態" value={draft.status ?? ''}
+          onChange={event => {
+            const value = event.target.value;
+            setDraft({ ...draft, status: isStatus(value) ? value : undefined });
+          }}
+          sx={{ height: 56, px: 1, minWidth: 0, font: 'inherit', border: 1, borderRadius: 1,
+            bgcolor: 'background.paper', color: 'text.primary', borderColor: 'divider' }}>
+          <option value="">公開・停止</option>
+          {Object.entries(labels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
+        </Box>
+        <Button type="submit" variant="contained" sx={{ mt: 0.5 }}>検索</Button>
+      </Box>
+      {failure ? (
+        <Alert severity="error" sx={{ mt: 2 }} action={
+          <Button color="inherit" onClick={() => setFilters({ ...filters })}>再試行</Button>
+        }>{failure}</Alert>
+      ) : !page ? <Typography role="status" sx={{ mt: 2 }}>読み込み中…</Typography> : (
+        <>
+          <Typography role="status" variant="body2" color="text.secondary" sx={{ mt: 2 }}>
+            {page.items.length ? `${cursors.length + 1}ページ目・${page.items.length}件（新しい順）`
+              : filters.q || filters.status || cursors.length ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}
+          </Typography>
+          <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0 }}>
+            {page.items.map(item =>
+              <LinkRow key={item.id} item={item} writeClipboard={writeClipboard} />)}
+          </Box>
+        </>
+      )}
+      {(cursors.length > 0 || page?.nextCursor) && (
+        <Stack component="nav" aria-label="一覧のページ" direction="row" sx={{ justifyContent: 'space-between', mt: 2 }}>
+          <Button disabled={!cursors.length} onClick={() => changePage(cursors.slice(0, -1))}>前へ</Button>
+          <Button disabled={!page?.nextCursor}
+            onClick={() => page?.nextCursor && changePage([...cursors, page.nextCursor])}>次へ</Button>
+        </Stack>
+      )}
+    </Paper>
+  );
+}

@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { LinkList } from './features/links/list/LinkList.tsx';
+import type { ListLinks } from './features/links/list/model.ts';
 import Box from '@mui/material/Box';
 import CssBaseline from '@mui/material/CssBaseline';
 import Container from '@mui/material/Container';
@@ -54,9 +57,16 @@ function ThemePicker() {
   );
 }
 
-type Props = { createLink?: CreateLink; writeClipboard?: (text: string) => Promise<void> };
+type Props = { listLinks?: ListLinks; createLink?: CreateLink; writeClipboard?: (text: string) => Promise<void> };
 
-export function AdminApp(props: Props) {
+export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
+  const [generation, setGeneration] = useState(0);
+  const create: CreateLink | undefined = createLink && (async input => {
+    const result = await createLink(input);
+    if (result.kind === 'created') setGeneration(value => value + 1);
+    return result;
+  });
+
   return (
     <ThemeProvider theme={theme} defaultMode="system" modeStorageKey="shoug-link-theme">
       <CssBaseline />
@@ -66,8 +76,12 @@ export function AdminApp(props: Props) {
           <ThemePicker />
         </Container>
       </Box>
-      <Container component="main" maxWidth="sm" sx={{ py: { xs: 3, sm: 7 } }}>
-        <QuickCreate {...props} />
+      <Container component="main" maxWidth={listLinks ? 'lg' : 'sm'} sx={{ py: { xs: 3, sm: 7 },
+        display: 'grid', gap: 3, alignItems: 'start',
+        gridTemplateColumns: listLinks ? { xs: 'minmax(0, 1fr)', md: 'minmax(0, 2fr) minmax(0, 3fr)' } : 'minmax(0, 1fr)',
+      }}>
+        <QuickCreate createLink={create} writeClipboard={writeClipboard} />
+        {listLinks && <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard} />}
       </Container>
     </ThemeProvider>
   );
