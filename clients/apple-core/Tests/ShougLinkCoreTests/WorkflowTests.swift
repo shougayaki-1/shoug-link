@@ -13,7 +13,7 @@ private let body = """
 {"id":"\(id)","shortUrl":"https://short.test/example","slug":"example","destinationUrl":"https://site.test/path?private",
  "status":"active","revision":1,"createdAt":"2026-12-12T00:00:00.000Z"}
 """
-private let authorization = #"{"access_token":"next","refresh_token":"rotated","token_type":"Bearer","expires_in":900}"#
+private let authorization = #"{"access_token":"oauth:next","refresh_token":"rotated","token_type":"Bearer","expires_in":900}"#
 private func json(_ text: String, status: Int = 200) -> Reply {
     Reply(status: status, contentType: "application/json; charset=utf-8", data: Data(text.utf8), etag: "\"sl-\(id)-v1\"")
 }
@@ -75,6 +75,18 @@ private actor Fixture: HTTPTransport {
     #expect(credential().shared.refresh == nil)
 }
 
+@Test func managedOpaqueTokensAreBounded() {
+    func accepted(_ value: String) -> Bool {
+        Credentials(access: value, refresh: nil, expires: Date().addingTimeInterval(600)).valid
+    }
+    let longest = "oauth:" + String(repeating: "x", count: 8186)
+    #expect(accepted(longest))
+    #expect(accepted("test.unprefixed"))
+    for bad in ["", "oauth:", "OAuth:x", "other:x", "oauth:a:b", "oauth: x", "oauth:x\r\n", longest + "x"] {
+        #expect(!accepted(bad))
+    }
+}
+
 @Test func callbackExactness() throws {
     let profile = try PublicClient(metadata)
     let flow = try Authorization(client: profile)
@@ -93,6 +105,29 @@ private actor Fixture: HTTPTransport {
     for bad in [good + "&code=x",good + "&state=x",good + "&iss=other",good + "#x",good + "&error=denied",
                 good.replacingOccurrences(of: flow.state, with: "bad"),good.replacingOccurrences(of: "/callback", with: "/other")] {
         #expect(throws: LinkError.callback) { try flow.exchange(URL(string: bad)!) }
+    }
+}
+
+@Test func macOSHasItsOwnCallbackAndPrivateStore() throws {
+    let desktop = try PublicClient(metadata, application: .macOS)
+    let phone = try PublicClient(metadata)
+    #expect(desktop.account != phone.account)
+    #expect(desktop.callback == "org.shoug.link.macos.staging:/oauth/callback")
+    #expect(phone.callback == "org.shoug.link.staging:/oauth/callback")
+    #expect(throws: LinkError.unconfigured) {
+        try KeychainStore(profile: desktop, role: .extensionReader, teamPrefix: "SYNTHETIC1.")
+    }
+    // Construct the descriptors without opening a real Keychain.
+    _ = try KeychainStore(profile: desktop, role: .app, teamPrefix: "SYNTHETIC1.")
+    _ = try KeychainStore(profile: phone, role: .extensionReader, teamPrefix: "SYNTHETIC1.")
+    for (expected, other) in [(desktop,phone),(phone,desktop)] {
+        let flow = try Authorization(client: expected)
+        let values = URLComponents(url: flow.url, resolvingAgainstBaseURL: false)?.queryItems
+        #expect(values?.first(where: { $0.name == "redirect_uri" })?.value == expected.callback)
+        let suffix = "?state=\(flow.state)&code=synthetic"
+        let grant = try flow.exchange(URL(string: expected.callback + suffix)!)
+        #expect(grant["redirect_uri"] == expected.callback)
+        #expect(throws: LinkError.callback) { try flow.exchange(URL(string: other.callback + suffix)!) }
     }
 }
 
@@ -119,7 +154,7 @@ private actor Fixture: HTTPTransport {
             return json("{}")
         }
         #expect(request.url?.host == PublicClient.origin.host)
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer next")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer oauth:next")
         if request.httpMethod == "POST" { return json(body, status: 201) }
         if request.url?.lastPathComponent == id { return json(body) }
         #expect(request.url!.absoluteString.contains("q=a%2Bb%20%26c"))

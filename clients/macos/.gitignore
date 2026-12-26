@@ -1,0 +1,6 @@
+xcuserdata/
+DerivedData/
+*.xcuserstate
+*.xcresult/
+.swiftpm/
+.build/
