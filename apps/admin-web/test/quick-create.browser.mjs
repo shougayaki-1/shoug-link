@@ -115,6 +115,57 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     });
   }
 
+  for (const width of [320,1280]) {
+    await t.test('a logo on an existing link decodes locally at '+width, async sub=>{
+      const page=await pageFor(sub,{viewport:{width,height:800}},'list');
+      page.setDefaultTimeout(6000);
+      await page.getByRole('button',{name:'https://short.test/one のQRコード'}).click();
+      const dialog=page.getByRole('dialog',{name:'QRコード'});
+      await dialog.getByRole('button',{name:'カード'}).click();
+      await dialog.getByRole('button',{name:/背景色・余白/}).click();
+      const file=dialog.locator('input[type=file]');
+      await file.setInputFiles({ name:'invalid.png', mimeType:'image/png',buffer:Buffer.from('<svg onload="bad"/>') });
+      await dialog.getByText(/この画像は使用できません/).waitFor();
+      const pixels = width===320 ? 256 : 1024;
+      await dialog.getByLabel('保存サイズ').selectOption(String(pixels));
+      await dialog.getByLabel('余白').selectOption('8');
+      await dialog.getByLabel('背景色').selectOption('#FFF7E3');
+      await file.setInputFiles(fileURLToPath(new URL('../public/link-180.png',import.meta.url)));
+      await dialog.locator('svg image').waitFor();
+      assert.equal(await dialog.getByLabel('誤り訂正').inputValue(),'H');
+      assert.equal(await dialog.getByLabel('誤り訂正').isDisabled(),true);
+      await dialog.getByText(/短縮URLとの一致を確認/).waitFor();
+      assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+      await page.addScriptTag({path:fileURLToPath(import.meta.resolve('jsqr'))});
+      for(const [ext,type] of [['PNG','image/png'],['SVG','image/svg+xml']]){
+        const saving=page.waitForEvent('download');
+        await dialog.getByRole('button',{name:ext+'で保存'}).click();
+        const bytes=readFileSync(await (await saving).path());
+        if(ext==='SVG'){
+          assert.match(bytes.toString(),/href="data:image\/png;base64,/);
+          assert.doesNotMatch(bytes.toString(),/target\.test|short\.test|link-180|<script|href="https?:/);
+        }
+        const result=await page.evaluate(async src=>{
+          const image=new Image();
+          image.src=src;
+          await image.decode();
+          const canvas=document.createElement('canvas');
+          const w=canvas.width=image.naturalWidth;
+          const h=canvas.height=image.naturalHeight;
+          const ctx=canvas.getContext('2d');
+          ctx.drawImage(image,0,0);
+          const data=ctx.getImageData(0,0,w,h).data;
+          return [w,h,window.jsQR(data,w,h)?.data,...data.slice(0,3)];
+        },'data:'+type+';base64,'+bytes.toString('base64'));
+        assert.deepEqual(result,[pixels,pixels,'https://short.test/one',255,247,227]);
+      }
+      await dialog.getByRole('button',{name:/ロゴを外す/}).click();
+      assert.equal(await dialog.getByLabel('誤り訂正').inputValue(),'Q');
+      await dialog.getByRole('button',{name:'閉じる',exact:true}).click();
+      assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
+    });
+  }
+
   for (const width of [320, 900, 1280]) {
     await t.test('list navigation, copy and create refresh at ' + width, async sub => {
       const page = await pageFor(sub, { viewport: { width, height: 780 } }, 'list');
