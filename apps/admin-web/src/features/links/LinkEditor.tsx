@@ -13,7 +13,7 @@ import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import { link, detailedLink, type UpdateLink } from '@shoug-link/admin-contract/links';
-import { webMutation } from './quick-create/internal.ts';
+import { rulesRestricted, webMutation } from './quick-create/internal.ts';
 import { parseDestination, parseShortUrl } from './quick-create/model.ts';
 import type { ListItem } from './list/model.ts';
 
@@ -62,6 +62,11 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
         setConflict(true);
         setStale(true);
         setMessage('別の変更があるため保存できません。入力内容と保存済みの値を確認してください。一覧を再取得すると入力内容は破棄されます。');
+        return;
+      }
+      if (op === 'version' && await rulesRestricted(response)) {
+        pending.current = null;
+        setMessage('利用上限またはパスワード保護があるため、転送条件を含む履歴は復元できません。現在の設定は変わっていません。');
         return;
       }
       if (op === 'duplicate' && response.status === 409) {

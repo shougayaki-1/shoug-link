@@ -14,7 +14,7 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import { expression,rulesMatch,unconditional,ruleSetFits,rulesInput,rulesView,shadowedRules,type DraftRule } from '@shoug-link/admin-contract/rules';
 import { parseDestination } from '../quick-create/model.ts';
-import { webMutation } from '../quick-create/internal.ts';
+import { rulesRestricted, webMutation } from '../quick-create/internal.ts';
 import type { ListItem } from '../list/model.ts';
 import { Conditions,newPredicate } from './Conditions.tsx';
 import { Simulator } from './Simulator.tsx';
@@ -120,6 +120,9 @@ function Editor({item,close}:{item:ListItem;close:(refresh:boolean)=>void}) {
     try {
       const {sent,response}=await webMutation(path,'PUT',attempt.key,{rules:attempt.rules},item.etag);
       if (sent && response.status===412) return stale();
+      if (!pending && sent && await rulesRestricted(response)) {
+        return setError('利用上限またはパスワード保護があるリンクには転送条件を追加できません。');
+      }
       if (!pending && sent && [413,422].includes(response.status)) {
         return setError('転送先・条件のサイズと短縮用ドメインへのループを確認してください。');
       }

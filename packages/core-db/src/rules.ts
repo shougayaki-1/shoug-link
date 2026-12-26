@@ -7,5 +7,7 @@ export const RULES_JSON = `(SELECT json_group_array(json_object(
         WHERE link_id=l.id ORDER BY priority))`;
 
 export type RuleWrite = {json:string; created:string; hosts:string};
+// The redirect worker rejects even disabled rules on a restricted link.
+export const NO_REDIRECT_RULES = 'NOT EXISTS(SELECT 1 FROM redirect_rules WHERE link_id=l.id)';
 export const NO_RULE_LOOPS=`NOT EXISTS(SELECT 1 FROM domains
   WHERE hostname IN (SELECT value FROM json_each(?)))`;

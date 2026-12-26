@@ -12,7 +12,7 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import { usageView, usageReceipt, setUsageInput, type UsageView,
   type ResetUsageInput, type SetUsageInput } from '@shoug-link/admin-contract/links';
-import { webMutation } from '../quick-create/internal.ts';
+import { rulesRestricted, webMutation } from '../quick-create/internal.ts';
 import type { ListItem } from '../list/model.ts';
 
 type Props = { item: ListItem; reload: () => void };
@@ -102,6 +102,7 @@ function Settings({ item, reload, close }: Props & { close: () => void }) {
         if (uncertain) throw Error();
         return setError(denied);
       }
+      if (!uncertain && await rulesRestricted(response)) return setError('転送条件があるリンクには利用上限を設定できません。');
       if ([404, 409, 412].includes(response.status)) return setError(stale);
       if (response.status === 422) return setError('設定を適用できません。上限と確認方法を確認してください。');
       if (response.status !== 200 || response.headers.get('Content-Type')?.split(';')[0] !== 'application/json') throw Error();

@@ -39,7 +39,7 @@ const authFailures = {'401':failure('Authentication required'), '403':failure('P
   '500':failure('Internal failure'), '503':failure('Temporarily unavailable')};
 const transitionFailures={
   ...authFailures,'400':failure('Invalid request or unexpected request body/query'),'404':failure('Link not found'),
-  '409':failure('Idempotency conflict'),'412':failure('Stale revision or incompatible current state'),
+  '409':failure('Idempotency or state conflict. rules_restricted prevents combining any redirect rules with a password or usage limit.'),'412':failure('Stale revision or incompatible current state'),
   '422':failure('Ineligible reservation, domain or input'),'428':failure('If-Match required'),
 };
 const transitionResponses={...transitionFailures,
@@ -50,7 +50,7 @@ const usageResponses = {
   ...transitionFailures,
   '200': { description: 'Committed usage settings for this revision, excluding the live count',
     content: json(usageReceipt), headers: { ETag: etag } },
-  '409': failure('Idempotency conflict, changed usage or exhaustion confirmation required'),
+  '409': failure('Idempotency conflict, rules_restricted, changed usage or exhaustion confirmation required'),
   '413': failure('Request body too large'), '415': failure('Unsupported media type'),
 };
 const aliasPageParams=[
@@ -253,7 +253,7 @@ export const openapi = {
       responses:{...transitionResponses,'413':failure('Request body too large'),'415':failure('Unsupported request media type')},
     }},
     '/links/{id}/versions/{version}/restore':{post:{operationId:'restoreLinkVersion',summary:'Restore an earlier version as a new revision',
-      description:'Requires restore and read. Restores destination, title, description, favorite, period, status and recorded classifications. Passwords, usage limits and consumption are preserved. Older snapshots omit classifications and preserve the current assignment. No request body or query.',
+      description:'Requires restore and read. Restores destination, title, description, favorite, period, status and recorded classifications and rules. Passwords, usage limits and consumption are preserved. Restoring nonempty rules onto a restricted link returns 409 rules_restricted. Missing snapshot fields preserve current classifications or rules. No request body or query.',
       parameters:[...transitionParams,{name:'version',in:'path',required:true,schema:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}}],
       responses:transitionResponses}},
     '/links/{id}/duplicate':{post:{operationId:'duplicateLink',summary:'Create a new link with a new random slug',

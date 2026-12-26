@@ -8,6 +8,12 @@ const options = {
 const json = (response: Response) =>
   response.headers.get('content-type')?.split(';')[0]?.trim() === 'application/json';
 
+export async function rulesRestricted(response: Response) {
+  if (response.status !== 409 || response.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/problem+json') return false;
+  const problem = await response.json().catch(() => null);
+  return problem?.code === 'rules_restricted';
+}
+
 export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|'PUT', key: string,
                                   body?: object, etag?: string) {
   const health=method==='POST' && /^\/internal\/api\/links\/[a-f0-9-]{36}\/health\/check$/.test(path);

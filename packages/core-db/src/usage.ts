@@ -1,3 +1,5 @@
+import { NO_REDIRECT_RULES } from './rules.js';
+
 export type UsageLimit = { maxCount: number; requiresConfirmation: boolean };
 export type UsageChange =
   | { action: 'put'; limit: UsageLimit; confirmExhausted?: true }
@@ -35,7 +37,7 @@ export const USAGE_ANCHOR = `INSERT INTO audit_logs(id,actor_id,action,resource_
       AND p.enabled=1 AND p.deleted_at IS NULL
       AND EXISTS(SELECT 1 FROM principals a WHERE ${USAGE_PERMITTED})
       AND CASE ?
-        WHEN 'put' THEN ?=1 OR ?>COALESCE(u.used_count,l.retained_usage_count)
+        WHEN 'put' THEN ${NO_REDIRECT_RULES} AND (?=1 OR ?>COALESCE(u.used_count,l.retained_usage_count))
         WHEN 'reset' THEN u.used_count=?
         WHEN 'delete' THEN u.link_id IS NOT NULL
         ELSE 0 END`;

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import {createAdminClient,compareLinkVersions} from '@shoug-link/admin-sdk';
 import {createExternalAdminApi,openapi} from '../dist/index.js';
@@ -24,7 +25,9 @@ const ios={'User-Agent':'iPhone Mobile Safari','Accept-Language':'en-US;q=0.1,ja
 const rules=[first,second];
 function fixture(t,options={}) {
   const fixture=setup(t,{permissions,rulesEnabled:true,...options});
-  const {db,binding,app}=fixture;
+  const {db,binding}=fixture;
+  const app=options.allRestrictions ? createExternalAdminApi({...config,rulesEnabled:true,strictLimitsEnabled:true,
+    passwordProtectionEnabled:true,passwordIntentSecret:randomBytes(32).toString('hex')},binding,getKey) : fixture.app;
   const api=createAdminClient({origin:config.origin,accessToken:async()=>'synthetic',transport(request) {
     request.headers.set('cf-access-jwt-assertion',assertion);
     return app.fetch(request);
@@ -41,8 +44,67 @@ function fixture(t,options={}) {
     assert.equal(res.headers.get('set-cookie'),null);
     assert.equal((await res.text()).includes('https://'),false);
   };
-  return {...fixture,api,effects,request};
+  return {...fixture,app,api,effects,request};
 }
+
+test('incompatible rules and access restrictions are rejected in either order and on restore',async t=>{
+  const conflict=error=>error.failure?.problem?.status===409 && error.failure.problem.code==='rules_restricted';
+  for (const kind of ['limit','password']) {
+    const {api,request,db,effects}=fixture(t,{permissions:[...permissions,'links:password'],allRestrictions:true});
+    const link=await api.createLink({destinationUrl:defaultUrl},'create');
+    const {id}=link;
+    const alias=await api.createLinkAlias(id,{domainId:secondary,slug:'other'},write(link,'alias'));
+    const applied=await api.replaceLinkRules(id,{rules},write(alias,'route'));
+    const restrict=row=>kind==='limit'
+      ? api.setUsageLimit(id,{maxCount:5,requiresConfirmation:false},write(row,'limit'))
+      : api.setLinkPassword(id,{password:'Synthetic-only-long-password'},write(row,'protect'));
+    const before=effects();
+    await assert.rejects(restrict(applied),conflict);
+    assert.deepEqual(effects(),before);
+    await request(alias.alias.shortUrl+'?via=mail',second.destinationUrl);
+    const cleared=await api.replaceLinkRules(id,{rules:[]},write(applied,'clear'));
+    const protectedLink=await restrict(cleared);
+    const after=effects();
+    for (const enabled of [true,false]) {
+      await assert.rejects(api.replaceLinkRules(id,{rules:[{...second,enabled}]},
+        write(protectedLink,'add-'+enabled)),conflict);
+    }
+    await assert.rejects(api.restoreLinkVersion(id,applied.revision,write(protectedLink,'restore')),conflict);
+    assert.deepEqual(effects(),after);
+    assert.equal((await api.getLink(id)).revision,protectedLink.revision);
+    assert.equal(db.prepare('SELECT count(*) n FROM redirect_rules').get().n,0);
+    if (kind==='limit') assert.equal((await api.getUsageLimit(id)).usedCount,0);
+    else assert.equal((await api.getLinkPasswordStatus(id)).passwordProtected,true);
+    const released=kind==='limit' ? await api.deleteUsageLimit(id,write(protectedLink,'release'))
+      : await api.removeLinkPassword(id,write(protectedLink,'release'));
+    await api.restoreLinkVersion(id,applied.revision,write(released,'restore'));
+    await request(alias.alias.shortUrl+'?via=mail',second.destinationUrl);
+  }
+});
+
+test('the batch checks restrictions again even if a competing row appears without a revision bump',async t=>{
+  for (const kind of ['rules','limit','password']) {
+    let compete;
+    const {api,db,effects}=fixture(t,{permissions:[...permissions,'links:password'],allRestrictions:true,
+      beforeBatch(){const insert=compete;compete=undefined;insert?.();}});
+    const link=await api.createLink({destinationUrl:defaultUrl},'create');
+    const {id}=link;
+    const before=effects();
+    compete=()=>kind==='rules'
+      ? db.prepare('INSERT INTO link_usage_limits VALUES (?,1,0,1,1)').run(id)
+      : db.prepare('INSERT INTO redirect_rules VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(crypto.randomUUID(),id,'synthetic',0,0,JSON.stringify(second.conditions),second.destinationUrl,1,1);
+    const action=()=>kind==='rules' ? api.replaceLinkRules(id,{rules},write(link,'save'))
+      : kind==='limit' ? api.setUsageLimit(id,{maxCount:5,requiresConfirmation:false},write(link,'limit'))
+      : api.setLinkPassword(id,{password:'Synthetic-only-long-password'},write(link,'protect'));
+    await assert.rejects(action(),error=>error.failure?.problem?.status===409 && error.failure.problem.code==='rules_restricted');
+    assert.deepEqual(effects(),before);
+    assert.equal((await api.getLink(id)).revision,link.revision);
+    assert.equal(db.prepare('SELECT count(*) n FROM link_credentials').get().n,0);
+    assert.equal(db.prepare('SELECT count(*) n FROM link_usage_limits').get().n,Number(kind==='rules'));
+    assert.equal(db.prepare('SELECT count(*) n FROM redirect_rules').get().n,Number(kind!=='rules'));
+  }
+});
 
 test('ordered rules, preview, public GET/HEAD and aliases agree; simulation writes nothing',async t=>{
   const {api,request,effects,db}=fixture(t);

@@ -1,4 +1,5 @@
 import { normalizedPassword } from './password.js';
+import { NO_REDIRECT_RULES } from './rules.js';
 
 export type Enrollment = { password: string; intentSecret: string };
 export type PasswordIntent = { digest: string; matches: (stored: string) => Promise<boolean> };
@@ -36,7 +37,8 @@ export const PASSWORD_ANCHOR = `INSERT INTO audit_logs(id,actor_id,action,resour
     WHERE l.id=? AND l.revision=? AND l.status<>'deleted' AND l.deleted_at IS NULL
       AND p.enabled=1 AND p.deleted_at IS NULL
       AND EXISTS(SELECT 1 FROM principals a WHERE ${PASSWORD_PERMITTED})
-      AND (?=1 OR EXISTS(SELECT 1 FROM link_credentials WHERE link_id=l.id))`;
+      AND CASE WHEN ?=1 THEN ${NO_REDIRECT_RULES}
+        ELSE EXISTS(SELECT 1 FROM link_credentials WHERE link_id=l.id) END`;
 export const SET_PASSWORD = `INSERT INTO link_credentials(link_id,credential_revision,hash_version,salt,password_hash,updated_at)
     SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM audit_logs WHERE id=?)
     ON CONFLICT(link_id) DO UPDATE SET credential_revision=excluded.credential_revision,

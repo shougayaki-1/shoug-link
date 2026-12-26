@@ -188,6 +188,7 @@ function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
         case 'usage-exhausted':return problem(requestId,'conflict','confirm_exhausted');
         case 'password-restricted':return problem(requestId,'conflict','password_restricted');
         case 'usage-restricted':return problem(requestId,'conflict','usage_limit_restricted');
+        case 'rules-restricted':return problem(requestId,'conflict','rules_restricted');
         case 'alias-limit':return problem(requestId,'conflict','alias_limit');
         case 'classification-in-use':return problem(requestId,'conflict','classification_in_use');
         case 'classification-taken':return problem(requestId,'conflict','classification_name_taken');

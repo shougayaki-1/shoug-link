@@ -96,6 +96,13 @@ export async function ruleFlow({page,web,post,db,binding,patch,loseSave}) {
   await dialog.getByText(/別の変更がありました/).waitFor();
   await button('一覧を再取得').click();
   await row.getByText('並行更新').waitFor();
+  await button('利用上限',row).click();
+  const limit=page.getByRole('dialog',{name:'利用上限'});
+  await limit.getByRole('textbox',{name:/上限回数/}).fill('5');
+  await button('上限を保存',limit).click();
+  await limit.getByText('転送条件があるリンクには利用上限を設定できません。').waitFor();
+  await button('一覧を再取得',limit).click();
+  assert.equal(db.prepare('SELECT count(*) n FROM link_usage_limits WHERE link_id=?').get(id).n,0);
   assert.equal(revision(),4);
   await check('iPhone Mobile Safari',second,'?via=app#fragment');
 }

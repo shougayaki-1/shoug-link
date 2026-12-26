@@ -441,6 +441,10 @@ test('attribute a confirmed rule by stable ID only; a conflicting usage gate iss
   await expectResponse(await fetch(),302,originalTarget);
   assert.deepEqual(points.map(point=>point.blobs[8]),[id,'unknown']);
   assert.doesNotMatch(JSON.stringify(points),/private|other\.test/i);
+  db.prepare("INSERT INTO link_credentials VALUES (?,1,1,?,?,1,'[]')").run(created.id,'a'.repeat(32),'b'.repeat(64));
+  for (const method of ['HEAD','GET']) await expectResponse(await fetch('/abc123?via=private',{method}),503);
+  assert.equal(points.length,2);
+  db.prepare('DELETE FROM link_credentials WHERE link_id=?').run(created.id);
   db.prepare('INSERT INTO link_usage_limits VALUES (?,2,0,0,1)').run(created.id);
   for (const method of ['HEAD','GET']) await expectResponse(await fetch('/abc123?via=private',{method}),503);
   db.prepare('DELETE FROM redirect_rules WHERE id=?').run(id);

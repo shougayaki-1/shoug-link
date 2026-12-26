@@ -8,7 +8,7 @@ import DialogTitle from '@mui/material/DialogTitle';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import { passwordStatus } from '@shoug-link/admin-contract/links';
-import { webMutation } from '../quick-create/internal.ts';
+import { rulesRestricted, webMutation } from '../quick-create/internal.ts';
 import type { ListItem } from '../list/model.ts';
 import { PasswordField, takePassword } from './PasswordField.tsx';
 
@@ -73,6 +73,7 @@ function Settings({ item, reload, close }: Props & { close: () => void }) {
         if (uncertain) throw Error();
         return setError(denied);
       }
+      if (!uncertain && await rulesRestricted(response)) return setError('転送条件があるリンクにはパスワード保護を設定できません。');
       if ([404, 409, 412].includes(response.status)) return setError(stale);
       if (response.status === 422 && !remove) {
         setInvalid(true);

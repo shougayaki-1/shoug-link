@@ -5,7 +5,7 @@ import { SNAPSHOT_USAGE, USAGE_ANCHOR, USAGE_PERMITTED, usageChanges, usagePermi
   type UsageChange, type UsageLimit } from './usage.js';
 export type { UsageChange, UsageLimit } from './usage.js';
 import {rulesInput,savedRules,type DraftRule} from '@shoug-link/admin-contract/rules';
-import {RULES_JSON,NO_RULE_LOOPS,type RuleWrite} from './rules.js';
+import {RULES_JSON,NO_RULE_LOOPS,NO_REDIRECT_RULES,type RuleWrite} from './rules.js';
 import { aliasPermissions, isPublicHostname, MAX_ALIASES, SNAPSHOT_ALIASES, type AliasChange } from './aliases.js';
 export type { AliasChange } from './aliases.js';
 
@@ -33,7 +33,7 @@ type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: str
 type PasswordResult = LinkResult & { passwordProtected: boolean };
 type UsageResult = LinkResult & { usageLimit: UsageLimit | null };
 type AliasResult = LinkResult & {domainHostname:string;createdAt:number;enabled:boolean;deletedAt:number|null};
-type Failure = 'password-restricted' | 'classification-in-use' | 'usage-restricted' | 'usage-exhausted' | 'usage-changed' | 'alias-limit' | 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
+type Failure = 'rules-restricted' | 'password-restricted' | 'classification-in-use' | 'usage-restricted' | 'usage-exhausted' | 'usage-changed' | 'alias-limit' | 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
 export class CoreError extends Error {
   constructor(readonly code: Failure) { super(code); }
 }
@@ -241,9 +241,9 @@ export class CoreLinks {
     const proof = [scope.actorId, owner.issuer, owner.subject, owner.expiresAtSeconds];
     const read = () => this.first<{
       id: string | null; revision: number; status: LinkResult['status']; domain_id: string;
-      normalized_slug: string; public_url_id: string; protected: number;
+      normalized_slug: string; public_url_id: string; protected: number; no_rules: number;
     }>(`SELECT l.id,l.revision,l.status,p.domain_id,p.normalized_slug,p.id AS public_url_id,
-        EXISTS(SELECT 1 FROM link_credentials WHERE link_id=l.id) AS protected
+        EXISTS(SELECT 1 FROM link_credentials WHERE link_id=l.id) AS protected, ${NO_REDIRECT_RULES} AS no_rules
       FROM principals a LEFT JOIN links l ON l.id=?
       LEFT JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1
       WHERE ${PASSWORD_PERMITTED}`, id, ...proof);
@@ -255,11 +255,12 @@ export class CoreLinks {
       if (row.revision !== revision) throw new CoreError('stale');
       if (row.status === 'deleted') throw new CoreError('not-editable');
       if (enrollment === null && !row.protected) throw new CoreError('not-found');
+      if (enrollment !== null && !row.no_rules) throw new CoreError('rules-restricted');
       throw new CoreError('stale');
     };
     const row = await read();
     if (!row?.id || row.revision !== revision || row.status === 'deleted' || !row.public_url_id ||
-      (enrollment === null && !row.protected)) return classify(row);
+      (enrollment === null ? !row.protected : !row.no_rules)) return classify(row);
     const result: PasswordResult = {
       id, revision: revision + 1, status: row.status, publicUrlId: row.public_url_id,
       domainId: row.domain_id, slug: row.normalized_slug, updatedAt: now, passwordProtected: enrollment !== null,
@@ -312,9 +313,10 @@ export class CoreLinks {
     const read = () => this.first<{
       id: string | null; revision: number; status: LinkResult['status']; domain_id: string;
       normalized_slug: string; public_url_id: string; max_count: number | null; requires_confirmation: number | null;
-      used_count: number;
+      used_count: number; no_rules: number;
     }>(`SELECT l.id,l.revision,l.status,p.domain_id,p.normalized_slug,p.id AS public_url_id,
-        u.max_count,u.requires_confirmation,COALESCE(u.used_count,l.retained_usage_count) AS used_count
+        u.max_count,u.requires_confirmation,COALESCE(u.used_count,l.retained_usage_count) AS used_count,
+        ${NO_REDIRECT_RULES} AS no_rules
       FROM principals a LEFT JOIN links l ON l.id=?
       LEFT JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1
       LEFT JOIN link_usage_limits u ON u.link_id=l.id WHERE ${USAGE_PERMITTED}`, id, ...proof);
@@ -326,13 +328,14 @@ export class CoreLinks {
       if (row.revision !== revision) throw new CoreError('stale');
       if (row.status === 'deleted') throw new CoreError('not-editable');
       if (!requested && row.max_count === null) throw new CoreError('not-found');
+      if (requested && !row.no_rules) throw new CoreError('rules-restricted');
       if (requested && requested.maxCount <= row.used_count && !confirmed) throw new CoreError('usage-exhausted');
       if (expected !== null && expected !== row.used_count) throw new CoreError('usage-changed');
       throw new CoreError('stale');
     };
     const row = await read();
     if (!row?.id || row.revision !== revision || row.status === 'deleted' || !row.public_url_id ||
-      (!requested && row.max_count === null)) return classify(row);
+      (requested ? !row.no_rules : row.max_count === null)) return classify(row);
     const result: UsageResult = {
       id, revision: revision + 1, status: row.status, publicUrlId: row.public_url_id,
       domainId: row.domain_id, slug: row.normalized_slug, updatedAt: now,
@@ -874,17 +877,18 @@ export class CoreLinks {
     try {
       requireCurrentOwner(scope.accessOwner);
       const changed=await this.execute([
-        this.s(`UPDATE links SET destination_url=COALESCE(?,destination_url),title=COALESCE(?,title),
+        this.s(`UPDATE links AS l SET destination_url=COALESCE(?,destination_url),title=COALESCE(?,title),
           description=CASE WHEN ?=1 THEN ? ELSE description END,is_favorite=COALESCE(?,is_favorite),
           folder_id=CASE WHEN ?=1 THEN ? ELSE folder_id END,
           starts_at=?,expires_at=?,status=?,updated_at=?,revision=revision+1
           WHERE id=? AND revision=? AND status<>'deleted'
           AND EXISTS (SELECT 1 FROM principals a WHERE ${accessCondition})
           AND EXISTS (SELECT 1 FROM public_urls p JOIN domains d ON d.id=p.domain_id
-            WHERE p.link_id=links.id AND p.id=? AND p.is_primary=1 AND p.enabled=1 AND p.deleted_at IS NULL
+            WHERE p.link_id=l.id AND p.id=? AND p.is_primary=1 AND p.enabled=1 AND p.deleted_at IS NULL
               AND d.id=? AND d.hostname=? AND (?='paused' OR (d.status='active' AND d.verified_at IS NOT NULL)))
           AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?)
-          AND ${VALID_ASSIGNMENT} ${ruleWrite?'AND '+NO_RULE_LOOPS:''}`,destination??null,title??null,description!==undefined?1:0,
+          AND ${VALID_ASSIGNMENT} ${ruleWrite?'AND '+NO_RULE_LOOPS:''}
+          ${proposedRules?.length?'AND '+NO_CAPTURE_RESTRICTIONS:''}`,destination??null,title??null,description!==undefined?1:0,
           description??null,favorite === undefined ? null : Number(favorite),assignment.folderId===undefined?0:1,assignment.folderId??null,
           startsAt,expiresAt,link.status,now,id,revision,...accessValues,old.id,old.domain_id,old.hostname,link.status,host,
           ...assignment.guard,...(ruleWrite?[ruleWrite.hosts]:[])),
@@ -895,11 +899,13 @@ export class CoreLinks {
       if (!changed) {
         if (!await authorized()) throw new CoreError('forbidden');
         const won=await this.replay(scope,operation,hash,now);if(won)return won;
-        const latest=await this.first<{revision:number;status:string}>(
-          `SELECT l.revision,l.status FROM links l WHERE l.id=? AND EXISTS (SELECT 1 FROM principals a WHERE ${accessCondition})`,id,...accessValues);
+        const latest=await this.first<{revision:number;status:string;unrestricted:number}>(
+          `SELECT l.revision,l.status,(${NO_CAPTURE_RESTRICTIONS}) AS unrestricted
+            FROM links l WHERE l.id=? AND EXISTS (SELECT 1 FROM principals a WHERE ${accessCondition})`,id,...accessValues);
         if (!latest) throw new CoreError('not-found');
         if (latest.revision!==revision) throw new CoreError('stale');
         if (latest.status==='deleted') throw new CoreError('not-editable');
+        if (proposedRules?.length && !latest.unrestricted) throw new CoreError('rules-restricted');
         if (!await this.first(`SELECT 1 WHERE ${VALID_ASSIGNMENT}`,...assignment.guard)) throw new CoreError('invalid-classification');
         throw new CoreError('ineligible');
       }

@@ -22,7 +22,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
   const outDir = await mkdtemp(join(tmpdir(), 'shoug-web-browser-'));
   t.after(() => rm(outDir, {recursive:true, force:true}));
   await build({root, logLevel:'error', build:{outDir, emptyOutDir:false},
-    define:{'import.meta.env.VITE_REDIRECT_RULES_ENABLED':'"true"','import.meta.env.VITE_WEB_API_ENABLED':'"true"'}});
+    define:{'import.meta.env.VITE_STRICT_LIMITS_ENABLED':'"true"',
+      'import.meta.env.VITE_REDIRECT_RULES_ENABLED':'"true"','import.meta.env.VITE_WEB_API_ENABLED':'"true"'}});
   const app = createDirectWorker(readWebAssets(outDir));
   // Keep the production key resolver and its cache. Only the synthetic issuer
   // can supply keys, and no Worker-side fetch can reach the network.
@@ -51,7 +52,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const env = {
       CORE_DB:binding, ADMIN_ORIGIN:web.origin, ACCESS_ISSUER:web.issuer,
       ACCESS_OWNER_SUBJECT:web.ownerSubject, ACCESS_AUDIENCE:config.audience,
-      WEB_API_ENABLED:'true', REDIRECT_RULES_ENABLED:'true', WEB_ACCESS_AUDIENCE:web.audience, WEB_CSRF_SECRET:secret,
+      WEB_API_ENABLED:'true', REDIRECT_RULES_ENABLED:'true', STRICT_LIMITS_ENABLED:'true',
+      WEB_ACCESS_AUDIENCE:web.audience, WEB_CSRF_SECRET:secret,
     };
     const ctx = {access:{aud:web.audience}};
     let losePatchResponse=false;
