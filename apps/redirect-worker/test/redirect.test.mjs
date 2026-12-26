@@ -95,7 +95,7 @@ test('HEAD returns the same redirect headers without a body or database writes',
 
 test('unknown and reserved paths return 404 while unsupported methods return 405', async t => {
   const { request } = fixture(t);
-  for (const path of ['/', '/robots.txt', '/_/unlock/test-id', '/missing', '/test-id/', '/test%2Did', '/test-id%2Frest']) {
+  for (const path of ['/robots.txt/', '/_/unlock/test-id', '/missing', '/test-id/', '/test%2Did', '/test-id%2Frest']) {
     await expectResponse(await request(path), 404);
   }
   const head = await expectResponse(await request('/missing', { method: 'HEAD' }), 404);
@@ -106,7 +106,7 @@ test('unknown and reserved paths return 404 while unsupported methods return 405
 
 test('unregistered, noncanonical and inactive hosts cannot resolve a reservation', async t => {
   const { db, request } = fixture(t);
-  for (const origin of ['https://unknown.test', 'https://short.test.', 'https://short.test:8443', 'https://pending.test']) {
+  for (const origin of ['http://short.test', 'https://unknown.test', 'https://short.test.', 'https://short.test:8443', 'https://pending.test']) {
     await expectResponse(await request('/test-id', {}, origin), 404);
   }
   await expectResponse(await request('/test-id', { headers: { Host: 'alt.test' } }), 404);
@@ -238,4 +238,41 @@ test('source and destination-domain lookup failures produce generic 503 response
   env.CORE_DB.prepare = () => ({ bind: () => ({ first: async () => { throw new Error('fixture detail'); } }) });
   const head = await expectResponse(await request('/test-id', { method: 'HEAD' }), 503);
   assert.equal(head.body, null);
+});
+
+test('service paths use only verified HTTPS domains and never expose link data', async t => {
+  const { db, env, request } = fixture(t);
+  db.exec('PRAGMA query_only = ON');
+  for (const path of ['/', '/robots.txt']) {
+    const get = await expectResponse(await request(path + '?private=query'), 200);
+    const body = await get.text();
+    assert.doesNotMatch(body, /target\.test|private|query/);
+    if (path === '/') assert.match(body, /shoug-link/i);
+    else assert.equal(body, 'User-agent: *\nDisallow: /\n');
+    const head = await expectResponse(await request(path, { method: 'HEAD' }), 200);
+    assert.equal(head.body, null);
+    assert.deepEqual([...head.headers], [...get.headers]);
+    for (const origin of ['https://unknown.test', 'https://pending.test', 'http://short.test']) {
+      await expectResponse(await request(path, {}, origin), 404);
+    }
+    await expectResponse(await request(path, { method: 'POST' }), 405);
+  }
+  env.CORE_DB.prepare = () => { throw new Error('offline'); };
+  await expectResponse(await request('/robots.txt'), 503);
+});
+
+test('expiry during the final read suppresses Location for GET and HEAD', async t => {
+  const { db, env, request } = fixture(t);
+  db.exec("UPDATE links SET expires_at = 2000 WHERE id = 'link'");
+  let now = 1999;
+  t.mock.method(Date, 'now', () => now);
+  const prepare = env.CORE_DB.prepare;
+  env.CORE_DB.prepare = sql => {
+    if (sql.includes('NOT EXISTS (SELECT 1 FROM domains')) now = 2000;
+    return prepare(sql);
+  };
+  for (const method of ['GET', 'HEAD']) {
+    now = 1999;
+    await expectResponse(await request('/test-id', { method }), 410);
+  }
 });

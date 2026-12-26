@@ -20,11 +20,13 @@ interface PublicLink {
   query_policy: string;
 }
 
+const VERIFIED_DOMAIN = "d.hostname = ? AND d.status = 'active' AND d.verified_at IS NOT NULL";
+
 const RESERVATION = `
   FROM domains AS d
   JOIN public_urls AS p ON p.domain_id = d.id
   LEFT JOIN links AS l ON l.id = p.link_id
-  WHERE d.hostname = ? AND d.status = 'active' AND d.verified_at IS NOT NULL
+  WHERE ${VERIFIED_DOMAIN}
     AND p.normalized_slug = ?`;
 
 const LOOKUP = `
@@ -60,11 +62,15 @@ function publicHeaders(): Headers {
   });
 }
 
-function failure(request: Request, status: keyof typeof errors): Response {
+function plainText(request: Request, status: number, body: string): Response {
   const headers = publicHeaders();
   headers.set('Content-Type', 'text/plain; charset=utf-8');
   if (status === 405) headers.set('Allow', 'GET, HEAD');
-  return new Response(request.method === 'HEAD' ? null : errors[status], { status, headers });
+  return new Response(request.method === 'HEAD' ? null : body, { status, headers });
+}
+
+function failure(request: Request, status: keyof typeof errors): Response {
+  return plainText(request, status, errors[status]);
 }
 
 function parseDestination(value: string): URL | null {
@@ -83,13 +89,28 @@ export default {
     const url = new URL(request.url);
     const host = request.headers.get('Host');
     if (
-      (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+      url.protocol !== 'https:' ||
       url.port || url.hostname.endsWith('.') ||
       (host !== null && host.toLowerCase() !== url.hostname)
     ) {
       return failure(request, 404);
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return failure(request, 405);
+
+    if (url.pathname === '/' || url.pathname === '/robots.txt') {
+      try {
+        const domain = await env.CORE_DB.prepare(
+          `SELECT 1 AS verified FROM domains AS d WHERE ${VERIFIED_DOMAIN}`,
+        ).bind(url.hostname).first<{ verified: number }>();
+        if (domain?.verified !== 1) return failure(request, 404);
+        const body = url.pathname === '/robots.txt'
+          ? 'User-agent: *\nDisallow: /\n'
+          : 'shoug-link — 短縮リンクの転送サービスです。 / Short link redirect service.\n';
+        return plainText(request, 200, body);
+      } catch {
+        return failure(request, 503);
+      }
+    }
 
     // A single ASCII path segment shares the reservation's case-insensitive slug contract.
     if (!/^\/[a-z0-9][a-z0-9_-]{0,63}$/i.test(url.pathname)) return failure(request, 404);
@@ -124,6 +145,9 @@ export default {
         confirmationTime, confirmationTime, destinationHost,
       ).first<{ confirmed: number }>();
       if (confirmation?.confirmed !== 1) return failure(request, 503);
+
+      // The confirmation parameters predate the D1 round trip.
+      if (link.expires_at !== null && Date.now() >= link.expires_at) return failure(request, 410);
 
       const headers = publicHeaders();
       headers.set('Location', destination.href);
