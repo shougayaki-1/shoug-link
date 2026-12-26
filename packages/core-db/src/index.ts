@@ -29,7 +29,7 @@ const adminPermissions:Readonly<Record<string,string>>={
   'admin-v1-duplicate':'links:create','admin-v1-version':'links:restore','admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
 };
 
-function uuidV7(now: number) {
+export function uuidV7(now: number) {
   const b = crypto.getRandomValues(new Uint8Array(16));
   let stamp = BigInt(now);
   for (let i = 5; i >= 0; i--) { b[i] = Number(stamp & 255n); stamp >>= 8n; }
