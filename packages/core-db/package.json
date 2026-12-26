@@ -10,6 +10,10 @@
     "./rules": {
       "types": "./src/rules.ts",
       "default": "./dist/rules.js"
+    },
+    "./password": {
+      "types": "./src/password.ts",
+      "default": "./dist/password.js"
     }
   },
   "scripts": {

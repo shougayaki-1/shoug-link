@@ -4,6 +4,7 @@ import {rulesInput,rulesView,rulesMatch,simulationInput,simulationResult,evaluat
 export type {RuleContext, RulesInput, RulesView, DraftRule} from '@shoug-link/admin-contract/rules';
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
 import {
+  passwordStatus, setPasswordInput, type SetPasswordInput,
   resetUsageInput, setUsageInput, usageReceipt, usageView, type ResetUsageInput, type SetUsageInput,
   aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput, type CreateAlias, type UpdateAlias,
   createFolderInput, createTagInput, folder, tag,
@@ -14,6 +15,7 @@ import {
 
 export {
   type CreateAlias, type UpdateAlias, type LinkAlias, type PublicDomain,
+  type SetPasswordInput, type PasswordStatus,
   type SetUsageInput, type ResetUsageInput, type UsageView, type UsageReceipt,
   compareLinkVersions, type LinkVersion, type LinkVersionSummary, type LinkVersionPage, type VersionChange,
 } from '@shoug-link/admin-contract/links';
@@ -249,6 +251,18 @@ export function createAdminClient(options: AdminOptions) {
     return result.data;
   }
 
+  async function passwordOperation(id: string, method: 'GET' | 'PUT' | 'DELETE', write?: Write, inputValues?: SetPasswordInput) {
+    const body = method === 'PUT' ? setPasswordInput.safeParse(inputValues) : null;
+    input(!body || body.success);
+    const { data, etag } = await send({ method, path: itemPath(id) + '/password',
+      key: write?.idempotencyKey, ifMatch: write?.ifMatch, body: body?.data });
+    const result = passwordStatus.safeParse(data);
+    if (!result.success || result.data.linkId !== id || etag !== `"sl-${id}-v${result.data.revision}"` ||
+      (method !== 'GET' && (write?.ifMatch !== `"sl-${id}-v${result.data.revision - 1}"` ||
+        (method === 'PUT') !== result.data.passwordProtected))) throw invalid();
+    return { ...result.data, etag };
+  }
+
   async function usageChange(id: string, method: 'PUT' | 'DELETE' | 'POST', write: Write, values?: SetUsageInput | ResetUsageInput) {
     const body = method === 'PUT' ? setUsageInput.safeParse(values)
       : method === 'POST' ? resetUsageInput.safeParse(values) : null;
@@ -265,6 +279,9 @@ export function createAdminClient(options: AdminOptions) {
   }
 
   return {
+    getLinkPasswordStatus: (id: string) => passwordOperation(id, 'GET'),
+    setLinkPassword: (id: string, values: SetPasswordInput, write: Write) => passwordOperation(id, 'PUT', write, values),
+    removeLinkPassword: (id: string, write: Write) => passwordOperation(id, 'DELETE', write),
     async getUsageLimit(id: string) {
       const { data, etag } = await send({ method: 'GET', path: itemPath(id) + '/usage-limit' });
       const result = usageView.safeParse(data);
@@ -417,6 +434,7 @@ export function createAdminClient(options: AdminOptions) {
       const body = createInput.safeParse(values);
       input(body.success && webUrl(body.data.destinationUrl));
       const result = await single({ method: 'POST', path: '', key: idempotencyKey, body: body.data });
+      if ((body.data.password !== undefined) !== (result.passwordProtected === true)) throw invalid();
       if (JSON.stringify(result.usageLimit) !== JSON.stringify(body.data.usageLimit)) throw invalid();
       return result;
     },

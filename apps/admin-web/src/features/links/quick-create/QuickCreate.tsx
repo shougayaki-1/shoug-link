@@ -1,3 +1,4 @@
+import { PasswordField, takePassword } from '../password/PasswordField.tsx';
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { ShortUrlQr } from '../qr/ShortUrlQr.tsx';
 import Checkbox from '@mui/material/Checkbox';
@@ -42,6 +43,9 @@ function subscribeToNetwork(update: () => void) {
 export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboard }: Props) {
   const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine);
   const [value, setValue] = useState('');
+  const [protect, setProtect] = useState(false);
+  const [invalidPassword, setInvalidPassword] = useState(false);
+  const passwordInput = useRef<HTMLInputElement>(null);
   const [oneUse, setOneUse] = useState(false);
   const [fieldError, setFieldError] = useState('');
   const [state, setState] = useState<State>({ kind: 'idle' });
@@ -54,7 +58,7 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
   const copyButton = useRef<HTMLButtonElement>(null);
 
   const parsedDestination = parseDestination(value);
-  const intentKey = JSON.stringify([parsedDestination, oneUse]);
+  const intentKey = JSON.stringify([parsedDestination, oneUse, protect]);
   const hasPendingAttempt = parsedDestination !== null && pending.current.has(intentKey);
 
   useEffect(() => {
@@ -66,6 +70,8 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
     setCopyState('idle');
     setValue('');
     setOneUse(false);
+    setProtect(false);
+    setInvalidPassword(false);
     setFieldError('');
     setState({ kind: 'idle' });
     // Focus after the newly rendered input exists.
@@ -89,13 +95,15 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
       return;
     }
 
+    const password = protect ? takePassword(passwordInput.current) : null;
+    if (protect && password === null) return setInvalidPassword(true);
     submitting.current = true;
     setFieldError('');
     setState({ kind: 'submitting' });
     try {
       const intent = requestIntent(destinationUrl, prior, () => crypto.randomUUID(), oneUse);
       pending.current.set(intentKey, intent);
-      const result = await createLink({ ...intent });
+      const result = await createLink(password === null ? { ...intent } : { ...intent, password });
       if (result.kind === 'created') {
         const shortUrl = parseShortUrl(result.shortUrl);
         if (shortUrl) {
@@ -166,6 +174,17 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
             <FormControlLabel label="1回限定で作成（転送前に確認画面を表示）"
               control={<Checkbox checked={oneUse} disabled={!createLink || state.kind === 'submitting'}
                 onChange={event => { setOneUse(event.target.checked); setState({ kind: 'idle' }); }} />} />}
+          {import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_PASSWORD_PROTECTION_ENABLED === 'true' &&
+            <FormControlLabel label="パスワードで保護して作成"
+              control={<Checkbox checked={protect} disabled={!createLink || state.kind === 'submitting'}
+                onChange={event => { setProtect(event.target.checked); setInvalidPassword(false); setState({ kind: 'idle' }); }} />} />}
+          {protect && <>
+            <PasswordField input={passwordInput} invalid={invalidPassword} clearError={() => setInvalidPassword(false)}
+              disabled={!createLink || state.kind === 'submitting'} />
+            <Typography variant="body2">短縮URLのみを保護します。転送先への直接アクセスは保護できません。</Typography>
+            {hasPendingAttempt && state.kind !== 'submitting' &&
+              <Typography role="status">前回と同じパスワードを再入力して再試行してください。</Typography>}
+          </>}
           {(state.kind === 'unknown' || state.kind === 'error') && (
             <Alert severity="error">{state.kind === 'unknown' ? createErrors.unknown : state.text}</Alert>
           )}
@@ -182,7 +201,7 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
         </Stack>
       ) : (
         <Stack spacing={2} aria-label="短縮リンクの結果">
-          <Typography role="status" sx={{ fontWeight: 650 }}>短縮URLを作成しました{oneUse && '（1回限定）'}</Typography>
+          <Typography role="status" sx={{ fontWeight: 650 }}>短縮URLを作成しました{oneUse && '（1回限定）'}{protect && '（パスワード保護）'}</Typography>
           <TextField id="shortened-url" label="短縮URL" value={state.shortUrl} fullWidth inputRef={output}
             onFocus={event => event.target.select()}
             slotProps={{

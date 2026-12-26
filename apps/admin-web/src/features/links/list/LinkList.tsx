@@ -1,4 +1,5 @@
 import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
+import { LinkPassword } from '../password/LinkPassword.tsx';
 import { UsageLimits } from '../usage/UsageLimits.tsx';
 import { RuleManager } from '../rules/RuleManager.tsx';
 import { ClassificationFilters } from './ClassificationFilters.tsx';
@@ -88,6 +89,8 @@ function LinkRow({ item, writeClipboard, reload, selected, toggle }: { selected:
           item.status !== 'deleted' && <UsageLimits item={item} reload={reload} />}
         {import.meta.env.VITE_WEB_API_ENABLED==='true' && import.meta.env.VITE_REDIRECT_RULES_ENABLED==='true'
           && item.status!=='deleted' && <RuleManager item={item} reload={reload} />}
+        {import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_PASSWORD_PROTECTION_ENABLED === 'true' &&
+          item.status !== 'deleted' && <LinkPassword item={item} reload={reload} />}
         <Typography role="status" variant="body2">{message}</Typography>
       </Box>
     </Box>

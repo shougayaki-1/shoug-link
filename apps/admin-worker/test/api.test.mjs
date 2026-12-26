@@ -135,7 +135,7 @@ test('Structured provider and transaction failures do not expose raw exceptions'
 
 test('OpenAPI describes implemented history and CRUD and shares request schemas',()=>{
   assert.equal(openapi.openapi,'3.1.0');
-  assert.deepEqual(Object.keys(openapi.paths),['/domains','/links/{id}/aliases','/links/{id}/aliases/{aliasId}','/links/{id}/usage-limit','/links/{id}/usage-limit/reset','/links/{id}/rules','/links/{id}/rules/evaluate','/folders','/tags','/folders/{id}','/tags/{id}','/links/{id}/versions','/links/{id}/versions/{version}','/links','/links/{id}','/links/{id}/tags','/links/{id}/versions/{version}/restore','/links/{id}/duplicate','/links/{id}/restore',
+  assert.deepEqual(Object.keys(openapi.paths),['/domains','/links/{id}/aliases','/links/{id}/aliases/{aliasId}','/links/{id}/password','/links/{id}/usage-limit','/links/{id}/usage-limit/reset','/links/{id}/rules','/links/{id}/rules/evaluate','/folders','/tags','/folders/{id}','/tags/{id}','/links/{id}/versions','/links/{id}/versions/{version}','/links','/links/{id}','/links/{id}/tags','/links/{id}/versions/{version}/restore','/links/{id}/duplicate','/links/{id}/restore',
     '/analytics/overview','/analytics/timeseries','/analytics/dimensions','/analytics/top-links','/analytics/quality','/links/{id}/analytics',
     '/health/links','/links/{id}/health','/links/{id}/health/checks','/links/{id}/health/check',
     '/webhooks','/webhooks/{id}','/webhooks/{id}/rotate-secret','/webhooks/{id}/test','/webhooks/{id}/deliveries',

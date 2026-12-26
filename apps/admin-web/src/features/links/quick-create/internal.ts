@@ -14,7 +14,7 @@ export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|
   const catalogEdit=(method==='PATCH'||method==='DELETE') && /^\/internal\/api\/(?:folders|tags)\/[a-f0-9-]{36}$/.test(path);
   const aliasRoute=method==='POST' ? /^\/internal\/api\/links\/[a-f0-9-]{36}\/aliases$/.test(path)
     : (method==='PATCH'||method==='DELETE') && /^\/internal\/api\/links\/[a-f0-9-]{36}\/aliases\/[a-f0-9-]{36}$/.test(path);
-  const usageRoute = (method==='PUT' || method==='DELETE') && /^\/internal\/api\/links\/[a-f0-9-]{36}\/usage-limit$/.test(path) ||
+  const usageRoute = (method==='PUT' || method==='DELETE') && /^\/internal\/api\/links\/[a-f0-9-]{36}\/(?:usage-limit|password)$/.test(path) ||
     method==='POST' && /^\/internal\/api\/links\/[a-f0-9-]{36}\/usage-limit\/reset$/.test(path);
   const webhook=method==='POST'
     ? /^\/internal\/api\/(?:webhooks(?:\/[a-f0-9-]{36}\/(?:test|rotate-secret))?|webhook-deliveries\/[a-f0-9-]{36}\/retry)$/.test(path)
@@ -39,9 +39,9 @@ export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|
   return {sent:true,response};
 }
 
-export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,oneUse}) => {
+export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,oneUse,password}) => {
   const {sent,response} = await webMutation('/internal/api/links','POST',idempotencyKey,
-    {destinationUrl,...(oneUse && {usageLimit:{maxCount:1,requiresConfirmation:true}})});
+    {destinationUrl,password,...(oneUse && {usageLimit:{maxCount:1,requiresConfirmation:true}})});
   if (!sent) return response.status === 401 || response.status === 403
     ? {kind:'rejected',reason:'auth'} : {kind:'unknown'};
   if (response.status === 201 && json(response)) {
@@ -49,7 +49,8 @@ export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,
     const shortUrl = parseShortUrl(link.shortUrl);
     const expectedLimit=oneUse ? link.usageLimit?.maxCount===1 && link.usageLimit.requiresConfirmation===true
       : link.usageLimit===undefined;
-    if (expectedLimit && shortUrl && link.revision === 1 && link.status === 'active' &&
+    const expectedProtection = password === undefined ? link.passwordProtected === undefined : link.passwordProtected === true;
+    if (expectedLimit && expectedProtection && link.password === undefined && shortUrl && link.revision === 1 && link.status === 'active' &&
         new URL(shortUrl).pathname === '/'+link.slug &&
         new URL(destinationUrl).href === link.destinationUrl) return {kind:'created',shortUrl};
   }
