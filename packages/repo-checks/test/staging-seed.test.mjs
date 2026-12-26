@@ -14,12 +14,12 @@ const fixture = {
   createdAt: 1700000000001,
 };
 
-function open(t, input = fixture) {
+function open(t, input = fixture, through = Infinity) {
   const db = new DatabaseSync(':memory:', {enableForeignKeyConstraints: true});
   t.after(() => db.close());
   const root = new URL('../../core-db/migrations/', import.meta.url);
   db.exec('CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL)');
-  for (const file of readdirSync(root).filter(name => /^000[1-5]_.*\.sql$/.test(name)).sort()) {
+  for (const file of readdirSync(root).sort().slice(0, through)) {
     db.exec(readFileSync(new URL(file, root), 'utf8'));
     db.prepare('INSERT INTO d1_migrations(name) VALUES (?)').run(file);
   }
@@ -64,7 +64,13 @@ test('any existing business data or unexpected schema blocks seed before writes'
   db.exec("INSERT INTO tags VALUES ('t','name','name',NULL,1)");
   assert.throws(apply, /NOT NULL/);
   assert.deepEqual(counts(), [0, 0, 0]);
-  db.exec('DELETE FROM tags; CREATE TABLE unrelated (id TEXT)');
+  db.exec(`DELETE FROM tags;
+    INSERT INTO jobs (id,type,payload_json,status,attempts,scheduled_at,dispatch_at,created_at,updated_at)
+    VALUES ('old-job','metadata','{}','queued',0,1,1,1,1)`);
+  assert.throws(apply, /NOT NULL/);
+  assert.deepEqual(counts(), [0, 0, 0]);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM jobs').get().n, 1);
+  db.exec('DELETE FROM jobs; CREATE TABLE unrelated (id TEXT)');
   assert.throws(apply, /NOT NULL/);
   assert.deepEqual(counts(), [0, 0, 0]);
 });
@@ -89,13 +95,20 @@ test('only the exact Staging redirect host is allowed outside .test', t => {
   assert.equal(verified(), 0);
 });
 
+test('the historical five-migration schema cannot receive an integrated seed', t => {
+  const {apply, counts} = open(t, fixture, 5);
+  assert.throws(apply, /NOT NULL|no such table/);
+  assert.deepEqual(counts(), [0, 0, 0]);
+});
+
 test('missing, reordered, renamed or extra migrations fail closed before seed', t => {
   for (const change of [
     'DROP TABLE d1_migrations',
     'DELETE FROM d1_migrations WHERE id=3',
-    'UPDATE d1_migrations SET id=6 WHERE id=1',
+    'UPDATE d1_migrations SET id=15 WHERE id=1',
+    'DELETE FROM d1_migrations WHERE id=14',
     "UPDATE d1_migrations SET name='0003_unknown.sql' WHERE id=3",
-    "INSERT INTO d1_migrations(name) VALUES ('0006_future.sql')",
+    "INSERT INTO d1_migrations(name) VALUES ('0015_future.sql')",
   ]) {
     const {db, apply, counts} = open(t);
     db.exec(change);

@@ -34,24 +34,36 @@ function artifact(root: string, directory: string, entry: string) {
   return { files: files.length, sha256: sha256(JSON.stringify(files)) };
 }
 
+function migrations(root: string, stream: 'core-db' | 'analytics-db') {
+  const directory = 'packages/' + stream + '/migrations';
+  const files = inventory(root, directory);
+  const versions = files.map(([path]) => /^(\d{4})_[a-z0-9_]+\.sql$/.exec(path.slice(directory.length + 1))?.[1]);
+  if (!versions.length || versions.some((version, i) => Number(version) !== i + 1)) {
+    throw new Error('Missing or ambiguous migration version in ' + stream);
+  }
+  return { version: versions.at(-1), sha256: sha256(JSON.stringify(files)) };
+}
+
 export function buildEvidence(root: string, expectedSha?: string) {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   const commit = git('rev-parse', '--verify', 'HEAD');
   if (expectedSha !== undefined && expectedSha !== commit) throw new Error('Checkout SHA mismatch');
   if (git('status', '--porcelain', '--untracked-files=normal')) throw new Error('Uncommitted source changes');
 
-  const migrations = inventory(root, 'packages/core-db/migrations');
-  const versions = migrations.map(([path]) => /^packages\/core-db\/migrations\/(\d{4})_[a-z0-9_]+\.sql$/.exec(path)?.[1]);
-  if (!versions.length || versions.includes(undefined) || new Set(versions).size !== versions.length) {
-    throw new Error('Missing or ambiguous Core migration version');
-  }
   const inputs = {
     adminWeb: artifact(root, 'apps/admin-web/dist', 'index.html'),
     adminWorker: artifact(root, 'apps/admin-worker/dist', 'index.js'),
     redirectWorker: artifact(root, 'apps/redirect-worker/dist', 'index.js'),
+    jobsWorker: artifact(root, 'apps/jobs-worker/dist', 'index.js'),
+    mcpWorker: artifact(root, 'apps/mcp-worker/dist', 'index.js'),
+    access: artifact(root, 'packages/access/dist', 'index.js'),
+    outboundPolicy: artifact(root, 'packages/outbound-policy/dist', 'index.js'),
+    webhooks: artifact(root, 'packages/webhooks/dist', 'index.js'),
     adminContract: artifact(root, 'packages/admin-contract/dist', 'links.js'),
     coreDb: artifact(root, 'packages/core-db/dist', 'index.js'),
-    coreMigrations: { version: versions.at(-1), sha256: sha256(JSON.stringify(migrations)) },
+    analyticsDb: artifact(root, 'packages/analytics-db/dist', 'index.js'),
+    coreMigrations: migrations(root, 'core-db'),
+    analyticsMigrations: migrations(root, 'analytics-db'),
     lockfile: sha256(readFileSync(join(root, 'pnpm-lock.yaml'))),
   };
   return { schemaVersion: 1, kind: 'build-evidence', commit, inputs, inputsSha256: sha256(JSON.stringify(inputs)) };

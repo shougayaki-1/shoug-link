@@ -1,4 +1,4 @@
-// Offline only. Independently verify the target, migration journal (0001–0005),
+// Offline only. Independently verify the target, migration journal (0001–0014),
 // Access identity and hostname before preparing a seed. Never log bound values.
 type VerifiedSeed = {
   ownerId: string;
@@ -17,13 +17,19 @@ const syntheticHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+test$/;
 const otherTables = [
   'links', 'public_urls', 'link_versions', 'audit_logs', 'outbox_events',
   'idempotency_keys', 'folders', 'tags', 'link_tags',
+  'link_usage_limits', 'jobs', 'link_metadata', 'redirect_rules', 'link_health',
+  'health_checks', 'link_credentials', 'mcp_operation_logs', 'webhooks',
+  'webhook_subscriptions', 'webhook_deliveries',
 ];
 const seedTables = ['principals', 'principal_permissions', 'domains'];
 const allowedTables = [...seedTables, ...otherTables, 'd1_migrations', '_cf_KV', 'sqlite_sequence'];
 const untouched = [
   `(SELECT json_group_array(name) FROM (SELECT name FROM d1_migrations ORDER BY id))
     = json_array('0001_identity.sql','0002_links.sql','0003_effects.sql',
-                 '0004_principal_permissions.sql','0005_classification.sql')`,
+                 '0004_principal_permissions.sql','0005_classification.sql',
+                 '0006_live_aliases_per_link.sql','0007_usage_limits.sql','0008_metadata_jobs.sql',
+                 '0009_redirect_rules.sql','0010_link_health.sql','0011_retained_usage_count.sql',
+                 '0012_link_credentials.sql','0013_mcp_operation_logs.sql','0014_webhooks.sql')`,
   `NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table'
     AND name NOT IN (${allowedTables.map(name => `'${name}'`).join(',')}))`,
   ...otherTables.map(name => `NOT EXISTS (SELECT 1 FROM ${name})`),

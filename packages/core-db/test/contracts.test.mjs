@@ -37,6 +37,28 @@ function fixture(t, migrate = db => readdirSync(migrationRoot).sort().forEach(na
 }
 const actor = (key,actorId='fake-owner') => ({actorId,idempotencyKey:key});
 const sample = {domainId:'d1',destinationUrl:'https://target.test/a'};
+
+test('upgrade preserves consumed grants and keeps delivery cursors independent of publication', t => {
+  const files = readdirSync(migrationRoot).sort();
+  const {db} = fixture(t, db => {
+    for (const file of files.slice(0, 7)) applyMigration(db, file);
+  });
+  db.exec(`
+    INSERT INTO links(id,destination_url,title,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at)
+      VALUES ('limited','https://target.test/','existing','active',302,0,'discard',1,100,100);
+    INSERT INTO link_usage_limits VALUES ('limited',10,6,0,110);
+    INSERT INTO outbox_events VALUES ('published','link.create','limited','{}',100,120);
+  `);
+  for (const file of files.slice(7)) applyMigration(db, file);
+  const limit = db.prepare(`SELECT u.max_count, COALESCE(u.used_count,l.retained_usage_count) AS used
+    FROM links l LEFT JOIN link_usage_limits u ON u.link_id=l.id WHERE l.id='limited'`).get();
+  assert.deepEqual({...limit}, {max_count:10, used:6});
+  const event = db.prepare(`SELECT published_at, metadata_staged_at, webhook_staged_at, webhook_stage_error
+    FROM outbox_events WHERE id='published'`).get();
+  assert.deepEqual({...event}, {published_at:120, metadata_staged_at:null, webhook_staged_at:null, webhook_stage_error:null});
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
 function counts(db) {
   return ['links','public_urls','link_versions','audit_logs','outbox_events','idempotency_keys'].map(table=>db.prepare('SELECT count(*) AS n FROM '+table).get().n);
 }
