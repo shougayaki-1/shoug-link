@@ -1,4 +1,4 @@
-import { uuidV7, type CoreD1 } from '@shoug-link/core-db';
+import { NO_CAPTURE_RESTRICTIONS, uuidV7, type CoreD1 } from '@shoug-link/core-db';
 import { JobStore, now, sourceMatches, type Target } from './storage.js';
 import type { Observation } from './health.js';
 
@@ -20,7 +20,7 @@ export class HealthStore extends JobStore {
       SELECT ?,'health',json_object('schemaVersion',1,'linkId',l.id,'revision',l.revision),
         'queued',${now},${now},${now},${now}
       FROM links l LEFT JOIN link_health h ON h.link_id=l.id AND h.target_key='primary'
-      WHERE ${eligible} AND CASE
+      WHERE ${eligible} AND ${NO_CAPTURE_RESTRICTIONS} AND CASE
         WHEN h.id IS NULL THEN l.created_at+${slot}<=${now}
         WHEN ${sameTarget} THEN h.checked_at+${day}<=${now}
         ELSE 1 END

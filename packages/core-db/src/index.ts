@@ -47,6 +47,10 @@ const adminPermissions:Readonly<Record<string,string>>={
   'admin-v1-duplicate':'links:create','admin-v1-version':'links:restore','admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
 };
 
+// Shared by offline capture staging, claim, commit and manual admission.
+// "l" is the current link. Do not infer protection from counters or a UI flag.
+export const NO_CAPTURE_RESTRICTIONS='NOT EXISTS (SELECT 1 FROM link_usage_limits u WHERE u.link_id=l.id)';
+
 export function uuidV7(now: number) {
   const b = crypto.getRandomValues(new Uint8Array(16));
   let stamp = BigInt(now);

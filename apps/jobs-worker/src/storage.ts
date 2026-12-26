@@ -1,4 +1,4 @@
-import type { CoreD1, Statement } from '@shoug-link/core-db';
+import { NO_CAPTURE_RESTRICTIONS, type CoreD1, type Statement } from '@shoug-link/core-db';
 import type { Metadata } from './metadata.js';
 import type { Failure } from './capture.js';
 
@@ -19,7 +19,7 @@ export const validId=(id:unknown):id is string=>typeof id==='string' && idPatter
 // Alias-only revisions do not publish another metadata event. Require a
 // contiguous history with the very same source, including every alias edit.
 export function sourceMatches(version:'?'|'m.source_revision') {
-  return `EXISTS (SELECT 1 FROM link_versions v WHERE v.link_id=l.id AND v.version=${version}
+  return `${NO_CAPTURE_RESTRICTIONS} AND EXISTS (SELECT 1 FROM link_versions v WHERE v.link_id=l.id AND v.version=${version}
     AND v.version<=l.revision AND json_extract(v.snapshot_json,'$.destinationUrl')=l.destination_url
     AND (v.version=l.revision OR l.revision-v.version=(
       SELECT COUNT(*) FROM link_versions a WHERE a.link_id=l.id
@@ -116,10 +116,12 @@ export class MetadataStore extends JobStore {
     const content=valid ? JSON.stringify({schemaVersion:1,...data}) : '{}';
     return this.pair(
       this.s(`INSERT INTO jobs(id,type,payload_json,status,scheduled_at,dispatch_at,last_error,created_at,updated_at)
-        SELECT id,'metadata',?,?,${now},${now},?,${now},${now} FROM outbox_events
+        SELECT id,'metadata',?,CASE WHEN ?=0 THEN 'failed'
+          WHEN EXISTS(SELECT 1 FROM links l WHERE l.id=outbox_events.resource_id AND ${NO_CAPTURE_RESTRICTIONS})
+            THEN 'queued' ELSE 'superseded' END,${now},${now},?,${now},${now} FROM outbox_events
         WHERE id=? AND resource_id=? AND payload_json=? AND ${pending}
         ON CONFLICT(id) DO NOTHING`,
-      content,valid?'queued':'failed',valid?null:'invalid-event',
+      content,Number(valid),valid?null:'invalid-event',
       event.id,event.resource_id,event.payload_json),
       this.s(`UPDATE outbox_events SET metadata_staged_at=${now}
         WHERE id=? AND resource_id=? AND payload_json=? AND ${pending}
