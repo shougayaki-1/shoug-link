@@ -9,7 +9,8 @@ export interface AnalyticsQuery {
   from:string;
   through:string;
   linkId?:string;
-  dimension?:Dimension;
+  // 'link' is a read-only ranking over daily counts, never a stored dimension.
+  dimension?:Dimension|'link';
   hourly?:boolean;
 }
 
@@ -31,7 +32,7 @@ export async function readAnalytics(db:AnalyticsD1, query:AnalyticsQuery) {
   const start=dayStart(from);
   const end=dayStart(through)+DAY;
   if (end<=start || end-start>366*DAY || (linkId!==undefined && !validId(linkId)) ||
-      (dimension!==undefined && !dimensions.includes(dimension)) || typeof hourly!=='boolean') {
+      (dimension!==undefined && (dimension==='link' ? linkId!==undefined : !dimensions.includes(dimension))) || typeof hourly!=='boolean') {
     throw new RangeError('invalid-analytics-query');
   }
   if (hourly && (end-start>90*DAY || start<Date.now()-90*DAY)) {
@@ -49,7 +50,10 @@ export async function readAnalytics(db:AnalyticsD1, query:AnalyticsQuery) {
     statements.push(db.prepare(`SELECT hour,SUM(clicks) AS clicks,SUM(bot_clicks) AS botClicks
       FROM analytics_hourly a WHERE hour>=? AND hour<?${filter} GROUP BY hour`).bind(start,end,...ids));
   }
-  if (dimension) {
+  if (dimension==='link') {
+    statements.push(db.prepare(`SELECT link_id AS value,SUM(clicks) AS clicks FROM analytics_daily
+      WHERE date BETWEEN ? AND ? GROUP BY link_id ORDER BY clicks DESC,link_id LIMIT 51`).bind(from,through));
+  } else if (dimension) {
     statements.push(db.prepare(`SELECT value,SUM(clicks) AS clicks FROM analytics_dimensions a
       WHERE date BETWEEN ? AND ? AND dimension=?${filter}
       GROUP BY value ORDER BY clicks DESC,value LIMIT 201`).bind(from,through,dimension,...ids));
@@ -71,11 +75,12 @@ export async function readAnalytics(db:AnalyticsD1, query:AnalyticsQuery) {
       }
     }
   }
+  const limit=dimension==='link' ? 50 : 200;
   const ranked=dimension ? result.at(-1)!.results as Value[] : [];
   return {
     timeZone:'Asia/Tokyo' as const,
     daily,
     hourly:hourly ? byHour : null,
-    dimension:dimension ? {name:dimension,values:ranked.slice(0,200),truncated:ranked.length>200} : null,
+    dimension:dimension ? {name:dimension,values:ranked.slice(0,limit),truncated:ranked.length>limit} : null,
   };
 }
