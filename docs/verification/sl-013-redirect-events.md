@@ -27,3 +27,7 @@ URL、slug、クエリ、IP、UA 原文、Cookie、認証情報、任意のホ�
 [公式の書き込み仕様](https://developers.cloudflare.com/analytics/analytics-engine/get-started/) に従って writeDataPoint の完了を待たず、成否不明時も再送しない。1件で index 1列、blob 12列、double 4列。ID は UUIDv7 のみで、各値は[上限](https://developers.cloudflare.com/analytics/analytics-engine/limits/)を超えないよう制約した。
 
 Node 24.12.0、pnpm 10.34.10、メモリー SQLite、合成 Request と記録先で redirect-worker 17件成功。別名と通常の帰属、許可外の参照元、競合、権限情報の非送信、解析が無効・例外・拒否・未完了の場合の応答を確認。実 Workers のデータ配送・遅延、Analytics Engine の実測、D1 Analytics の再集計、統計 API、品質表示は未検証で #13 は継続。
+
+## SL-011 と合わせた場合の受入
+
+制限付きリンクでも、許可に成功して 302（GET）または 303（確認 POST）を返す場合だけ同じ形式で記録する。double3 はその応答コード。確認ページ、HEAD、重複送信、使用済みでは計上しない。確認 POST の参照元は常に unknown に固定し、Cookie、フォーム本体、確認用署名を送信しない。制限と集計の両方が既定で無効のまま、ローカル SQLite で同時確認 2 件のうち 1 件だけが計上され、別名単位の集計も保持されることを確認した。実環境での配信と遅延は未検証。

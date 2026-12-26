@@ -396,3 +396,33 @@ test('analytics missing, unavailable, rejecting, or never settling cannot change
   Object.defineProperty(env, 'REDIRECT_ANALYTICS', {get:fail});
   await expectResponse(await fetch(),302,originalTarget);
 });
+
+test('limited analytics count successful grants only, with no confirmation form secrets or internal referral', async t=>{
+  const {db,env,fetch,created,points}=await analyticsFixture(t);
+  env.ANALYTICS_ENABLED='true';
+  env.STRICT_LIMITS_ENABLED='true';
+  env.CONFIRMATION_SECRET='11'.repeat(32);
+  env.ANALYTICS_REFERRER_DOMAINS='link.test';
+  db.prepare('INSERT INTO link_usage_limits VALUES (?,2,0,0,1)').run(created.id);
+  assert.equal((await fetch('/abc123',{method:'HEAD'})).status,200);
+  assert.equal(points.length,0);
+  await expectResponse(await fetch(),302,originalTarget);
+  assert.equal(points.length,1);
+  assert.equal(points[0].doubles[2],302);
+  db.prepare('UPDATE link_usage_limits SET requires_confirmation=1 WHERE link_id=?').run(created.id);
+  const page=await fetch();
+  assert.equal(page.status,200);
+  const grant=/name="grant" value="([^"]+)"/.exec(await page.text())[1];
+  const cookie=page.headers.get('set-cookie').split(';')[0];
+  assert.equal(points.length,1);
+  const send=()=>fetch('/_/continue/abc123',{method:'POST',body:'grant='+grant,headers:{
+    Cookie:cookie, Origin:'https://link.test', Referer:'https://link.test/abc123',
+    'Sec-Fetch-Site':'same-origin','Content-Type':'application/x-www-form-urlencoded',
+  }});
+  const attempts=await Promise.all([send(),send()]);
+  assert.deepEqual(attempts.map(r=>r.status).sort(),[303,410]);
+  assert.equal(points.length,2);
+  assert.equal(points[1].doubles[2],303);
+  assert.equal(points[1].blobs[7],'unknown');
+  for (const secret of [cookie,grant,'abc123','link.test']) assert.ok(!JSON.stringify(points).includes(secret));
+});

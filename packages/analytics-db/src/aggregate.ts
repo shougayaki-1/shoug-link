@@ -90,7 +90,7 @@ export function aggregate(snapshot: DaySnapshot, now: number) {
     valid(Array.isArray(indexes) && indexes.length === 1 && validId(indexes[0]));
     const id = indexes[0];
     valid(Array.isArray(doubles) && doubles.length === 4 && doubles[0] === 1 &&
-      Number.isFinite(doubles[1]) && doubles[1] >= 0 && doubles[2] === 302 &&
+      Number.isFinite(doubles[1]) && doubles[1] >= 0 && (doubles[2] === 302 || doubles[2] === 303) &&
       Number.isSafeInteger(doubles[3]) && doubles[3] >= 1);
     const point = values(blobs,doubles[3],allowed);
     const hour = timestampMs - timestampMs % HOUR;

@@ -4,6 +4,7 @@ import { limitedRedirect, type UsageEnv, type UsageRow } from './usage-limit.js'
 interface Env extends UsageEnv, AnalyticsEnv {}
 
 interface PublicLink extends UsageRow {
+  domain_id: string;
   enabled: number;
   url_deleted_at: number | null;
   status: 'active' | 'paused' | 'deleted' | null;
@@ -23,7 +24,7 @@ const RESERVATION = `
     AND p.normalized_slug = ?`;
 
 const LOOKUP = `
-  SELECT p.id AS url_id, l.id AS link_id, l.revision, p.enabled, p.deleted_at AS url_deleted_at,
+  SELECT p.id AS url_id, d.id AS domain_id, l.id AS link_id, l.revision, p.enabled, p.deleted_at AS url_deleted_at,
          l.status, l.deleted_at AS link_deleted_at, l.starts_at, l.expires_at,
          l.destination_url, l.query_policy, usage.max_count, usage.used_count, usage.requires_confirmation
   ${RESERVATION}`;
@@ -136,7 +137,11 @@ export default {
 
       if (link.max_count !== null) {
         const result = await limitedRedirect(request, env, link, url.hostname, slug, destination, publicHeaders());
-        return typeof result === 'number' ? failure(request, result) : result;
+        if (typeof result === 'number') return failure(request, result);
+        if (result.status===302 || result.status===303) {
+          recordRedirect(request,env,link.link_id,link.domain_id,link.url_id,link.revision,started,result.status);
+        }
+        return result;
       }
       if (submission) return failure(request, 400);
 
