@@ -101,6 +101,35 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   });
 
+  await t.test('web adapter obtains fresh CSRF on retry but keeps the same creation key', async sub => {
+    const page = await pageFor(sub, devices['iPhone 13'], 'web');
+    const keys = [];
+    let sessions = 0;
+    await page.route(origin+'/internal/api/**', async route => {
+      const request = route.request();
+      assert.equal(request.headers()['x-shoug-web'], '1');
+      assert.equal(request.headers().authorization, undefined);
+      if (request.url().endsWith('/csrf')) {
+        sessions++;
+        return route.fulfill({json:{token:'180000000'+sessions+'.'+'a'.repeat(64)}});
+      }
+      assert.equal(request.headers()['x-csrf-token'],'180000000'+sessions+'.'+'a'.repeat(64));
+      assert.deepEqual(request.postDataJSON(), {destinationUrl:destination});
+      keys.push(request.headers()['idempotency-key']);
+      if (keys.length === 1) return route.fulfill({status:401,body:'Session expired'});
+      return route.fulfill({status:201,json:{shortUrl,slug:'test-id',revision:1,status:'active',destinationUrl:destination}});
+    });
+    await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+    const submit = page.getByRole('button', { name: '短縮する', exact:true });
+    await submit.click();
+    await page.getByText(/作成の結果を確認できませんでした/).waitFor();
+    await page.getByRole('button', {name:'同じ操作を再試行'}).click();
+    await page.getByText('短縮URLを作成しました').waitFor();
+    assert.equal(sessions,2);
+    assert.match(keys[0],/^[0-9a-f-]{36}$/);
+    assert.equal(keys[0],keys[1]);
+  });
+
   await t.test('offline input stays in memory until explicit online submission', async sub => {
     const page = await pageFor(sub, devices['iPhone 13']);
     const input = page.getByRole('textbox', { name: 'リンク先URL' });

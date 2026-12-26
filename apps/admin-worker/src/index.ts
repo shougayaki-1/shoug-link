@@ -1,4 +1,5 @@
-import { Hono } from 'hono';
+import { issueToken, validToken, webAssertion } from './web-session.js';
+import { Hono, type Context } from 'hono';
 import type { JWTVerifyGetKey } from 'jose';
 import { CoreError, CoreLinks, normalizeDestination, accessOwnerCurrent } from '@shoug-link/core-db';
 import type { AccessOwner, CoreD1, Statement } from '@shoug-link/core-db';
@@ -46,9 +47,9 @@ function linkBody(row: LinkRow) {
   return {id,slug,destinationUrl,status:linkStatus,revision,shortUrl:`https://${row.hostname}/${slug}`,createdAt:new Date(row.created_at).toISOString()};
 }
 const etag=(id:string,revision:number)=>`"sl-${id}-v${revision}"`;
-function linkResponse(row:LinkRow,status:200|201,metadata?:{title:string;description:string|null}) {
+function linkResponse(row:LinkRow,status:200|201,metadata?:{title:string;description:string|null},base=API) {
   return Response.json({...linkBody(row),...metadata}, {status,headers:{...safeHeaders,ETag:etag(row.id,row.revision),
-    ...(status===201?{Location:`${API}/links/${row.id}`}:{})}});
+    ...(status===201?{Location:`${base}/links/${row.id}`}:{})}});
 }
 
 class RequestProblem extends Error {
@@ -107,6 +108,83 @@ const principalFilter = `a.type='owner' AND a.enabled=1 AND a.external_issuer=? 
   AND CAST(strftime('%s','now') AS INTEGER) < ?
   AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)`;
 
+const principalFor = (db:AdminD1) => (owner: AccessOwner, action: OwnerAction) => db.prepare(
+    `SELECT a.id FROM principals a WHERE ${principalFilter}`,
+  ).bind(owner.issuer,owner.subject,owner.expiresAtSeconds,action).first<{id:string}>();
+async function createLink(c:Context<{Variables:ApiContext}>,db:AdminD1,core:CoreLinks,base:string) {
+    const principal = principalFor(db);
+    const requestId = c.get('requestId');
+    const accessOwner = c.get('owner');
+    const actor = await principal(accessOwner,'links:create');
+    if (!actor) return problem(requestId,'forbidden','links_create_denied');
+    const idempotencyKey = c.req.header('idempotency-key') ?? '';
+    if (!IDEMPOTENCY_KEY.test(idempotencyKey)) return problem(requestId,'invalid','idempotency_key_required');
+    const input = createInput.safeParse(await readBody(c.req.raw));
+    if (!input.success) return problem(requestId,'input','invalid_link');
+    const destination = normalizeDestination(input.data.destinationUrl);
+    const receipt = await core.create({actorId:actor.id,idempotencyKey,accessOwner,requestId},input.data);
+    if (!receipt.domainHostname) throw new Error('Admin creation receipt has no canonical domain');
+    return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:destination,
+      status:receipt.status,revision:receipt.revision,created_at:receipt.updatedAt},201,undefined,base);
+}
+
+function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
+    const requestId = c.get('requestId') ?? crypto.randomUUID();
+    if (error instanceof RequestProblem) return problem(requestId,error.kind,error.code);
+    if (error instanceof CoreError) {
+      switch (error.code) {
+        case 'auth-expired':return problem(requestId,'auth','access_required');
+        case 'forbidden':return problem(requestId,'forbidden',c.req.method==='PATCH'?'links_update_denied':
+          c.req.method==='DELETE'?'links_delete_denied':c.req.path.endsWith('/restore')?'links_restore_denied':'links_create_denied');
+        case 'not-found':return problem(requestId,'missing','not_found');
+        case 'stale':return problem(requestId,'stale','revision_mismatch');
+        case 'not-editable':return problem(requestId,'conflict','link_deleted');
+        case 'slug-taken':return problem(requestId,'conflict','slug_taken');
+        case 'idempotency-conflict':return problem(requestId,'conflict','idempotency_conflict');
+        case 'invalid-input':return problem(requestId,'input','invalid_link');
+        case 'ineligible':return problem(requestId,'input','domain_unavailable');
+        case 'slug-exhausted':return problem(requestId,'unavailable','slug_unavailable');
+      }
+    }
+    return problem(requestId,'internal','unexpected_failure');
+}
+
+export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey) {
+  const app = new Hono<{Variables:ApiContext}>();
+  const core = new CoreLinks(db);
+  app.use('/internal/api/*',async (c,next)=>{
+    const requestId = crypto.randomUUID();
+    c.set('requestId',requestId);
+    if (!validAccessConfig(config) || !/^[0-9a-f]{64}$/.test(secret)) {
+      return problem(requestId,'unavailable','access_not_configured');
+    }
+    const request = c.req.raw;
+    const url = new URL(request.url);
+    if (url.origin !== config.origin || url.search) return problem(requestId,'missing','not_found');
+    const assertion = webAssertion(request,config.origin);
+    if (!assertion) return problem(requestId,'forbidden','web_session_required');
+    const owner = await verifyOwnerAssertion(assertion,config,getKey ?? accessKeys(config.issuer));
+    if (!owner || !accessOwnerCurrent(owner)) return problem(requestId,'auth','access_required');
+    if (request.method !== 'GET' && !await validToken(secret,assertion,request.headers.get('x-csrf-token'))) {
+      return problem(requestId,'forbidden','csrf_required');
+    }
+    c.set('owner',owner);
+    await next();
+    if (!accessOwnerCurrent(owner)) {
+      c.res=undefined;
+      c.res=problem(requestId,'auth','access_required');
+    }
+  });
+  app.get('/internal/api/csrf',async c=>{
+    const token = await issueToken(secret,c.req.header('cf-access-jwt-assertion')!,c.get('owner').expiresAtSeconds);
+    return Response.json({token},{headers:safeHeaders});
+  });
+  app.post('/internal/api/links',c=>createLink(c,db,core,'/internal/api'));
+  app.onError(handleError);
+  app.notFound(c=>problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
+  return app;
+}
+
 export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey) {
   const app = new Hono<{Variables:ApiContext}>();
   const core = new CoreLinks(db);
@@ -144,9 +222,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     }
   });
 
-  const principal = (owner: AccessOwner, action: OwnerAction) => db.prepare(
-    `SELECT a.id FROM principals a WHERE ${principalFilter}`,
-  ).bind(owner.issuer,owner.subject,owner.expiresAtSeconds,action).first<{id:string}>();
+  const principal = principalFor(db);
 
   app.get(`${API}/links`, async c => {
     const requestId=c.get('requestId'),owner=c.get('owner');
@@ -266,21 +342,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     return Response.json({...versionBody(row),snapshot},{headers:safeHeaders});
   });
 
-  app.post(`${API}/links`, async c => {
-    const requestId = c.get('requestId');
-    const accessOwner = c.get('owner');
-    const actor = await principal(accessOwner,'links:create');
-    if (!actor) return problem(requestId,'forbidden','links_create_denied');
-    const idempotencyKey = c.req.header('idempotency-key') ?? '';
-    if (!IDEMPOTENCY_KEY.test(idempotencyKey)) return problem(requestId,'invalid','idempotency_key_required');
-    const input = createInput.safeParse(await readBody(c.req.raw));
-    if (!input.success) return problem(requestId,'input','invalid_link');
-    const destination = normalizeDestination(input.data.destinationUrl);
-    const receipt = await core.create({actorId:actor.id,idempotencyKey,accessOwner,requestId},input.data);
-    if (!receipt.domainHostname) throw new Error('Admin creation receipt has no canonical domain');
-    return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:destination,
-      status:receipt.status,revision:receipt.revision,created_at:receipt.updatedAt},201);
-  });
+  app.post(`${API}/links`,c=>createLink(c,db,core,API));
 
   // A mutation receipt points to an immutable version, not the possibly
   // changed current row. Both operation and independent read authority must
@@ -340,35 +402,26 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
   app.delete(`${API}/links/:id`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'delete'));
   app.post(`${API}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 
-  app.onError((error,c) => {
-    const requestId = c.get('requestId') ?? crypto.randomUUID();
-    if (error instanceof RequestProblem) return problem(requestId,error.kind,error.code);
-    if (error instanceof CoreError) {
-      switch (error.code) {
-        case 'auth-expired':return problem(requestId,'auth','access_required');
-        case 'forbidden':return problem(requestId,'forbidden',c.req.method==='PATCH'?'links_update_denied':
-          c.req.method==='DELETE'?'links_delete_denied':c.req.path.endsWith('/restore')?'links_restore_denied':'links_create_denied');
-        case 'not-found':return problem(requestId,'missing','not_found');
-        case 'stale':return problem(requestId,'stale','revision_mismatch');
-        case 'not-editable':return problem(requestId,'conflict','link_deleted');
-        case 'slug-taken':return problem(requestId,'conflict','slug_taken');
-        case 'idempotency-conflict':return problem(requestId,'conflict','idempotency_conflict');
-        case 'invalid-input':return problem(requestId,'input','invalid_link');
-        case 'ineligible':return problem(requestId,'input','domain_unavailable');
-        case 'slug-exhausted':return problem(requestId,'unavailable','slug_unavailable');
-      }
-    }
-    return problem(requestId,'internal','unexpected_failure');
-  });
+  app.onError(handleError);
   app.notFound(c => problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
   return app;
 }
 
-type WorkerEnv = { CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
+type WorkerEnv = { WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
   ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string; ACCESS_OWNER_SUBJECT?: string };
 type WorkerContext = { access?: { aud?: string } };
 export default {
   fetch(request: Request, env: WorkerEnv, ctx?: WorkerContext): Response | Promise<Response> {
+    if (new URL(request.url).pathname.startsWith('/internal/api/')) {
+      if (env.WEB_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
+          !env.ACCESS_OWNER_SUBJECT || !env.WEB_CSRF_SECRET || !env.WEB_ACCESS_AUDIENCE ||
+          !env.ACCESS_AUDIENCE || env.WEB_ACCESS_AUDIENCE === env.ACCESS_AUDIENCE) {
+        return problem(crypto.randomUUID(),'unavailable','access_not_configured');
+      }
+      if (ctx?.access?.aud !== env.WEB_ACCESS_AUDIENCE) return problem(crypto.randomUUID(),'auth','access_required');
+      return createInternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.WEB_ACCESS_AUDIENCE,
+        ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB,env.WEB_CSRF_SECRET).fetch(request);
+    }
     if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
       !env.ACCESS_AUDIENCE || !env.ACCESS_OWNER_SUBJECT) {
       return problem(crypto.randomUUID(),'unavailable','access_not_configured');

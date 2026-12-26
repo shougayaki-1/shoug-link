@@ -21,3 +21,9 @@
 ### 変更履歴の参照（#10）
 
 外部APIの `GET /api/v1/links/:id/versions` は論理削除後も `links:read` で参照可能です。版番号の降順に変更種別、記録日時、復元元の版を返します。既定50件、limit 1〜200、次ページは同一リンクで nextCursor を cursor に渡します。個別の `GET /api/v1/links/:id/versions/:version` だけが snapshot を含み、V1の宛先、タイトル、説明、状態、ドメインID、slug に限定します。未知のスキーマ版は503。現在版の更新用ETagは履歴から取得できません。差分UI・過去版への復元・複製は別途実装します。
+
+### Web専用の作成経路（実環境OFF）
+
+上記の内部ルート未接続という記述のうち、クイック作成のみローカル実装。Webビルドの VITE_WEB_API_ENABLED と Worker の WEB_API_ENABLED は既定OFF。Web専用の WEB_ACCESS_AUDIENCE は外部 ACCESS_AUDIENCE と異なる必要があります。WEB_CSRF_SECRET は独立した32バイト乱数の小文字16進表現を想定。配備・権限・秘密設定は未実施。
+
+GET /internal/api/csrf と POST /internal/api/links は同一オリジンのブラウザーから X-Shoug-Web: 1 を要求します。前者で認証セッションに束縛した最長5分の署名付きトークンを発行。後者は Origin と X-CSRF-Token も検証し、既存の作成権限・冪等処理を共有します。セッション更新時は再取得が必要。Cookieと署名済みアサーションが一致しない場合は拒否します。#2 で [Access Cookie](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/) の転送・一致と [Workers の Access コンテキスト](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) が同時に成立することを確認するまで有効化しません。成立しない場合は構成の再検討が必要です。
