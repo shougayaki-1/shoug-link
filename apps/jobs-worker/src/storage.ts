@@ -10,7 +10,9 @@ export const maxAttempts=5;
 const leaseMs=30_000;
 const redispatchMs=60_000;
 export const now="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
-const pending="metadata_staged_at IS NULL AND event_type IN ('link.create','link.edit','link.restore')";
+const edits="metadata_staged_at IS NULL AND event_type IN ('link.create','link.edit','link.restore')";
+const releases="metadata_staged_at IS NULL AND event_type IN ('link.usage.delete','link.password.delete')";
+const pending=`((${edits}) OR (${releases}))`;
 const due=`type=? AND status IN ('queued','running') AND
   ((status='queued' AND scheduled_at<=${now}) OR (status='running' AND lease_until<=${now}))`;
 const idPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -108,8 +110,11 @@ export class MetadataStore extends JobStore {
   // The outbox event ID is also the stable job ID. Publication to a broker
   // happens later. A lost response cannot create another job or hide an event.
   async stage() {
-    const event=await this.s(`SELECT id,resource_id,payload_json FROM outbox_events
-      WHERE ${pending} ORDER BY created_at,id LIMIT 1`).first<Event>();
+    // Merge the two ordered partial indexes. One expanded IN clause instead
+    // scans and sorts the whole outbox on every poll, including empty polls.
+    const event=await this.s(`SELECT id,resource_id,payload_json,created_at FROM outbox_events WHERE ${edits}
+      UNION ALL SELECT id,resource_id,payload_json,created_at FROM outbox_events WHERE ${releases}
+      ORDER BY created_at,id LIMIT 1`).first<Event>();
     if (!event) return null;
     const data=payload(event.payload_json);
     const valid=validId(event.id) && data?.linkId===event.resource_id;

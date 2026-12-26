@@ -1,4 +1,4 @@
-// Offline only. Independently verify the target, migration journal (0001–0014),
+// Offline only. Independently verify the target, migration journal (0001–0015),
 // Access identity and hostname before preparing a seed. Never log bound values.
 type VerifiedSeed = {
   ownerId: string;
@@ -29,7 +29,8 @@ const untouched = [
                  '0004_principal_permissions.sql','0005_classification.sql',
                  '0006_live_aliases_per_link.sql','0007_usage_limits.sql','0008_metadata_jobs.sql',
                  '0009_redirect_rules.sql','0010_link_health.sql','0011_retained_usage_count.sql',
-                 '0012_link_credentials.sql','0013_mcp_operation_logs.sql','0014_webhooks.sql')`,
+                 '0012_link_credentials.sql','0013_mcp_operation_logs.sql','0014_webhooks.sql',
+                 '0015_metadata_releases.sql')`,
   `NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table'
     AND name NOT IN (${allowedTables.map(name => `'${name}'`).join(',')}))`,
   ...otherTables.map(name => `NOT EXISTS (SELECT 1 FROM ${name})`),

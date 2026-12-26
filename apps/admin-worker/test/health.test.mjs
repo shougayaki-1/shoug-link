@@ -189,3 +189,13 @@ test('initial one-use and counted targets reject manual admission independently 
     assert.equal(f.db.prepare('SELECT used_count FROM link_usage_limits WHERE link_id=?').get(id).used_count,0);
   }
 });
+
+test('a password on its own prevents manual health admission even with password UI disabled',async t=>{
+  const f=setup(t,{permissions,config:enabled});
+  const {id}=await create(f,'guarded');
+  f.db.prepare("INSERT INTO link_credentials VALUES (?,1,1,?,?,1,'[]')").run(id,'a'.repeat(32),'b'.repeat(64));
+  const view=await (await f.get('/links/'+id+'/health')).json();
+  assert.equal(view.canCheck,false);
+  assert.equal((await check(f,id)).status,409);
+  assert.deepEqual(counts(f.db),[0,0,0]);
+});
