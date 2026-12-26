@@ -152,7 +152,7 @@ export class CoreLinks {
     if (!domain || domain.hostname.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(domain.hostname)) {
       throw new CoreError('ineligible');
     }
-    const destinationHost = new URL(url).hostname.replace(/\.$/, '');
+    const destinationHost = new URL(url).hostname.replace(/\.+$/, '');
     if (await this.first('SELECT id FROM domains WHERE hostname=?', destinationHost)) throw new CoreError('invalid-input');
     for (let attempt = 0; attempt < (customSlug === null ? 6 : 1); attempt++) {
       const slug = customSlug ?? randomSlug();
@@ -225,7 +225,7 @@ export class CoreLinks {
     if (old.status!=='active' && old.status!=='paused') throw new CoreError('invalid-input');
     if (old.hostname.length>253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(old.hostname))
       throw new CoreError('ineligible');
-    const host=new URL(destination??normalizeDestination(old.destination_url)).hostname.replace(/\.$/,'');
+    const host=new URL(destination??normalizeDestination(old.destination_url)).hostname.replace(/\.+$/,'');
     if (await this.first('SELECT id FROM domains WHERE hostname=?',host)) throw new CoreError('invalid-input');
     const link:LinkResult={id,publicUrlId:old.id,domainId:old.domain_id,slug:old.normalized_slug,
       revision:revision+1,status:incoming.status??old.status,updatedAt:now,domainHostname:old.hostname};
@@ -301,7 +301,7 @@ export class CoreLinks {
       (old.enabled!==0||old.deleted_at===null||old.primary_deleted_at!==old.deleted_at))throw new CoreError('ineligible');
     // Deletion remains possible even if the old destination or domain is no
     // longer eligible; restore must never reactivate a known self loop.
-    const host=deleting?null:new URL(normalizeDestination(old.destination_url)).hostname.replace(/\.$/,'');
+    const host=deleting?null:new URL(normalizeDestination(old.destination_url)).hostname.replace(/\.+$/,'');
     if(host!==null&&await this.first('SELECT id FROM domains WHERE hostname=?',host))throw new CoreError('invalid-input');
     const link:LinkResult={id,publicUrlId:old.id,domainId:old.domain_id,slug:old.normalized_slug,domainHostname:old.hostname,
       revision:revision+1,status:deleting?'deleted':prior,updatedAt:now};

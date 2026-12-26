@@ -118,7 +118,9 @@ test('Size, media type, malformed JSON, URL and key validation are covered by ro
   await problem(await post('{'+' '.repeat(16_384)),413,'body_too_large');
   await problem(await post('{'),400,'malformed_json');
   await problem(await post({...secretFree,actorId}),422,'invalid_link');
-  await problem(await post({destinationUrl:'https://short.test/no-loop'}),422,'invalid_link');
+  for (const suffix of ['', '.', '..']) {
+    await problem(await post({destinationUrl:'https://short.test'+suffix+'/no-loop'}),422,'invalid_link');
+  }
   assert.equal(batches(),0);assert.deepEqual(effects(db),[0,0,0,0,0,0]);
 });
 
@@ -235,7 +237,7 @@ test('PATCH missing/unsafe tags, unsupported or empty mutation, loop and deleted
   const made=await post();const {id}=await made.json();const tag=made.headers.get('ETag');
   await problem(await patch(id,{title:'x'}),428,'if_match_required');
   for(const value of ['*',`W/${tag}`,`"sl-${secondary}-v1"`,'invalid'])await problem(await patch(id,{title:'x'},{'If-Match':value}),412,'revision_mismatch');
-  for(const value of [{},{slug:'other'},{status:'deleted'},{destinationUrl:'file:///etc/passwd'},{destinationUrl:'https://short.test/loop'},{destinationUrl:'https://u:p@example.test/a'}]) {
+  for(const value of [{},{slug:'other'},{status:'deleted'},{destinationUrl:'file:///etc/passwd'},{destinationUrl:'https://short.test/loop'},{destinationUrl:'https://other-short.test../loop'},{destinationUrl:'https://u:p@example.test/a'}]) {
     await problem(await patch(id,value,{'If-Match':tag}),422,'invalid_link');
   }
   assert.deepEqual(effects(db),[1,1,1,1,1,1]);
