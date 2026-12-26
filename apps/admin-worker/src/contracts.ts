@@ -1,3 +1,4 @@
+import { aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput } from '@shoug-link/admin-contract/links';
 import { z } from 'zod';
 import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
 export { versionSummary, linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
@@ -31,6 +32,13 @@ const transitionFailures={
 };
 const transitionResponses={...transitionFailures,
   '200':{description:'Applied (or original authorized revision replayed)',content:json(detailedLink),headers:{ETag:etag}}};
+const aliasPageParams=[
+  {name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+  {name:'cursor',in:'query',schema:{type:'string',maxLength:140}},
+];
+const aliasParams=[...transitionParams,{name:'aliasId',in:'path',required:true,schema:z.toJSONSchema(linkId)}];
+const aliasSuccess={description:'Alias and updated parent revision',headers:{ETag:etag},content:json(aliasReceipt)};
+const aliasFailures={...transitionFailures,'413':failure('Request body too large'),'415':failure('Unsupported request media type')};
 const classificationList = (operationId:string,schema:z.ZodType) => ({get:{
   operationId, summary:'List classifications by ascending ID with links:read',
   parameters:[{name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
@@ -52,6 +60,32 @@ export const openapi = {
   components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
   security:[{accessOAuth:[]}],
   paths:{
+    '/domains':{get:{
+      operationId:'listDomains',summary:'List verified active domains by ascending ID. Requires links:read.',
+      parameters:aliasPageParams,
+      responses:{'200':{description:'Active domains',content:json(domainPage)},...authFailures,'400':failure('Invalid page')},
+    }},
+    '/links/{id}/aliases':{get:{
+      operationId:'listLinkAliases',summary:'List non-retired aliases by ascending ID. Requires links:read.',
+      parameters:[transitionParams[0],...aliasPageParams],
+      responses:{'200':{description:'Alias page with parent link revision',headers:{ETag:etag},content:json(aliasPage)},
+        ...authFailures,'400':failure('Invalid page'),'404':failure('Link not found')},
+    },post:{
+      operationId:'createLinkAlias',summary:'Reserve an alias on an active verified domain without changing the primary URL',
+      description:'Requires links:read, links:update and links:create. The parent link ETag guards all aliases. Maximum 200 non-retired aliases per link.',
+      parameters:transitionParams,requestBody:{required:true,content:json(createAliasInput)},
+      responses:{'201':{...aliasSuccess,headers:{ETag:etag,Location:{description:'New alias',schema:{type:'string'}}}},
+        ...aliasFailures,'409':failure('Reserved slug, alias limit or key conflict')},
+    }},
+    '/links/{id}/aliases/{aliasId}':{patch:{
+      operationId:'updateLinkAlias',summary:'Enable or disable an alias with links:read and links:update',
+      parameters:aliasParams,requestBody:{required:true,content:json(updateAliasInput)},
+      responses:{'200':aliasSuccess,...aliasFailures},
+    },delete:{
+      operationId:'deleteLinkAlias',summary:'Permanently retire an alias. The slug remains reserved.',
+      description:'Requires links:read, links:update and links:delete. No body or query.',
+      parameters:aliasParams,responses:{'200':aliasSuccess,...transitionFailures},
+    }},
     '/folders':{...classificationList('listFolders',folderPage),
       post:classificationCreate('createFolder','folders:create',createFolderInput,folder)},
     '/tags':{...classificationList('listTags',tagPage),

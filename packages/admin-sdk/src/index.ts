@@ -1,5 +1,6 @@
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
 import {
+  aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput, type CreateAlias, type UpdateAlias,
   createFolderInput, createTagInput, folder, tag,
   folderPage, tagPage, pageQuery, type CreateLink, type UpdateLink, type ListQuery, type LinkBody, type DetailedLinkBody, type LinkPage,
   type LinkVersion, type LinkVersionPage, historyQuery, historyPage, historyDetail, versionSummary,
@@ -7,6 +8,7 @@ import {
 } from '@shoug-link/admin-contract/links';
 
 export {
+  type CreateAlias, type UpdateAlias, type LinkAlias, type PublicDomain,
   compareLinkVersions, type LinkVersion, type LinkVersionSummary, type LinkVersionPage, type VersionChange,
 } from '@shoug-link/admin-contract/links';
 export type { CreateLink, UpdateLink, LinkPage };
@@ -78,7 +80,7 @@ async function readText(response: Response, limit: number) {
 }
 
 type Operation = {
-  resource?: 'folders'|'tags';
+  resource?: 'folders'|'tags'|'domains';
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   path: string;
   key?: string;
@@ -152,7 +154,7 @@ export function createAdminClient(options: AdminOptions) {
         else void response.body?.cancel().catch(() => {});
         throw new AdminApiError(decodeAdminError(response.status, type ?? null, text));
       }
-      const created = method === 'POST' && (path === '' || path.endsWith('/duplicate'));
+      const created = method === 'POST' && (path === '' || path.endsWith('/duplicate') || path.endsWith('/aliases'));
       if (response.status !== (created ? 201 : 200) || type !== 'application/json') {
         void response.body?.cancel().catch(() => {});
         throw invalid();
@@ -200,7 +202,54 @@ export function createAdminClient(options: AdminOptions) {
     return result.data;
   }
 
+  function pagePath(filters:ListLinkVersions) {
+    const query=pageQuery.safeParse({...filters,limit:filters.limit?.toString()});
+    input(query.success);
+    const params=new URLSearchParams();
+    if (query.data.limit) params.set('limit',query.data.limit);
+    if (query.data.cursor) params.set('cursor',query.data.cursor);
+    return params.size?'?'+params:'';
+  }
+
+  function validPage(page:{items:Array<{id:string}>;nextCursor:string|null},filters:ListLinkVersions,prefix:string) {
+    const ids=page.items.map(item=>item.id);
+    return ids.length<=(filters.limit??50) &&
+      ids.every((id,index)=>index===0 ? (!filters.cursor || id>filters.cursor.slice(prefix.length)) : id>ids[index-1]!) &&
+      (page.nextCursor===null || (ids.length>0 && page.nextCursor===prefix+ids.at(-1)));
+  }
+
+  async function aliasChange(id:string,method:'POST'|'PATCH'|'DELETE',write:Write,aliasId?:string,values?:CreateAlias|UpdateAlias) {
+    const path=itemPath(id)+'/aliases'+(method==='POST'?'':itemPath(aliasId!));
+    const body=method==='POST'?createAliasInput.safeParse(values):method==='PATCH'?updateAliasInput.safeParse(values):null;
+    input(!body || body.success);
+    const {data,etag}=await send({method,path,key:write?.idempotencyKey,ifMatch:write?.ifMatch,body:body?.data});
+    const result=aliasReceipt.safeParse(data);
+    if (!result.success || result.data.linkId!==id || etag!==`"sl-${id}-v${result.data.revision}"` ||
+        write.ifMatch!==`"sl-${id}-v${result.data.revision-1}"`) throw invalid();
+    const {alias}=result.data;
+    if ((aliasId && alias.id!==aliasId) || (method==='DELETE')!==(alias.deletedAt!==null) ||
+        (values && 'domainId' in values && (values.domainId!==alias.domainId || alias.slug!==values.slug.toLowerCase() || !alias.enabled)) ||
+        (values && 'enabled' in values && values.enabled!==alias.enabled)) throw invalid();
+    return {...result.data,etag};
+  }
+
   return {
+    async listDomains(filters:ListLinkVersions={}) {
+      const {data}=await send({resource:'domains',method:'GET',path:pagePath(filters)});
+      const result=domainPage.safeParse(data);
+      if (!result.success || !validPage(result.data,filters,'domains.')) throw invalid();
+      return result.data;
+    },
+    async listLinkAliases(id:string,filters:ListLinkVersions={}) {
+      const {data,etag}=await send({method:'GET',path:itemPath(id)+'/aliases'+pagePath(filters)});
+      const result=aliasPage.safeParse(data);
+      if (!result.success || result.data.linkId!==id || etag!==`"sl-${id}-v${result.data.revision}"` ||
+          !validPage(result.data,filters,'aliases.'+id+'.') || result.data.items.some(item=>item.deletedAt!==null)) throw invalid();
+      return {...result.data,etag};
+    },
+    createLinkAlias:(id:string,values:CreateAlias,write:Write)=>aliasChange(id,'POST',write,undefined,values),
+    updateLinkAlias:(id:string,aliasId:string,values:UpdateAlias,write:Write)=>aliasChange(id,'PATCH',write,aliasId,values),
+    deleteLinkAlias:(id:string,aliasId:string,write:Write)=>aliasChange(id,'DELETE',write,aliasId),
     async createFolder(values: CreateFolder, idempotencyKey: string) {
       const body = createFolderInput.safeParse(values);
       input(body.success);
