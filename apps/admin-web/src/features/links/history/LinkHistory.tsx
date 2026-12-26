@@ -1,3 +1,4 @@
+import { useClassificationChoices } from '../list/useClassificationChoices.ts';
 import { useEffect, useId, useState } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -9,7 +10,7 @@ import {
 
 const actions = { create: '作成', edit: '編集', delete: '削除', restore: '復元' };
 const fields = {
-  folderId:'フォルダID',tagIds:'タグID',
+  folderId:'フォルダ',tagIds:'タグ',
   startsAt:'開始日時',expiresAt:'終了日時',destinationUrl: 'リンク先URL', title: 'タイトル', description: '説明',
   status: '公開状態', domainId: 'ドメインID', slug: '短縮パス', isFavorite: 'お気に入り',
 };
@@ -18,8 +19,11 @@ const date = new Intl.DateTimeFormat('ja-JP', {
   hour: '2-digit', minute: '2-digit',
 });
 
-function display(field: VersionChange['field'], value: VersionChange['before']) {
-  if (Array.isArray(value)) return value.length ? value.join('、') : '未設定';
+type Choices = ReturnType<typeof useClassificationChoices>['choices'];
+function display(field: VersionChange['field'], value: VersionChange['before'], choices?: Choices) {
+  if (Array.isArray(value)) return value.length
+    ? value.map(id=>choices?.tags.find(tag=>tag.id===id)?.name ?? id).join('、') : '未設定';
+  if (field==='folderId' && value) return choices?.folders.find(f=>f.id===value)?.name ?? String(value);
   if (typeof value === 'boolean') return value ? '登録済み' : '未登録';
   if (field === 'status') {
     if (value === 'active') return '公開中';
@@ -79,6 +83,7 @@ export function ConflictPreview({ linkId, revision }: { linkId: string; revision
     return () => controller.abort();
   }, [linkId, revision, attempt]);
 
+  const {choices} = useClassificationChoices(Boolean(latest?.snapshot.folderId || latest?.snapshot.tagIds?.length));
   if (error) return <Box role="alert">{error}
     <Button onClick={() => { setError(undefined); retry(n => n + 1); }}>再試行</Button>
   </Box>;
@@ -86,11 +91,12 @@ export function ConflictPreview({ linkId, revision }: { linkId: string; revision
   return <Box sx={{ bgcolor: 'action.hover', p: 2, borderRadius: 3 }}>
     <Typography component="h3" variant="subtitle1">保存済みの内容 ・ 第{latest.version}版</Typography>
     <Box component="dl" sx={{ m: 0 }}>
-      {(['title', 'destinationUrl', 'description', 'status', 'startsAt', 'expiresAt', 'isFavorite'] as const).map(field =>
+      {(['title', 'destinationUrl', 'description', 'status', 'startsAt', 'expiresAt', 'isFavorite', 'folderId', 'tagIds'] as const)
+        .filter(field=>latest.snapshot[field]!==undefined).map(field =>
         <Box key={field} sx={{ mt: 1 }}>
           <Typography component="dt" variant="body2" color="text.secondary">{fields[field]}</Typography>
           <Box component="dd" sx={{ m: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
-            <bdi>{display(field, latest.snapshot[field])}</bdi>
+            <bdi>{display(field, latest.snapshot[field], choices)}</bdi>
           </Box>
         </Box>
       )}
@@ -119,6 +125,8 @@ function Difference({ linkId, before, after, restore }: { linkId: string; before
       });
     return () => controller.abort();
   }, [linkId, before, after, attempt]);
+  const classification=changes?.some(change=>change.field==='folderId'||change.field==='tagIds') ?? false;
+  const {choices} = useClassificationChoices(classification);
 
   if (error) return <Box role="alert">{error}
     <Button sx={{ minHeight: 48 }} onClick={() => { setError(undefined); retry(n => n + 1); }}>再試行</Button>
@@ -130,6 +138,7 @@ function Difference({ linkId, before, after, restore }: { linkId: string; before
     </Typography>
     {restore && canRestore && after===restore.current && before<after && changes.length>0 &&
       <Button variant="outlined" onClick={()=>restore.onRestore(before)}>第{before}版に戻す</Button>}
+    {classification && <Typography variant="body2">分類は現在の名称で表示します。名称を取得できない場合はIDを表示します。</Typography>}
     {changes.map(({ field, before: left, after: right }) => (
       <Box key={field} sx={{ borderTop: 1, borderColor: 'divider', pt: 1.5 }}>
         <Typography component="h4" sx={{ fontWeight: 700 }}>{fields[field]}</Typography>
@@ -140,7 +149,7 @@ function Difference({ linkId, before, after, restore }: { linkId: string; before
               bgcolor: 'action.hover', borderLeft: 3, borderColor: version === after ? 'primary.main' : 'divider' }}>
               <Typography component="dt" variant="body2" color={version === after ? 'primary.main' : 'text.secondary'} sx={{ fontWeight: 600 }}>{label} ・ 第{version}版</Typography>
               <Box component="dd" sx={{ m: 0, mt: 0.5, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
-                <bdi>{display(field, value)}</bdi>
+                <bdi>{display(field, value, choices)}</bdi>
               </Box>
             </Box>
           ))}

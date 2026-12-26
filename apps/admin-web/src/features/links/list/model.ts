@@ -3,6 +3,8 @@ import { listInput } from '@shoug-link/admin-contract/links';
 export type Status = 'active' | 'paused' | 'deleted';
 export type ListQuery = { folderId?:string; tagIds?:string; favorite?: 'true'; q?: string; cursor?: string; limit?: number; status?: Status };
 export type ListItem = {
+  folderId?: string|null;
+  tagIds?: string[];
   id: string;
   startsAt?: string|null;
   expiresAt?: string|null;
