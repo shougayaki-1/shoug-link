@@ -1,3 +1,5 @@
+import { aliasPermissions, isPublicHostname, MAX_ALIASES, SNAPSHOT_ALIASES, type AliasChange } from './aliases.js';
+export type { AliasChange } from './aliases.js';
 type Value = string | number | null;
 export interface Statement {
   bind(...values: Value[]): Statement;
@@ -19,13 +21,15 @@ type Assignment = {folderId?:string|null; tagIds?:string[]};
 export type EditLink = Assignment & { startsAt?:string|null; expiresAt?:string|null; isFavorite?: boolean; destinationUrl?: string; title?: string; description?: string | null; status?: 'active' | 'paused' };
 export type CreateLink = Assignment & { domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
 type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: string; revision: number; status: 'active' | 'paused' | 'deleted'; updatedAt: number; domainHostname?: string };
-type Failure = 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
+type AliasResult = LinkResult & {domainHostname:string;createdAt:number;enabled:boolean;deletedAt:number|null};
+type Failure = 'alias-limit' | 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
 export class CoreError extends Error {
   constructor(readonly code: Failure) { super(code); }
 }
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
 const DAY_MS = 86_400_000;
 const adminPermissions:Readonly<Record<string,string>>={
+  ...aliasPermissions,
   'admin-v1-set-tags':'links:update',
   'admin-v1-folder-create':'folders:create','admin-v1-tag-create':'tags:create',
   'admin-v1-duplicate':'links:create','admin-v1-version':'links:restore','admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
@@ -65,13 +69,13 @@ export function normalizeDestination(value: string) {
   return url.href;
 }
 
-const CLASSIFICATION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const RESOURCE_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 function assignmentValues({folderId,tagIds}:Assignment) {
-  if (folderId!=null && (typeof folderId!=='string' || !CLASSIFICATION_ID.test(folderId))) {
+  if (folderId!=null && (typeof folderId!=='string' || !RESOURCE_ID.test(folderId))) {
     throw new CoreError('invalid-classification');
   }
   if (tagIds!==undefined && (!Array.isArray(tagIds) || tagIds.length>50 ||
-      new Set(tagIds).size!==tagIds.length || tagIds.some(id=>typeof id!=='string'||!CLASSIFICATION_ID.test(id)))) {
+      new Set(tagIds).size!==tagIds.length || tagIds.some(id=>typeof id!=='string'||!RESOURCE_ID.test(id)))) {
     throw new CoreError('invalid-classification');
   }
   // NULL means omitted. An explicit empty array replaces the current set.
@@ -85,7 +89,7 @@ const CURRENT_TAGS = `(SELECT json_group_array(tag_id) FROM
 const SNAPSHOT = `json_object('destinationUrl',l.destination_url,'title',l.title,'description',l.description,'status',l.status,
  'redirectStatus',l.redirect_status,'isFavorite',l.is_favorite,'startsAt',l.starts_at,'expiresAt',l.expires_at,
  'fallbackUrl',l.fallback_url,'queryPolicy',l.query_policy,'domainId',p.domain_id,'slug',p.normalized_slug,
- 'primaryEnabled',p.enabled,'folderId',l.folder_id,'tagIds',json(COALESCE(?,${CURRENT_TAGS})))`;
+ 'primaryEnabled',p.enabled,'aliases',json(${SNAPSHOT_ALIASES}),'folderId',l.folder_id,'tagIds',json(COALESCE(?,${CURRENT_TAGS})))`;
 
 function timestamp(value:string|null|undefined) {
   if (value==null) return value;
@@ -105,6 +109,7 @@ export class CoreLinks {
     if(proof){requireCurrentOwner(proof);if(!permission)throw new CoreError('forbidden');}
     const accessCondition = proof ? `AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)
+      ${operation.startsWith('admin-v1-alias-') ? "AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:update')" : ''}
       ${needsRead || operation !== 'admin-v1-create' ? "AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')" : ''}` : '';
     const previous = await this.first<{request_hash: string; response_json: string}>(`SELECT i.request_hash,i.response_json FROM idempotency_keys i
       JOIN principals a ON a.id=i.principal_id AND a.enabled=1
@@ -125,8 +130,9 @@ export class CoreLinks {
       scope.actorId, operation, scope.idempotencyKey, now);
   }
   private effects(scope: Scope, op: 'create' | 'edit' | 'delete' | 'restore', link: LinkResult, versionId: string, hash: string,
-    now: number, restoredFrom: number | null, idempotencyOperation: string = op, cleanupExpired=false, tags:string|null=null) {
-    const event = 'link.' + op;
+    now: number, restoredFrom: number | null, idempotencyOperation: string = op, cleanupExpired=false, tags:string|null=null,
+    alias?:{action:AliasChange['action'];auditId:string;mutation:Statement}) {
+    const event = alias ? 'link.alias.'+alias.action : 'link.' + op;
     const proof='accessOwner' in scope ? (scope as AdminCreateScope).accessOwner : undefined;
     // The final NOT NULL idempotency key is a transactional expiry fence. If
     // the signed assertion expires after the guarded mutation but before
@@ -146,14 +152,21 @@ export class CoreLinks {
     const tagsMatch=tags===null ? '' : ` AND (SELECT ${CURRENT_TAGS} FROM links l WHERE l.id=?)=?`;
     const effectKey=proof?`CASE WHEN ${CURRENT_DB_EXPIRY}${tagsMatch} THEN ? ELSE NULL END`:'?';
     const keyArgs=proof?[proof.expiresAtSeconds,...(tags===null?[]:[link.id,tags]),scope.idempotencyKey]:[scope.idempotencyKey];
-    // link_versions is the per-batch anchor: if its guarded INSERT was a no-op, all effects are no-ops.
+    // Alias writes need the new reservation in the snapshot. Use the audit ID
+    // as an earlier, per-batch anchor. If its guarded reservation is suppressed,
+    // the NOT NULL version ID aborts the batch, including the revision change.
+    const first=alias
+      ? this.s('UPDATE links SET revision=revision+1,updated_at=? WHERE id=? AND changes()=1',now,link.id)
+      : this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,request_id,created_at)
+          SELECT ?,?,?,?,'applied',?,? FROM link_versions WHERE id=?`,
+          uuidV7(now),scope.actorId,event,link.id,scope.requestId??null,now,versionId);
+    const version=this.s(`INSERT INTO link_versions(id,link_id,version,snapshot_json,schema_version,change_type,change_summary,actor_id,restored_from_version,created_at)
+      SELECT ${alias?'CASE WHEN changes()=1 AND l.revision=? THEN ? ELSE NULL END':'?'},l.id,l.revision,${SNAPSHOT},1,?,?,?, ?,?
+      FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 WHERE l.id=?
+        AND ${alias?'EXISTS(SELECT 1 FROM audit_logs WHERE id=?)':'changes()=1'}`,
+      ...(alias?[link.revision]:[]),versionId,tags,op,event,scope.actorId,restoredFrom,now,link.id,...(alias?[alias.auditId]:[]));
     return [
-      this.s(`INSERT INTO link_versions(id,link_id,version,snapshot_json,schema_version,change_type,change_summary,actor_id,restored_from_version,created_at)
-        SELECT ?,l.id,l.revision,${SNAPSHOT},1,?,?,?, ?,?
-        FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 WHERE l.id=? AND changes()=1`,
-      versionId, tags, op, event, scope.actorId, restoredFrom, now, link.id),
-      this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,request_id,created_at)
-        SELECT ?,?,?,?,'applied',?,? FROM link_versions WHERE id=?`, uuidV7(now), scope.actorId, event, link.id, scope.requestId ?? null, now, versionId),
+      ...(alias?[first,alias.mutation,version]:[version,first]),
       this.s(`INSERT INTO outbox_events(id,event_type,resource_id,payload_json,created_at)
         SELECT ?,?,?,json_object('schemaVersion',1,'linkId',?,'revision',?),? FROM link_versions WHERE id=?`, uuidV7(now), event, link.id, link.id, link.revision, now, versionId),
       ...(cleanupExpired ? [this.s(`DELETE FROM idempotency_keys WHERE principal_id=? AND operation=? AND key=? AND expires_at<=?
@@ -172,6 +185,98 @@ export class CoreLinks {
     if (changed !== 1 || expected.some(i => results[i]?.meta.changes !== 1)) throw new Error('Core D1 effect mismatch');
     return true;
   }
+  async changeAlias(scope:AdminCreateScope,id:string,revision:number,change:AliasChange):Promise<AliasResult> {
+    const owner=scope.accessOwner;
+    requireCurrentOwner(owner);
+    if (!RESOURCE_ID.test(id) || !Number.isSafeInteger(revision) || revision<1 || revision>=Number.MAX_SAFE_INTEGER ||
+        !RESOURCE_ID.test(change.action==='create'?change.domainId:change.aliasId) ||
+        (change.action==='edit' && typeof change.enabled!=='boolean')) throw new CoreError('invalid-input');
+
+    const now=Date.now();
+    const operation=`admin-v1-alias-${change.action}` as const;
+    const slug=change.action==='create'?normalizeSlug(change.slug):null;
+    const targetId=change.action==='create'?change.domainId:change.aliasId;
+    const enabled=change.action==='create' || (change.action==='edit' && change.enabled);
+    const hash=await this.digest(scope,[id,revision,targetId,slug,enabled]);
+    const replay=()=>this.replay<AliasResult>(scope,operation,hash,now);
+    const existing=await replay();
+    if (existing) return existing;
+
+    const permitted=`a.id=? AND a.type='owner' AND a.enabled=1 AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
+      AND EXISTS(SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission='links:read')
+      AND EXISTS(SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission='links:update')
+      AND EXISTS(SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission=?)`;
+    const proof=[scope.actorId,owner.issuer,owner.subject,owner.expiresAtSeconds,aliasPermissions[operation]];
+    const read=()=>this.first<{
+      id:string|null;revision:number;status:LinkResult['status'];destination_url:string;alias_id:string|null;
+      domain_id:string|null;hostname:string|null;normalized_slug:string;created_at:number;
+    }>(`SELECT l.id,l.revision,l.status,l.destination_url,u.id AS alias_id,u.normalized_slug,u.created_at,
+        d.id AS domain_id,d.hostname
+      FROM principals a LEFT JOIN links l ON l.id=?
+      LEFT JOIN public_urls u ON u.link_id=l.id AND u.id=? AND u.is_primary=0 AND u.deleted_at IS NULL
+      LEFT JOIN domains d ON d.id=COALESCE(?,u.domain_id)
+      WHERE ${permitted}`,id,change.action==='create'?null:targetId,change.action==='create'?targetId:null,...proof);
+    const before=await read();
+    if (!before) throw new CoreError('forbidden');
+    if (!before.id) throw new CoreError('not-found');
+    if (before.revision!==revision) {
+      const won=await replay(); if (won) return won;
+      throw new CoreError('stale');
+    }
+    if (before.status==='deleted') throw new CoreError('not-editable');
+    if (change.action!=='create' && !before.alias_id) throw new CoreError('not-found');
+    if (!before.domain_id || !before.hostname || !isPublicHostname(before.hostname)) throw new CoreError('ineligible');
+    const host=enabled?new URL(normalizeDestination(before.destination_url)).hostname.replace(/\.+$/,''):null;
+    const result:AliasResult={
+      id,revision:revision+1,publicUrlId:before.alias_id??uuidV7(now),status:before.status,updatedAt:now,
+      domainId:before.domain_id,domainHostname:before.hostname,slug:slug??before.normalized_slug,
+      createdAt:change.action==='create'?now:before.created_at,enabled,deletedAt:change.action==='delete'?now:null,
+    };
+    const auditId=uuidV7(now);
+    const anchored='EXISTS(SELECT 1 FROM audit_logs WHERE id=?)';
+    const mutation=change.action==='create'
+      ? this.s(`INSERT INTO public_urls(id,link_id,domain_id,normalized_slug,is_primary,enabled,created_at)
+          SELECT ?,?,?,?,0,1,? WHERE ${anchored}`, result.publicUrlId,id,result.domainId,result.slug,now,auditId)
+      : this.s(`UPDATE public_urls SET enabled=?,deleted_at=? WHERE id=? AND link_id=? AND is_primary=0
+          AND domain_id=? AND normalized_slug=? AND deleted_at IS NULL AND ${anchored}`,
+          Number(enabled),result.deletedAt,result.publicUrlId,id,result.domainId,result.slug,auditId);
+    const room=`(SELECT COUNT(*) FROM public_urls WHERE link_id=links.id AND is_primary=0 AND deleted_at IS NULL) < ${MAX_ALIASES}`;
+    try {
+      requireCurrentOwner(owner);
+      const changed=await this.execute([
+        // The first guarded write is an audit marker unique to this batch.
+        // No marker means no revision change or reservation, even after a race.
+        this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,request_id,created_at)
+          SELECT ?,?,?,id,'applied',?,? FROM links WHERE id=? AND revision=? AND status=? AND deleted_at IS NULL
+          AND destination_url=? AND EXISTS (SELECT 1 FROM principals a WHERE ${permitted})
+          AND EXISTS (SELECT 1 FROM public_urls p WHERE p.link_id=links.id AND p.is_primary=1 AND p.enabled=1 AND p.deleted_at IS NULL)
+          AND EXISTS (SELECT 1 FROM domains d WHERE d.id=? AND d.hostname=?
+            AND (?=0 OR (d.status='active' AND d.verified_at IS NOT NULL)))
+          AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?)
+          ${change.action==='create'?'AND '+room:''}`,
+          auditId,scope.actorId,'link.alias.'+change.action,scope.requestId??null,now,id,revision,
+          before.status,before.destination_url,...proof,result.domainId,result.domainHostname,Number(enabled),host),
+        ...this.effects(scope,'edit',result,uuidV7(now),hash,now,null,operation,true,null,{action:change.action,auditId,mutation}),
+      ],0,[1,2,3,4,6]);
+      requireCurrentOwner(owner);
+      if (changed) return result;
+    } catch (error) {
+      const won=await replay(); if (won) return won;
+      if (error instanceof Error && error.message.includes('UNIQUE constraint failed: public_urls.domain_id, public_urls.normalized_slug')) {
+        throw new CoreError('slug-taken');
+      }
+      throw error;
+    }
+    const won=await replay(); if (won) return won;
+    const latest=await read();
+    if (!latest) throw new CoreError('forbidden');
+    if (latest.revision!==revision) throw new CoreError('stale');
+    if (change.action==='create' && !await this.first(`SELECT 1 FROM links WHERE id=? AND ${room}`,id)) {
+      throw new CoreError('alias-limit');
+    }
+    throw new CoreError('ineligible');
+  }
+
   async createClassification(scope: AdminCreateScope, input:
     | { resource: 'folders'; name: string; parentId?: string | null }
     | { resource: 'tags'; name: string; color?: string | null }) {
