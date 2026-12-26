@@ -521,6 +521,28 @@ test('history denies revoked reads and separates missing links from empty pages'
   assert.equal(db.prepare('SELECT count(*) n FROM link_versions').get().n,1);
 });
 
+test('reject raw backslashes before reserving or editing a link and preserve encoded ones', async t => {
+  const { default: redirect } = await import('../../redirect-worker/dist/index.js');
+  const { binding, db, post, patch } = setup(t, { permissions: ['links:create', 'links:read', 'links:update'] });
+  const initial = effects(db);
+  for (const suffix of ['a\\b', '?q=a\\b', '#a\\b']) {
+    await problem(await post({ destinationUrl: 'https://example.test/' + suffix }), 422, 'invalid_link');
+  }
+  assert.deepEqual(effects(db), initial);
+  const destinationUrl = 'https://example.test/?q=a%5Cb#c%5Cd';
+  const created = await post({ destinationUrl });
+  assert.equal(created.status, 201);
+  const { id, shortUrl } = await created.json();
+  const beforeEdit = effects(db);
+  await problem(await patch(id, { destinationUrl: 'https://example.test/#a\\b' }, {
+    'If-Match': created.headers.get('ETag'),
+  }), 422, 'invalid_link');
+  assert.deepEqual(effects(db), beforeEdit);
+  const response = await redirect.fetch(new Request(shortUrl), { CORE_DB: binding });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('Location'), destinationUrl);
+});
+
 test('admin writes immediately control public redirects on the same migrated Core database',async t=>{
   const {default:redirect}=await import('../../redirect-worker/dist/index.js');
   const {db,post,patch,changeState}=setup(t,{permissions:[

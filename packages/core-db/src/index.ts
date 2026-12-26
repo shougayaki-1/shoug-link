@@ -52,7 +52,9 @@ function normalizeSlug(value: string) {
   return value.toLowerCase();
 }
 export function normalizeDestination(value: string) {
-  if (value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value)) throw new CoreError('invalid-input');
+  // URL serializes raw backslashes differently in paths and in queries/fragments.
+  // Match the public redirect and Web form before writing a reservation.
+  if (value.length > 4096 || /[\u0000-\u001f\u007f\\]/.test(value)) throw new CoreError('invalid-input');
   let url: URL;
   try { url = new URL(value); } catch { throw new CoreError('invalid-input'); }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
