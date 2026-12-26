@@ -1,3 +1,4 @@
+import { registerRules } from './rules.js';
 import { registerAliasRoutes } from './aliases.js';
 import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
 import { issueToken, validToken, webAssertion } from './web-session.js';
@@ -342,7 +343,7 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   });
 }
 
-export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey) {
+export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey, rulesEnabled=false) {
   const app = new Hono<{Variables:ApiContext}>();
   app.use('/internal/api/*',async (c,next)=>{
     const requestId = crypto.randomUUID();
@@ -373,13 +374,13 @@ export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret
     const token = await issueToken(secret,c.req.header('cf-access-jwt-assertion')!,c.get('owner').expiresAtSeconds);
     return Response.json({token},{headers:safeHeaders});
   });
-  registerLinks(app,db,'/internal/api');
+  registerLinks(app,db,'/internal/api',rulesEnabled);
   app.onError(handleError);
   app.notFound(c=>problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
   return app;
 }
 
-export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey) {
+export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey, rulesEnabled=false) {
   const app = new Hono<{Variables:ApiContext}>();
   app.use(`${API}/*`, async (c,next) => {
     const requestId = crypto.randomUUID();
@@ -415,17 +416,18 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     }
   });
 
-  registerLinks(app,db,API);
+  registerLinks(app,db,API,rulesEnabled);
   app.onError(handleError);
   app.notFound(c => problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
   return app;
 }
 
-function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) {
+function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string,rulesEnabled:boolean) {
   const core = new CoreLinks(db);
   const principal = principalFor(db);
 
   registerAliasRoutes(app,db,base,core,aliasHelpers);
+  registerRules(app,db,base,core,aliasHelpers,rulesEnabled);
   registerReads(app,db,base);
   app.post(`${base}/links`,c=>createLink(c,db,core,base));
 
@@ -530,7 +532,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     }
     if (version!==undefined && !validVersion(version)) return problem(requestId,'missing','not_found');
     const receipt=version===undefined ? await core.adminTransition(scope,op,id.data,revision)
-      : await core.edit(scope,id.data,revision,{},Number(version));
+      : await core.edit(scope,id.data,revision,{},Number(version),rulesEnabled);
     return mutationResponse(requestId,owner,actor.id,op==='delete'?'links:delete':'links:restore',op,receipt);
   };
   app.post(`${base}/links/:id/duplicate`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'duplicate'));
@@ -540,7 +542,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   app.post(`${base}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 }
 
-type WorkerEnv = { WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
+type WorkerEnv = { REDIRECT_RULES_ENABLED?:string; WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
   ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string; ACCESS_OWNER_SUBJECT?: string };
 type WorkerContext = { access?: { aud?: string } };
 export default {
@@ -553,7 +555,7 @@ export default {
       }
       if (ctx?.access?.aud !== env.WEB_ACCESS_AUDIENCE) return problem(crypto.randomUUID(),'auth','access_required');
       return createInternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.WEB_ACCESS_AUDIENCE,
-        ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB,env.WEB_CSRF_SECRET).fetch(request);
+        ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB,env.WEB_CSRF_SECRET,undefined,env.REDIRECT_RULES_ENABLED==='true').fetch(request);
     }
     if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
       !env.ACCESS_AUDIENCE || !env.ACCESS_OWNER_SUBJECT) {
@@ -565,6 +567,6 @@ export default {
       return problem(crypto.randomUUID(),'auth','access_required');
     }
     return createExternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUDIENCE,
-      ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB).fetch(request);
+      ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB,undefined,env.REDIRECT_RULES_ENABLED==='true').fetch(request);
   },
 };

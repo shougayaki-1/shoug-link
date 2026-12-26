@@ -1,3 +1,6 @@
+import {rulesInput,rulesView,rulesMatch,simulationInput,simulationResult,evaluateRules,
+  type RulesInput,type RuleContext} from '@shoug-link/admin-contract/rules';
+export type {RuleContext, RulesInput, RulesView, DraftRule} from '@shoug-link/admin-contract/rules';
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
 import {
   aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput, type CreateAlias, type UpdateAlias,
@@ -234,6 +237,35 @@ export function createAdminClient(options: AdminOptions) {
   }
 
   return {
+    async getLinkRules(id:string) {
+      const {data,etag}=await send({method:'GET',path:itemPath(id)+'/rules'});
+      const parsed=rulesView.safeParse(data);
+      if (!parsed.success || parsed.data.linkId!==id || etag!==`"sl-${id}-v${parsed.data.revision}"`) throw invalid();
+      return {...parsed.data,etag};
+    },
+    async replaceLinkRules(id:string,values:RulesInput,write:Write) {
+      const body=rulesInput.safeParse(values);
+      input(body.success);
+      const {data,etag}=await send({method:'PUT',path:itemPath(id)+'/rules',key:write?.idempotencyKey,
+        ifMatch:write?.ifMatch,body:body.data});
+      const result=rulesView.safeParse(data);
+      if (!result.success || result.data.linkId!==id || etag!==`"sl-${id}-v${result.data.revision}"` ||
+          write.ifMatch!==`"sl-${id}-v${result.data.revision-1}"` || !rulesMatch(result.data.rules,body.data.rules)) throw invalid();
+      return {...result.data,etag};
+    },
+    async evaluateLinkRules(id:string,values:RulesInput & {context:RuleContext},ifMatch:string) {
+      const body=simulationInput.safeParse(values);
+      input(body.success);
+      // This POST has no durable effect; a token refresh can safely replay it.
+      const {data}=await send({method:'POST',path:itemPath(id)+'/rules/evaluate',key:crypto.randomUUID(),
+        ifMatch,body:body.data});
+      const result=simulationResult.safeParse(data);
+      if (!result.success || result.data.index!==evaluateRules(body.data.rules,body.data.context) ||
+          (result.data.index!==null && result.data.destinationUrl!==new URL(body.data.rules[result.data.index]!.destinationUrl).href)) {
+        throw invalid();
+      }
+      return result.data;
+    },
     async listDomains(filters:ListLinkVersions={}) {
       const {data}=await send({resource:'domains',method:'GET',path:pagePath(filters)});
       const result=domainPage.safeParse(data);
