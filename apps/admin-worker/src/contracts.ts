@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { createFolderInput, createTagInput, folder, tag, folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
+import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
 export { versionSummary, linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
 
 // V1 stores SQLite booleans as 0/1. Decode before exposing snapshots or replay receipts.
@@ -80,6 +80,7 @@ export const openapi = {
         {name:'domainId',in:'query',schema:z.toJSONSchema(linkId)},{name:'cursor',in:'query',schema:{type:'string',maxLength:140},description:'Opaque continuation for the same filters'}],
       responses:{'200':{description:'Bounded page',content:json(linkPage)},...authFailures,'400':failure('Invalid filter or cursor')},
     },post:{operationId:'createLink',summary:'Create a short link',
+      description:'Assigning a folder or tags requires links:read in addition to links:create.',
       parameters:[{name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}],
       requestBody:{required:true,content:json(createInput)},
       responses:{'201':{description:'Created (or original result replayed)',content:json(link),headers:{ETag:etag,
@@ -91,6 +92,7 @@ export const openapi = {
       parameters:[{name:'id',in:'path',required:true,schema:z.toJSONSchema(linkId)}],
       responses:{'200':{description:'Link found',content:json(link),headers:{ETag:etag}},...authFailures,'404':failure('Link not found')},
     },patch:{operationId:'updateLink',summary:'Update allowed configuration fields using a strong revision tag',
+      description:'Requires links:read and links:update. Omitted settings stay unchanged. Use null to remove the folder and [] to clear all tags. Tag IDs must be distinct.',
       parameters:[{name:'id',in:'path',required:true,schema:z.toJSONSchema(linkId)},
         {name:'If-Match',in:'header',required:true,schema:{type:'string'},description:'Strong ETag from authorized read; wildcard is not allowed'},
         {name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}],
@@ -101,8 +103,14 @@ export const openapi = {
         '422':failure('Invalid input'),'428':failure('If-Match required')},
     },delete:{operationId:'deleteLink',summary:'Logically delete a link while preserving its URL reservation',
       description:'No request body or query. Requires separate delete and read permissions.',parameters:transitionParams,responses:transitionResponses}},
+    '/links/{id}/tags':{put:{
+      operationId:'replaceLinkTags',summary:'Replace the entire tag set using links:read and links:update',
+      description:'Up to 50 distinct tag IDs. An empty array clears all tags. Other settings are preserved.',
+      parameters:transitionParams,requestBody:{required:true,content:json(replaceTagsInput)},
+      responses:{...transitionResponses,'413':failure('Request body too large'),'415':failure('Unsupported request media type')},
+    }},
     '/links/{id}/versions/{version}/restore':{post:{operationId:'restoreLinkVersion',summary:'Restore an earlier version as a new revision',
-      description:'Requires restore and read. Restores destination, title, description, favorite, period and status. No request body or query.',
+      description:'Requires restore and read. Restores destination, title, description, favorite, period, status and recorded classifications. Older snapshots omit classifications and preserve the current assignment. No request body or query.',
       parameters:[...transitionParams,{name:'version',in:'path',required:true,schema:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}}],
       responses:transitionResponses}},
     '/links/{id}/duplicate':{post:{operationId:'duplicateLink',summary:'Create a new link with a new random slug',
