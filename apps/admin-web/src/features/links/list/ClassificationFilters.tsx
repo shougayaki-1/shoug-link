@@ -1,53 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Checkbox from '@mui/material/Checkbox';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import TextField from '@mui/material/TextField';
 import { webMutation } from '../quick-create/internal.ts';
-import { folder, tag, folderPage, tagPage } from '@shoug-link/admin-contract/links';
+import { useClassificationChoices } from './useClassificationChoices.ts';
+import { folder, tag } from '@shoug-link/admin-contract/links';
 import type { ListQuery } from './model.ts';
-
-type Item = {id:string;name:string;parentId?:string|null};
-
-async function load(resource:'folders'|'tags', signal:AbortSignal) {
-  const items:Item[]=[];
-  let cursor:string|null=null;
-  do {
-    const params=new URLSearchParams({limit:'200'});
-    if (cursor) params.set('cursor',cursor);
-    const response=await fetch('/internal/api/'+resource+'?'+params,{
-      headers:{'X-Shoug-Web':'1'},credentials:'same-origin',mode:'same-origin',
-      redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal,
-    });
-    if (response.status!==200 || response.headers.get('content-type')?.split(';')[0]!=='application/json') throw Error();
-    const page=(resource==='folders'?folderPage:tagPage).parse(await response.json());
-    for (const item of page.items) {
-      if (item.id<=(items.at(-1)?.id??'')) throw Error();
-      items.push(item);
-    }
-    cursor=page.nextCursor;
-    if (cursor && (!page.items.length || cursor!==resource+'.'+items.at(-1)?.id)) throw Error();
-  } while (cursor);
-  return items;
-}
-
-function folderPaths(items:Item[]) {
-  const byId=new Map(items.map(item=>[item.id,item]));
-  return items.map(item=>{
-    const names=[item.name];
-    const visited=new Set([item.id]);
-    let parent=item.parentId;
-    while (parent) {
-      const folder=byId.get(parent);
-      if (!folder || visited.has(parent)) throw Error();
-      visited.add(parent);
-      names.unshift(folder.name);
-      parent=folder.parentId;
-    }
-    return {...item,name:names.join(' / ')};
-  }).sort((a,b)=>a.name.localeCompare(b.name,'ja'));
-}
 
 export function ClassificationFilters({draft,onChange}:{draft:ListQuery;onChange:(value:ListQuery)=>void}) {
   const [open,setOpen]=useState(Boolean(draft.folderId||draft.tagIds));
@@ -83,7 +43,7 @@ export function ClassificationFilters({draft,onChange}:{draft:ListQuery;onChange
       setName('');
       pending.current=null;
       setMessage(saved.name+'を作成しました。');
-      setChoices(undefined);
+      invalidate();
     } catch {
       setMessage('結果を確認できません。同じ操作を再試行してください。');
     } finally {
@@ -91,19 +51,7 @@ export function ClassificationFilters({draft,onChange}:{draft:ListQuery;onChange
       setBusy(false);
     }
   }
-  const [attempt,retry]=useState(0);
-  const [choices,setChoices]=useState<{folders:Item[];tags:Item[]}>();
-  const [failed,setFailed]=useState(false);
-  useEffect(()=>{
-    if (!open || choices) return;
-    const controller=new AbortController();
-    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
-    setFailed(false);
-    Promise.all([load('folders',signal),load('tags',signal)]).then(([folders,tags])=>{
-      if (!signal.aborted) setChoices({folders:folderPaths(folders),tags});
-    }).catch(()=>{if (!controller.signal.aborted) setFailed(true);});
-    return ()=>controller.abort();
-  },[open,choices,attempt]);
+  const {choices,failed,retry,invalidate}=useClassificationChoices(open);
   const selected=draft.tagIds?.split(',')??[];
   const missing=choices && (draft.folderId && !choices.folders.some(f=>f.id===draft.folderId) ||
     selected.some(id=>!choices.tags.some(tag=>tag.id===id)));
@@ -112,7 +60,7 @@ export function ClassificationFilters({draft,onChange}:{draft:ListQuery;onChange
       フォルダ・タグ{draft.folderId||selected.length?'（指定あり）':''}
     </Button>
     {open && <>
-      {failed && <Box role="alert">分類を取得できませんでした。<Button onClick={()=>retry(n=>n+1)}>再試行</Button></Box>}
+      {failed && <Box role="alert">分類を取得できませんでした。<Button onClick={retry}>再試行</Button></Box>}
       {!failed && !choices && <Box role="status">分類を読み込み中…</Box>}
       {choices && <>
         <Box component="select" aria-label="フォルダ" value={draft.folderId??''}

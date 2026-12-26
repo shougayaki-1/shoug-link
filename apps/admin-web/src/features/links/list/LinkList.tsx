@@ -1,6 +1,6 @@
 import { ClassificationFilters } from './ClassificationFilters.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
-import { BulkPause } from './BulkPause.tsx';
+import { BulkActions } from './BulkActions.tsx';
 import { PageExport } from './PageExport.tsx';
 import { useEffect, useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
@@ -93,7 +93,7 @@ function PageRows({items,writeClipboard,reload}:{items:ListItem[];writeClipboard
         indeterminate={chosen.length>0 && chosen.length<items.length}
         onChange={event=>setSelected(event.target.checked?items.map(item=>item.id):[])} />} />
     {chosen.length>0 && <Button onClick={()=>setSelected([])}>選択解除</Button>}
-    {import.meta.env.VITE_WEB_API_ENABLED==='true' && <BulkPause items={chosen} reload={reload} />}
+    {import.meta.env.VITE_WEB_API_ENABLED==='true' && <BulkActions items={chosen} reload={reload} />}
     <PageExport key={selected.join(',')} items={chosen.length?chosen:items} selected={chosen.length>0} />
     <Box component="ul" sx={{listStyle:'none',m:0,p:0}}>
       {items.map(item=><LinkRow key={item.id} item={item} writeClipboard={writeClipboard} reload={reload}
