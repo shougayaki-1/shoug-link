@@ -1,0 +1,170 @@
+import Foundation
+
+public enum Connection: Sendable { case signedOut, connected, expired }
+
+/// One actor per app. The extension can read only an existing, unexpired access token.
+public actor LinkClient {
+    private let oauth: OAuth
+    private let store: any CredentialStore
+    private let role: ClientRole
+    private var generation = UUID()
+    private var authorizing = false
+    private var renewing: Task<Credentials, Error>?
+
+    public init(profile: PublicClient, role: ClientRole, store: any CredentialStore,
+                transport: any HTTPTransport = PrivateHTTP()) {
+        oauth = OAuth(client: profile, transport: transport)
+        self.store = store
+        self.role = role
+    }
+
+    public func connection() throws -> Connection {
+        guard let value = try store.read() else { return .signedOut }
+        guard value.valid else { throw LinkError.storage }
+        return value.expires.timeIntervalSinceNow > 5 ? .connected : .expired
+    }
+
+    public func signIn(using open: @MainActor @Sendable (URL) async throws -> URL) async throws {
+        guard role == .app else { throw LinkError.signIn }
+        guard !authorizing, try store.read() == nil else { throw LinkError.busy }
+        let epoch = generation
+        authorizing = true
+        defer { authorizing = false }
+        let flow = try Authorization(client: oauth.client)
+        let callback: URL
+        do { callback = try await open(flow.url) }
+        catch { throw LinkError.callback }
+        guard epoch == generation else { throw LinkError.signIn }
+        let credentials = try await oauth.exchange(flow.exchange(callback))
+        guard epoch == generation, try store.read() == nil else { throw LinkError.signIn }
+        try store.save(credentials)
+        generation = UUID()
+    }
+
+    /// True only when there was nothing to revoke or all revocations were acknowledged.
+    public func signOut() async throws -> Bool {
+        guard role == .app else { throw LinkError.signIn }
+        generation = UUID()
+        renewing?.cancel()
+        renewing = nil
+        let previous: Credentials?
+        do { previous = try store.read() }
+        catch { try store.clear(); return false }
+        try store.clear()
+        guard let previous else { return true }
+        return await oauth.revoke(previous)
+    }
+
+    public func restoreConnection() async throws {
+        guard let current = try store.read(), current.valid else { throw LinkError.signIn }
+        if current.expires.timeIntervalSinceNow <= 5 {
+            _ = try await renew(current, generation)
+        }
+    }
+
+    private func renew(_ previous: Credentials, _ epoch: UUID) async throws -> Credentials {
+        guard role == .app, epoch == generation, let current = try store.read(), current.valid else {
+            throw LinkError.signIn
+        }
+        if previous != current {
+            guard current.expires.timeIntervalSinceNow > 5 else { throw LinkError.signIn }
+            return current
+        }
+        if let renewing { return try await renewing.value }
+        guard let refresh = current.refresh else { throw LinkError.signIn }
+        let task = Task {
+            defer { if epoch == generation { renewing = nil } }
+            let result = try await oauth.exchange(["grant_type":"refresh_token","refresh_token":refresh])
+            guard epoch == generation, try store.read() == current else { throw LinkError.signIn }
+            try store.save(result)
+            return result
+        }
+        renewing = task
+        return try await task.value
+    }
+
+    private func send(_ input: URLRequest, created: Bool = false) async throws -> Reply {
+        let epoch = generation
+        guard var credential = try store.read(), credential.valid else { throw LinkError.signIn }
+        var rotated = false
+        if credential.expires.timeIntervalSinceNow <= 5 || renewing != nil {
+            credential = try await renew(credential, epoch)
+            rotated = true
+        }
+        while true {
+            guard epoch == generation, credential.expires > Date() else { throw LinkError.signIn }
+            var req = input
+            req.setValue("Bearer " + credential.access, forHTTPHeaderField: "Authorization")
+            let reply: Reply
+            do { reply = try await oauth.transport.send(req, limit: 1_048_576) }
+            catch { throw created ? LinkError.uncertain : LinkError.unavailable }
+            guard epoch == generation, let latest = try store.read(),
+                  role == .app || latest == credential else { throw LinkError.signIn }
+            if reply.status == 401 && !rotated {
+                credential = try await renew(credential, epoch)
+                rotated = true
+                continue
+            }
+            if reply.status == (created ? 201 : 200) { return reply }
+            switch reply.status {
+            case 400, 413, 422: throw LinkError.input
+            case 401: throw LinkError.signIn
+            case 403: throw LinkError.refused
+            case 409: throw LinkError.conflict
+            case 429: throw LinkError.limited
+            default: throw created ? LinkError.uncertain : LinkError.unavailable
+            }
+        }
+    }
+
+    private var endpoint: URL { PublicClient.origin.appending(path: "api/v1/links") }
+
+    private func single(_ reply: Reply) throws -> ShortLink {
+        guard let tag = reply.etag, tag.matches(#""[!#-~]{1,256}""#) else { throw LinkError.invalid }
+        return try ShortLink(reply.decode(LinkResponse.self))
+    }
+
+    public func create(_ input: CreateLink, key: UUID) async throws -> ShortLink {
+        var req = request(endpoint)
+        req.httpMethod = "POST"
+        req.httpBody = try JSONEncoder().encode(input)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(key.uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key")
+        let response = try await send(req, created: true)
+        do { return try single(response) }
+        catch { throw LinkError.uncertain }
+    }
+
+    public func get(id: String) async throws -> ShortLink {
+        guard id.linkID else { throw LinkError.input }
+        let result = try single(await send(request(endpoint.appending(path: id))))
+        guard result.id == id else { throw LinkError.invalid }
+        return result
+    }
+
+    public func list(query: String = "", cursor: String? = nil, favorites: Bool = false) async throws -> LinkPage {
+        let term = query.trimmed
+        guard term.utf16.count <= 256, term.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw LinkError.input
+        }
+        var params = ["limit":"20", "status":"active"]
+        if !term.isEmpty { params["q"] = term }
+        if favorites { params["favorite"] = "true" }
+        if let cursor {
+            guard (1...140).contains(cursor.utf8.count) else { throw LinkError.input }
+            params["cursor"] = cursor
+        }
+        guard let url = URL(string: endpoint.absoluteString + "?" + (try encodeFields(params))) else {
+            throw LinkError.input
+        }
+        let reply = try await send(request(url))
+        let page = try reply.decode(ListResponse.self)
+        guard page.items.count <= 20, Set(page.items.map(\.id)).count == page.items.count else {
+            throw LinkError.invalid
+        }
+        if let next = page.nextCursor {
+            guard !page.items.isEmpty, (1...140).contains(next.utf8.count), next != cursor else { throw LinkError.invalid }
+        }
+        return try LinkPage(links: page.items.map(ShortLink.init), nextCursor: page.nextCursor)
+    }
+}
