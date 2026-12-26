@@ -1,3 +1,4 @@
+import { UsageLimits } from '../usage/UsageLimits.tsx';
 import { ClassificationFilters } from './ClassificationFilters.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
 import { BulkPause } from './BulkPause.tsx';
@@ -77,6 +78,8 @@ function LinkRow({ item, writeClipboard, reload, selected, toggle }: { selected:
       <Box sx={{display:'flex',alignItems:'center',flexWrap:'wrap',gap:0.5}}>
         <Button variant="outlined"  onClick={copy} aria-label={item.shortUrl + ' をコピー'}>コピー</Button>
         {import.meta.env.VITE_WEB_API_ENABLED === 'true' && <LinkEditor item={item} reload={reload} />}
+        {import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' &&
+          item.status !== 'deleted' && <UsageLimits item={item} reload={reload} />}
         <Typography role="status" variant="body2">{message}</Typography>
       </Box>
     </Box>

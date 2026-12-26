@@ -1,3 +1,4 @@
+import { resetUsageInput, setUsageInput, usageReceipt, usageView } from '@shoug-link/admin-contract/links';
 import { aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput } from '@shoug-link/admin-contract/links';
 import { z } from 'zod';
 import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
@@ -32,6 +33,13 @@ const transitionFailures={
 };
 const transitionResponses={...transitionFailures,
   '200':{description:'Applied (or original authorized revision replayed)',content:json(detailedLink),headers:{ETag:etag}}};
+const usageResponses = {
+  ...transitionFailures,
+  '200': { description: 'Committed usage settings for this revision, excluding the live count',
+    content: json(usageReceipt), headers: { ETag: etag } },
+  '409': failure('Idempotency conflict, changed usage or exhaustion confirmation required'),
+  '413': failure('Request body too large'), '415': failure('Unsupported media type'),
+};
 const aliasPageParams=[
   {name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
   {name:'cursor',in:'query',schema:{type:'string',maxLength:140}},
@@ -86,6 +94,21 @@ export const openapi = {
       description:'Requires links:read, links:update and links:delete. No body or query.',
       parameters:aliasParams,responses:{'200':aliasSuccess,...transitionFailures},
     }},
+    '/links/{id}/usage-limit': {
+      get: { operationId: 'getUsageLimit', summary: 'Read settings and current or retained usage with links:read',
+        description: 'Use this parent link ETag as If-Match for all usage changes. Grants increment usedCount without changing settings, revision or ETag.',
+        parameters: [transitionParams[0]], responses: { ...authFailures, '404': failure('Link not found'),
+          '200': { description: 'Usage limit and count', content: json(usageView), headers: { ETag: etag } } } },
+      put: { operationId: 'setUsageLimit', summary: 'Set a shared limit with links:read and links:update',
+        description: 'A one-use limit requires confirmation. Set confirmExhausted to true when current usage already meets or exceeds the proposed limit.',
+        parameters: transitionParams, requestBody: { required: true, content: json(setUsageInput) }, responses: usageResponses },
+      delete: { operationId: 'deleteUsageLimit', summary: 'Remove the limit while retaining grants with links:read and links:update',
+        parameters: transitionParams, responses: usageResponses },
+    },
+    '/links/{id}/usage-limit/reset': { post: { operationId: 'resetUsageLimit',
+      summary: 'Explicitly reset an existing limit with links:read and links:update',
+      description: 'Requires the parent settings If-Match, expectedUsedCount from a fresh GET and confirmReset=true. A new grant leaves the ETag unchanged but rejects a stale count with 409. Success advances the parent revision and invalidates outstanding forms.',
+      parameters: transitionParams, requestBody: { required: true, content: json(resetUsageInput) }, responses: usageResponses } },
     '/folders':{...classificationList('listFolders',folderPage),
       post:classificationCreate('createFolder','folders:create',createFolderInput,folder)},
     '/tags':{...classificationList('listTags',tagPage),
@@ -114,7 +137,7 @@ export const openapi = {
         {name:'domainId',in:'query',schema:z.toJSONSchema(linkId)},{name:'cursor',in:'query',schema:{type:'string',maxLength:140},description:'Opaque continuation for the same filters'}],
       responses:{'200':{description:'Bounded page',content:json(linkPage)},...authFailures,'400':failure('Invalid filter or cursor')},
     },post:{operationId:'createLink',summary:'Create a short link',
-      description:'Assigning a folder or tags requires links:read in addition to links:create.',
+      description:'Setting a folder, tags or an initial usage limit also requires links:read. Initial limits require the feature gate and are committed atomically with the reservation.',
       parameters:[{name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}],
       requestBody:{required:true,content:json(createInput)},
       responses:{'201':{description:'Created (or original result replayed)',content:json(link),headers:{ETag:etag,
@@ -144,11 +167,11 @@ export const openapi = {
       responses:{...transitionResponses,'413':failure('Request body too large'),'415':failure('Unsupported request media type')},
     }},
     '/links/{id}/versions/{version}/restore':{post:{operationId:'restoreLinkVersion',summary:'Restore an earlier version as a new revision',
-      description:'Requires restore and read. Restores destination, title, description, favorite, period, status and recorded classifications. Older snapshots omit classifications and preserve the current assignment. No request body or query.',
+      description:'Requires restore and read. Restores destination, title, description, favorite, period, status and recorded classifications. Usage limits and consumption are preserved. Older snapshots omit classifications and preserve the current assignment. No request body or query.',
       parameters:[...transitionParams,{name:'version',in:'path',required:true,schema:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}}],
       responses:transitionResponses}},
     '/links/{id}/duplicate':{post:{operationId:'duplicateLink',summary:'Create a new link with a new random slug',
-      description:'Requires create and read. Copies destination, title and description on the same domain. No request body or query.',
+      description:'Requires create and read. Restricted links cannot be duplicated. Copies destination, title and description on the same domain. No request body or query.',
       parameters:transitionParams,responses:{...transitionFailures,'201':{description:'Created or replayed',content:json(link),
         headers:{ETag:etag,Location:{description:'Admin resource path',schema:{type:'string'}}}}}}},
     '/links/{id}/restore':{post:{operationId:'restoreLink',summary:'Restore the exact preserved logical deletion',

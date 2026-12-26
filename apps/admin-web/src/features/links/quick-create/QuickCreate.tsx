@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { ShortUrlQr } from '../qr/ShortUrlQr.tsx';
+import Checkbox from '@mui/material/Checkbox';
+import FormControlLabel from '@mui/material/FormControlLabel';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -40,6 +42,7 @@ function subscribeToNetwork(update: () => void) {
 export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboard }: Props) {
   const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine);
   const [value, setValue] = useState('');
+  const [oneUse, setOneUse] = useState(false);
   const [fieldError, setFieldError] = useState('');
   const [state, setState] = useState<State>({ kind: 'idle' });
   const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
@@ -51,7 +54,8 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
   const copyButton = useRef<HTMLButtonElement>(null);
 
   const parsedDestination = parseDestination(value);
-  const hasPendingAttempt = parsedDestination !== null && pending.current.has(parsedDestination);
+  const intentKey = JSON.stringify([parsedDestination, oneUse]);
+  const hasPendingAttempt = parsedDestination !== null && pending.current.has(intentKey);
 
   useEffect(() => {
     if (state.kind === 'success') copyButton.current?.focus();
@@ -61,6 +65,7 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
     if (copying.current) return;
     setCopyState('idle');
     setValue('');
+    setOneUse(false);
     setFieldError('');
     setState({ kind: 'idle' });
     // Focus after the newly rendered input exists.
@@ -78,7 +83,7 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
       return;
     }
 
-    const prior = pending.current.get(destinationUrl) ?? null;
+    const prior = pending.current.get(intentKey) ?? null;
     if (!prior && pending.current.size >= MAX_PENDING_ATTEMPTS) {
       setState({ kind: 'error', text: '未確認の操作が多いため、新しい作成を保留します。元のURLで再試行してください。' });
       return;
@@ -88,19 +93,19 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
     setFieldError('');
     setState({ kind: 'submitting' });
     try {
-      const intent = requestIntent(destinationUrl, prior, () => crypto.randomUUID());
-      pending.current.set(destinationUrl, intent);
+      const intent = requestIntent(destinationUrl, prior, () => crypto.randomUUID(), oneUse);
+      pending.current.set(intentKey, intent);
       const result = await createLink({ ...intent });
       if (result.kind === 'created') {
         const shortUrl = parseShortUrl(result.shortUrl);
         if (shortUrl) {
-          pending.current.delete(destinationUrl);
+          pending.current.delete(intentKey);
           setState({ kind: 'success', shortUrl });
           return;
         }
       } else if (result.kind === 'rejected') {
         // A rejection of this retry does not settle its earlier ambiguous call.
-        if (!prior) pending.current.delete(destinationUrl);
+        if (!prior) pending.current.delete(intentKey);
         setState({ kind: 'error', text: createErrors[result.reason] });
         return;
       }
@@ -157,6 +162,10 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
             slotProps={{ input: { readOnly: state.kind === 'submitting' }, htmlInput: {
               autoCapitalize: 'none', spellCheck: false, autoComplete: 'off', inputMode: 'url',
             } }} />
+          {import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' &&
+            <FormControlLabel label="1回限定で作成（転送前に確認画面を表示）"
+              control={<Checkbox checked={oneUse} disabled={!createLink || state.kind === 'submitting'}
+                onChange={event => { setOneUse(event.target.checked); setState({ kind: 'idle' }); }} />} />}
           {(state.kind === 'unknown' || state.kind === 'error') && (
             <Alert severity="error">{state.kind === 'unknown' ? createErrors.unknown : state.text}</Alert>
           )}
@@ -173,7 +182,7 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
         </Stack>
       ) : (
         <Stack spacing={2} aria-label="短縮リンクの結果">
-          <Typography role="status" sx={{ fontWeight: 650 }}>短縮URLを作成しました</Typography>
+          <Typography role="status" sx={{ fontWeight: 650 }}>短縮URLを作成しました{oneUse && '（1回限定）'}</Typography>
           <TextField id="shortened-url" label="短縮URL" value={state.shortUrl} fullWidth inputRef={output}
             onFocus={event => event.target.select()}
             slotProps={{
