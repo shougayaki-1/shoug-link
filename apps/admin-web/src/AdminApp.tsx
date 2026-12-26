@@ -16,6 +16,9 @@ const AnalyticsPage = import.meta.env.VITE_WEB_API_ENABLED==='true' && import.me
 const HealthPage = import.meta.env.VITE_WEB_API_ENABLED==='true' && import.meta.env.VITE_HEALTH_ENABLED==='true'
   ? lazy(()=>import('./features/health/HealthPage.tsx')) : null;
 
+const WebhooksPage = import.meta.env.VITE_WEB_API_ENABLED==='true' && import.meta.env.VITE_WEBHOOKS_ENABLED==='true'
+  ? lazy(()=>import('./features/webhooks/WebhooksPage.tsx')) : null;
+
 const theme = createTheme({
   cssVariables: { colorSchemeSelector: 'class' },
   colorSchemes: {
@@ -69,6 +72,7 @@ type Props = { listLinks?: ListLinks; createLink?: CreateLink; writeClipboard?: 
 export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
   const analytics=AnalyticsPage && (location.pathname==='/analytics' || /^\/links\/[^/]+\/analytics$/.test(location.pathname));
   const health=HealthPage && (location.pathname==='/health' || /^\/links\/[^/]+\/health$/.test(location.pathname));
+  const hooks=WebhooksPage && location.pathname==='/integrations/webhooks';
   const [generation, setGeneration] = useState(0);
   const create: CreateLink | undefined = createLink && (async input => {
     const result = await createLink(input);
@@ -84,6 +88,7 @@ export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
           <Typography sx={{ fontWeight: 750 }}>Shoug Link</Typography>
           {AnalyticsPage && <Button href={analytics?'/':'/analytics'}>{analytics?'リンク管理':'アクセス分析'}</Button>}
           {HealthPage && <Button href={health?'/':'/health'}>{health?'リンク管理':'リンクの状態'}</Button>}
+          {WebhooksPage && <Button href={hooks?'/':'/integrations/webhooks'}>{hooks?'リンク管理':'Webhook'}</Button>}
           <ThemePicker />
         </Container>
       </Box>
@@ -91,6 +96,8 @@ export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
         <AnalyticsPage />
       </Suspense> : health && HealthPage ? <Suspense fallback={<Typography role="status">確認結果を開いています。</Typography>}>
         <HealthPage />
+      </Suspense> : hooks && WebhooksPage ? <Suspense fallback={<Typography role="status">配信設定を開いています。</Typography>}>
+        <WebhooksPage />
       </Suspense> : <Container component="main" maxWidth={listLinks ? 'lg' : 'sm'} sx={{ py: { xs: 3, sm: 7 },
         display: 'grid', gap: 3, alignItems: 'start',
         gridTemplateColumns: listLinks ? { xs: 'minmax(0, 1fr)', md: 'minmax(0, 2fr) minmax(0, 3fr)' } : 'minmax(0, 1fr)',

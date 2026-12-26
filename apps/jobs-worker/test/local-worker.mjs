@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
-import {CoreLinks} from '@shoug-link/core-db';
-import {dispatchMetadata,readMetadata,dispatchHealth,consumeHealth} from '../dist/index.js';
+import {seal,verifyWebhook} from '@shoug-link/webhooks';
+import {CoreLinks,uuidV7} from '@shoug-link/core-db';
+import {dispatchMetadata,readMetadata,dispatchHealth,consumeHealth,dispatchWebhooks,consumeWebhooks} from '../dist/index.js';
 import {MetadataStore} from '../dist/storage.js';
 
 const entry=process.argv[2];
@@ -80,4 +81,27 @@ try {
   assert.equal(masked.siteName,null);
   assert.equal((await s("SELECT used_count FROM link_usage_limits").first()).used_count,0);
   console.log('Local D1 restrictions passed: no periodic check, automatic metadata hidden, no consumption.');
+  const key=()=>Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
+  const config={keys:{active:1,versions:{1:key()}},protectedHosts:['short.test']};
+  const secret=key();
+  const sealed=await seal(config,uuidV7(Date.now()),1,'https://receiver.example.org/private',secret);
+  await db.batch([
+    s("INSERT INTO principal_permissions VALUES ('owner','links:read',1),('owner','webhooks:manage',1)"),
+    s(`INSERT INTO webhooks(id,owner_id,name,host,generation,key_version,nonce,ciphertext,revision,enabled,created_at,updated_at)
+      VALUES (?,'owner','test',?,1,1,?,?,1,1,1,1)`,sealed.id,sealed.host,sealed.nonce,sealed.ciphertext),
+    s("INSERT INTO webhook_subscriptions VALUES (?,'link.created',1,0)",sealed.id),
+  ]);
+  const options={...budget,config};
+  const deliveries=[];
+  const broker={async send(body){deliveries.push(body);}};
+  await Promise.all([dispatchWebhooks(db,broker,options),dispatchWebhooks(db,broker,options)]);
+  assert.equal(deliveries.length,1);
+  const packets=[];
+  const simulate=async packet=>{packets.push(packet);return new Response(null,{status:204});};
+  const delivery={body:deliveries[0],ack(){},retry(){throw Error('unexpected retry');}};
+  await Promise.all([consumeWebhooks(db,[delivery],simulate,options),consumeWebhooks(db,[delivery],simulate,options)]);
+  assert.equal(packets.length,1);
+  assert.equal((await verifyWebhook(secret,new Headers(packets[0].headers),Buffer.from(packets[0].body))).event,'link.created');
+  assert.equal((await s("SELECT status FROM webhook_deliveries").first()).status,'delivered');
+  console.log('Local D1 webhook passed: concurrent staging, delivery, signature verification, terminal status.');
 } finally {await mf.dispose();}
