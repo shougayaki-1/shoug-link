@@ -250,3 +250,15 @@ private actor Gate {
     let feature = try #require(detector.features(in: image).first as? CIQRCodeFeature)
     #expect(feature.messageString == item.shortURL.absoluteString)
 }
+
+@Test func neverDistributeANoncanonicalShortURL() throws {
+    for value in [
+        "https://short.test/wrong", "https://short.test:443/example",
+        "https://short.test/example?token=private", "https://short.test/example#other",
+        "https://short.test/example/", "https://short.test/ex%61mple",
+        "https://bad_domain.test/example", "https://short.test/../example", "https://localhost/example",
+    ] {
+        let row = try json(body.replacingOccurrences(of: "https://short.test/example", with: value)).decode(LinkResponse.self)
+        #expect(throws: LinkError.invalid) { try ShortLink(row) }
+    }
+}
