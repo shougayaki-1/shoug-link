@@ -10,6 +10,10 @@ export const storedSnapshot = mutationSnapshot.extend({
   isFavorite: z.union([z.literal(0), z.literal(1)]).transform(value => value === 1),
 });
 
+import { healthStatus, healthPage, healthSummary, checksPage, checkReceipt } from '@shoug-link/admin-contract/health';
+const healthPagination=[{name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+  {name:'cursor',in:'query',schema:{type:'string',maxLength:140}}];
+
 const problem = z.strictObject({
   type:z.string(), title:z.string(), status:z.number().int(), code:z.string(), detail:z.string(), requestId:z.uuid(),
 });
@@ -112,5 +116,19 @@ export const openapi = {
     '/links/{id}/restore':{post:{operationId:'restoreLink',summary:'Restore the exact preserved logical deletion',
       description:'No request body or query. Requires separate restore and read permissions; restores original active/paused state.',
       parameters:transitionParams,responses:transitionResponses}},
+    '/health/links':{get:{operationId:'listLinkHealth',summary:'Current primary-target health with links:read',
+      parameters:[...healthPagination,{name:'status',in:'query',schema:z.toJSONSchema(healthStatus)}],
+      responses:{'200':{description:'Health statuses',content:json(healthPage)},...authFailures,'400':failure('Invalid filter or cursor')}}},
+    '/links/{id}/health':{get:{operationId:'getLinkHealth',summary:'Current primary-target health with links:read',
+      parameters:[transitionParams[0]],responses:{'200':{description:'Health status',content:json(healthSummary)},
+        ...authFailures,'400':failure('Unexpected query'),'404':failure('Link not found')}}},
+    '/links/{id}/health/checks':{get:{operationId:'listHealthChecks',summary:'Last 90 days, newest first, with links:read',
+      parameters:[transitionParams[0],...healthPagination],responses:{'200':{description:'Check history',content:json(checksPage)},
+        ...authFailures,'400':failure('Invalid cursor'),'404':failure('Link not found')}}},
+    '/links/{id}/health/check':{post:{operationId:'checkLinkHealth',summary:'Queue a check with links:read and health:check',
+      description:'No request body or query. Disabled pending outbound verification. Never changes publication.',
+      parameters:[transitionParams[0],transitionParams[2]],responses:{'202':{description:'Queued or replayed',content:json(checkReceipt)},
+        ...authFailures,'400':failure('Invalid request'),'404':failure('Link not found'),'409':failure('Ineligible, pending or conflicting key'),
+        '429':failure('Manual check limit reached')}}},
   },
 };
