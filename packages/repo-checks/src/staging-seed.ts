@@ -1,0 +1,84 @@
+// Offline only. Independently verify the target, migration journal (0001–0005),
+// Access identity and hostname before preparing a seed. Never log bound values.
+type VerifiedSeed = {
+  ownerId: string;
+  domainId: string;
+  issuer: string;
+  subject: string;
+  hostname: string;
+  verifiedAt: number;
+  createdAt: number;
+};
+
+const uuidV7 = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const accessIssuer = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/;
+const syntheticHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+test$/;
+
+const otherTables = [
+  'links', 'public_urls', 'link_versions', 'audit_logs', 'outbox_events',
+  'idempotency_keys', 'folders', 'tags', 'link_tags',
+];
+const seedTables = ['principals', 'principal_permissions', 'domains'];
+const allowedTables = [...seedTables, ...otherTables, 'd1_migrations', '_cf_KV', 'sqlite_sequence'];
+const untouched = [
+  `(SELECT json_group_array(name) FROM (SELECT name FROM d1_migrations ORDER BY id))
+    = json_array('0001_identity.sql','0002_links.sql','0003_effects.sql',
+                 '0004_principal_permissions.sql','0005_classification.sql')`,
+  `NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table'
+    AND name NOT IN (${allowedTables.map(name => `'${name}'`).join(',')}))`,
+  ...otherTables.map(name => `NOT EXISTS (SELECT 1 FROM ${name})`),
+].join(' AND ');
+const empty = [untouched, ...seedTables.map(name => `NOT EXISTS (SELECT 1 FROM ${name})`)].join(' AND ');
+
+// The sentinel violates 0001's NOT NULL constraint only on failure. A zero-row
+// statement alone would let a D1 batch continue and commit partial grants.
+function requireState(condition: string) {
+  return `INSERT INTO principals (id) SELECT NULL WHERE (${condition}) IS NOT 1`;
+}
+
+const matches = `${untouched}
+  AND (SELECT count(*) FROM principals)=1
+  AND EXISTS (SELECT 1 FROM principals WHERE id=? AND type='owner' AND enabled=1
+    AND external_issuer=? AND external_subject=? AND display_name='Staging owner'
+    AND created_at=? AND last_seen_at IS NULL)
+  AND (SELECT count(*) FROM principal_permissions)=3
+  AND (SELECT count(*) FROM principal_permissions WHERE principal_id=? AND created_at=?
+    AND permission IN ('links:create','links:read','links:update'))=3
+  AND (SELECT count(*) FROM domains)=1
+  AND EXISTS (SELECT 1 FROM domains WHERE id=? AND hostname=? AND status='active'
+    AND is_default=1 AND verified_at=? AND created_at=? AND updated_at=?)`;
+
+// Supply a prepare-and-bind callback only. The caller must submit the entire
+// batch atomically, then run verify separately. No DB handle or credentials here.
+export function prepareStagingSeed<T>(
+  input: VerifiedSeed,
+  bind: (sql: string, ...params: (string | number)[]) => T,
+) {
+  const {ownerId, domainId, issuer, subject, hostname, verifiedAt, createdAt} = input;
+  if (![ownerId, domainId, issuer, subject, hostname].every(value => typeof value === 'string') ||
+      !uuidV7.test(ownerId) || !uuidV7.test(domainId) || ownerId === domainId ||
+      !accessIssuer.test(issuer) || !/^[\w-]{1,128}$/.test(subject) ||
+      hostname.length > 253 || (hostname !== 's-dev.shoug.org' && !syntheticHost.test(hostname)) ||
+      !Number.isSafeInteger(verifiedAt) || !Number.isSafeInteger(createdAt) ||
+      verifiedAt <= 0 || verifiedAt > createdAt) {
+    throw Error('Invalid Staging seed');
+  }
+
+  const identity = [ownerId, issuer, subject, createdAt] as const;
+  const domain = [domainId, hostname, verifiedAt, createdAt, createdAt] as const;
+  const expected = [...identity, ownerId, createdAt, ...domain];
+  return {
+    batch: [
+      bind(requireState(empty)),
+      bind(`INSERT INTO principals (id,type,external_issuer,external_subject,display_name,enabled,created_at)
+        VALUES (?,'owner',?,?,'Staging owner',1,?)`, ...identity),
+      bind(`INSERT INTO principal_permissions (principal_id,permission,created_at)
+        VALUES (?,'links:create',?),(?,'links:read',?),(?,'links:update',?)`,
+        ownerId, createdAt, ownerId, createdAt, ownerId, createdAt),
+      bind(`INSERT INTO domains (id,hostname,status,is_default,verified_at,created_at,updated_at)
+        VALUES (?,?,'active',1,?,?,?)`, ...domain),
+      bind(requireState(matches), ...expected),
+    ],
+    verify: bind(`SELECT (${matches}) AS verified`, ...expected),
+  };
+}

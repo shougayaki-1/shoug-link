@@ -1,0 +1,403 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { readdirSync, readFileSync } from 'node:fs';
+import { chromium, devices } from 'playwright';
+import { createServer, preview } from 'vite';
+
+test('isolated desktop and iPhone-size quick-create journeys', async t => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const server = await createServer({
+    root,
+    server: { host: '127.0.0.1', port: 0, strictPort: true, hmr: false },
+    logLevel: 'error',
+  });
+  t.after(() => server.close());
+  await server.listen(0);
+  const address = server.httpServer.address();
+  assert.equal(address.address, '127.0.0.1');
+  const origin = 'http://127.0.0.1:' + address.port;
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  async function pageFor(sub, profile = {}, scenario = '', path = '/test/browser-fixture/', pageOrigin = origin) {
+    const context = await browser.newContext({ ...profile, serviceWorkers: path === '/' ? 'allow' : 'block' });
+    sub.after(() => context.close());
+    const external = [];
+    await context.route('**/*', route => {
+      if (new URL(route.request().url()).origin !== pageOrigin) {
+        external.push(route.request().url());
+        return route.abort();
+      }
+      return route.continue();
+    });
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    sub.after(() => {
+      assert.deepEqual(external, []);
+      assert.deepEqual(pageErrors, []);
+    });
+    await page.goto(pageOrigin + path + (scenario ? '?scenario=' + scenario : ''));
+    return page;
+  }
+
+  const destination = 'https://target.test/article?keep=1#fragment';
+  const shortUrl = 'https://short.test/test-id';
+
+  for (const [name, profile] of [
+    ['desktop', { viewport: { width: 1280, height: 900 } }],
+    ['iPhone-size/touch profile', { ...devices['iPhone 13'] }],
+  ]) {
+    await t.test(name + ': fill → submit → copy without touching host clipboard', async sub => {
+      const page = await pageFor(sub, profile);
+      await page.getByRole('note').waitFor();
+      await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+      await page.getByRole('button', { name: '短縮する', exact: true }).click();
+      await page.getByText('短縮URLを作成しました').waitFor();
+      assert.equal(await page.getByRole('textbox', { name: '短縮URL', exact: true }).inputValue(), shortUrl);
+      const copy = page.getByRole('button', { name: 'URLをコピー' });
+      await copy.waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'URLをコピー');
+      assert.ok((await copy.boundingBox()).height >= 48);
+      await copy.click();
+      await page.getByText('コピーしました。', { exact: true }).waitFor();
+      const state = await page.evaluate(() => window.quickCreateFixture);
+      assert.equal(state.calls.length, 1);
+      assert.equal(state.calls[0].destinationUrl, destination);
+      assert.match(state.calls[0].idempotencyKey, /^[0-9a-f-]{36}$/);
+      assert.equal(state.clipboard, shortUrl);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+      await page.getByRole('button', { name: '別のリンクを作る' }).click();
+      assert.equal(await page.getByRole('textbox', { name: 'リンク先URL' }).inputValue(), '');
+      assert.equal(await page.getByRole('textbox', { name: '短縮URL', exact: true }).count(), 0);
+    });
+  }
+
+  for (const [width, size, ink] of [[1280, 512, '#000000'], [320, 256, '#182962']]) {
+    await t.test('decode both QR downloads at width ' + width, async sub => {
+      const page = await pageFor(sub, { viewport: { width, height: 800 }, colorScheme: 'dark' });
+      await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+      await page.getByRole('button', { name: '短縮する', exact: true }).click();
+      await page.getByRole('button', { name: 'QRコードを表示' }).click();
+      await page.getByRole('combobox', { name: '保存サイズ' }).selectOption(String(size));
+      await page.getByRole('combobox', { name: 'コードの色' }).selectOption(ink);
+      const preview = page.getByRole('img', { name: '短縮URLのQRコード' });
+      assert.equal(await preview.locator('path').getAttribute('fill'), ink);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      // Independent decoder is injected into this isolated fixture only.
+      await page.addScriptTag({ path: fileURLToPath(import.meta.resolve('jsqr')) });
+      for (const [format, mime] of [['png', 'image/png'], ['svg', 'image/svg+xml']]) {
+        const saved = page.waitForEvent('download');
+        await page.getByRole('button', { name: format.toUpperCase() + 'で保存' }).click();
+        const download = await saved;
+        assert.equal(download.suggestedFilename(), 'shoug-link.' + format);
+        const file = readFileSync(await download.path());
+        if (format === 'svg') assert.doesNotMatch(file.toString(), /target\.test|<script|href=/i);
+        const decoded = await page.evaluate(async src => {
+          const image = new Image();
+          image.src = src;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          const w = canvas.width = image.naturalWidth;
+          const h = canvas.height = image.naturalHeight;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(image, 0, 0);
+          const rgba = ctx.getImageData(0, 0, w, h).data;
+          return [w, h, window.jsQR(rgba, w, h)?.data];
+        }, 'data:' + mime + ';base64,' + file.toString('base64'));
+        assert.deepEqual(decoded, [size, size, shortUrl]);
+      }
+      await page.getByRole('button', { name: '別のリンクを作る' }).click();
+      assert.equal(await preview.count(), 0);
+      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    });
+  }
+
+  for (const width of [320, 900, 1280]) {
+    await t.test('list navigation, copy and create refresh at ' + width, async sub => {
+      const page = await pageFor(sub, { viewport: { width, height: 780 } }, 'list');
+      page.setDefaultTimeout(4000);
+      const list = page.getByRole('region', { name: 'リンク一覧' });
+      await list.getByText('最初のリンク').waitFor();
+      assert.doesNotMatch(await list.innerText(), /token=|#private/);
+      await list.getByRole('button', { name: 'https://short.test/one をコピー' }).click();
+      await list.getByText('コピーしました。').waitFor();
+      assert.equal(await page.evaluate(() => window.quickCreateFixture.clipboard), 'https://short.test/one');
+      await list.getByRole('searchbox').fill('検索語');
+      await list.getByLabel('状態').selectOption('paused');
+      await list.getByRole('button', { name: '検索' }).click();
+      await list.getByText('検索語').waitFor();
+      assert.equal(new URL(page.url()).searchParams.get('q'), '検索語');
+      assert.equal(new URL(page.url()).searchParams.get('status'), 'paused');
+      await list.getByRole('button', { name: '次へ' }).click();
+      await list.getByText('次のリンク').waitFor();
+      assert.deepEqual(await page.evaluate(() => window.listFixture.queries.at(-1)),
+        { q: '検索語', status: 'paused', cursor: 'synthetic-cursor' });
+      assert.ok(!page.url().includes('synthetic-cursor'));
+      await list.getByRole('button', { name: '前へ' }).click();
+      await list.getByText('検索語').waitFor();
+      await page.goBack();
+      await list.getByText('最初のリンク').waitFor();
+      await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+      await page.getByRole('button', { name: '短縮する' }).click();
+      await list.getByText('新しいリンク').waitFor();
+      await page.getByText('短縮URLを作成しました').waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    });
+  }
+
+  await t.test('list rejects stale responses, redacts errors and distinguishes empty results', async sub => {
+    const page = await pageFor(sub, { viewport: { width: 320, height: 750 } }, 'list');
+    page.setDefaultTimeout(4000);
+    const list = page.getByRole('region', { name: 'リンク一覧' });
+    async function search(value) {
+      const input = list.getByRole('searchbox');
+      await input.fill(value);
+      await input.press('Enter');
+    }
+    await search('遅い');
+    await list.getByText('読み込み中…').waitFor();
+    await search('空');
+    await list.getByText('条件に合うリンクがありません。').waitFor();
+    await page.evaluate(() => window.listFixture.finish());
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await list.getByRole('listitem').count(), 0);
+    await search('失敗');
+    await list.getByText('リンクを閲覧する権限がありません。').waitFor();
+    assert.doesNotMatch(await list.innerText(), /hidden sample|条件に合う/);
+    await list.getByRole('button', { name: '再試行' }).click();
+    await list.getByText('失敗', { exact: true }).waitFor();
+    await search('https://target.test/?token=hidden');
+    await list.getByRole('heading', { name: 'https://target.test/?token=hidden' }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.has('q'), false);
+    await search('a'.repeat(257));
+    await list.getByText(/256文字以内/).waitFor();
+    assert.equal(await page.evaluate(() => window.listFixture.queries.at(-1).q), 'https://target.test/?token=hidden');
+  });
+
+  await t.test('system changes, manual override and reload only persist the theme', async sub => {
+    const page = await pageFor(sub, { viewport: { width: 320, height: 650 }, colorScheme: 'light' });
+    const picker = page.getByRole('combobox', { name: '外観' });
+    assert.equal(await picker.inputValue(), 'system');
+    assert.ok((await picker.boundingBox()).height >= 48);
+    const background = color => page.waitForFunction(expected =>
+      getComputedStyle(document.body).backgroundColor === expected, color);
+    await background('rgb(246, 247, 252)');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await background('rgb(18, 19, 26)');
+    await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+    await picker.selectOption('light');
+    await background('rgb(246, 247, 252)');
+    assert.equal(await page.getByRole('textbox', { name: 'リンク先URL' }).inputValue(), destination);
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), { 'shoug-link-theme': 'light' });
+    await page.reload();
+    assert.equal(await picker.inputValue(), 'light');
+    await background('rgb(246, 247, 252)');
+    await picker.selectOption('dark');
+    await background('rgb(18, 19, 26)');
+    await picker.selectOption('system');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await background('rgb(246, 247, 252)');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  });
+
+  await t.test('web adapter obtains fresh CSRF on retry but keeps the same creation key', async sub => {
+    const page = await pageFor(sub, devices['iPhone 13'], 'web');
+    const keys = [];
+    let sessions = 0;
+    await page.route(origin+'/internal/api/**', async route => {
+      const request = route.request();
+      assert.equal(request.headers()['x-shoug-web'], '1');
+      assert.equal(request.headers().authorization, undefined);
+      if (request.url().endsWith('/csrf')) {
+        sessions++;
+        return route.fulfill({json:{token:'180000000'+sessions+'.'+'a'.repeat(64)}});
+      }
+      assert.equal(request.headers()['x-csrf-token'],'180000000'+sessions+'.'+'a'.repeat(64));
+      assert.deepEqual(request.postDataJSON(), {destinationUrl:destination});
+      keys.push(request.headers()['idempotency-key']);
+      if (keys.length === 1) return route.fulfill({status:401,body:'Session expired'});
+      return route.fulfill({status:201,json:{shortUrl,slug:'test-id',revision:1,status:'active',destinationUrl:destination}});
+    });
+    await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+    const submit = page.getByRole('button', { name: '短縮する', exact:true });
+    await submit.click();
+    await page.getByText(/作成の結果を確認できませんでした/).waitFor();
+    await page.getByRole('button', {name:'同じ操作を再試行'}).click();
+    await page.getByText('短縮URLを作成しました').waitFor();
+    assert.equal(sessions,2);
+    assert.match(keys[0],/^[0-9a-f-]{36}$/);
+    assert.equal(keys[0],keys[1]);
+  });
+
+  await t.test('text import reuses ambiguous keys and skips completed rows',async sub=>{
+    const page=await pageFor(sub,{viewport:{width:320,height:800}},'interleaved');
+    await page.getByText('URLをまとめて登録',{exact:true}).click();
+    await page.getByLabel('登録するURL').fill('https://one.test/\nhttps://two.test/');
+    await page.getByText('登録内容を確認',{exact:true}).click();
+    await page.getByText('2件を公開登録',{exact:true}).click();
+    for (let i=0;i<2;i++) await page.getByRole('button',{name:'残りを再試行'}).click();
+    await page.getByText(/処理が完了しました/).waitFor();
+    const calls=await page.evaluate(()=>window.quickCreateFixture.calls);
+    assert.equal(calls.length,4);
+    assert.deepEqual(calls[0],calls[1]);
+    assert.deepEqual(calls[0],calls[2]);
+    assert.notEqual(calls[0].idempotencyKey,calls[3].idempotencyKey);
+  });
+
+  await t.test('offline input stays in memory until explicit online submission', async sub => {
+    const page = await pageFor(sub, devices['iPhone 13']);
+    const input = page.getByRole('textbox', { name: 'リンク先URL' });
+    await input.fill(destination);
+    await page.context().setOffline(true);
+    await page.getByText(/オフラインです/).waitFor();
+    const submit = page.getByRole('button', { name: '短縮する', exact: true });
+    assert.equal(await submit.isDisabled(), true);
+    await page.getByRole('form').evaluate(form => form.requestSubmit());
+    await page.context().setOffline(false);
+    await page.getByText(/オフラインです/).waitFor({ state: 'hidden' });
+    assert.equal(await input.inputValue(), destination);
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 0);
+    await submit.click();
+    await page.getByText('短縮URLを作成しました').waitFor();
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 1);
+    assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    assert.deepEqual(await page.evaluate(() => caches.keys()), []);
+  });
+
+  await t.test('invalid text never sends, and quick duplicate submission is suppressed', async sub => {
+    const page = await pageFor(sub, {}, 'slow');
+    const input = page.getByRole('textbox', { name: 'リンク先URL' });
+    await input.fill('not a url');
+    await input.press('Enter');
+    await page.getByText('http:// または https://', { exact: false }).waitFor();
+    assert.equal(await input.getAttribute('aria-invalid'), 'true');
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 0);
+
+    const oversized = destination + 'a'.repeat(4096);
+    await input.fill(oversized);
+    assert.equal(await input.inputValue(), oversized);
+    await input.press('Enter');
+    await page.getByText('リンク先URLは4096文字以内で入力してください。').waitFor();
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 0);
+
+    await input.fill(destination);
+    await page.getByRole('form', { name: '短縮リンクの作成' }).evaluate(form => {
+      form.requestSubmit();
+      form.requestSubmit();
+    });
+    await page.getByText('短縮URLを作成しました').waitFor();
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 1);
+  });
+
+  for (const scenario of ['unknown', 'malformed']) {
+    await t.test(scenario + ': redacted error and explicit retry reuses idempotency key', async sub => {
+      const page = await pageFor(sub, {}, scenario);
+      await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+      await page.getByRole('button', { name: '短縮する', exact: true }).click();
+      await page.getByRole('alert').getByText('作成の結果を確認できませんでした。', { exact: false }).waitFor();
+      assert.equal(await page.getByRole('textbox', { name: '短縮URL', exact: true }).count(), 0);
+      assert.equal(await page.locator('body').innerText().then(body => body.includes('secret=synthetic')), false);
+      assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 1);
+      await page.getByRole('button', { name: '同じ操作を再試行' }).click();
+      await page.getByText('短縮URLを作成しました').waitFor();
+      const [first, second, ...other] = await page.evaluate(() => window.quickCreateFixture.calls);
+      assert.deepEqual(first, second);
+      assert.deepEqual(other, []);
+    });
+  }
+
+  await t.test('an intervening different operation cannot discard an ambiguous operation key', async sub => {
+    const page = await pageFor(sub, {}, 'interleaved');
+    const input = page.getByRole('textbox', { name: 'リンク先URL' });
+    await input.fill(destination);
+    await page.getByRole('button', { name: '短縮する', exact: true }).click();
+    await page.getByRole('alert').getByText('作成の結果を確認できませんでした。', { exact: false }).waitFor();
+    await input.fill('https://target.test/other');
+    await page.getByRole('button', { name: '短縮する', exact: true }).click();
+    await page.getByRole('alert').getByText('リンク先URLを受け付けられませんでした。', { exact: false }).waitFor();
+    await input.fill(destination);
+    await page.getByRole('button', { name: '同じ操作を再試行' }).click();
+    await page.getByText('短縮URLを作成しました').waitFor();
+    const [first, second, retried, ...other] = await page.evaluate(() => window.quickCreateFixture.calls);
+    assert.deepEqual(first, retried);
+    assert.notEqual(first.idempotencyKey, second.idempotencyKey);
+    assert.deepEqual(other, []);
+  });
+
+  await t.test('a denied retry does not settle the already ambiguous attempt', async sub => {
+    const page = await pageFor(sub, {}, 'unknown-then-auth');
+    await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+    await page.getByRole('button', { name: '短縮する', exact: true }).click();
+    await page.getByRole('alert').getByText('作成の結果を確認できませんでした。', { exact: false }).waitFor();
+    await page.getByRole('button', { name: '同じ操作を再試行' }).click();
+    await page.getByRole('alert').getByText('ログインが必要です。', { exact: false }).waitFor();
+    await page.getByRole('button', { name: '同じ操作を再試行' }).click();
+    await page.getByText('短縮URLを作成しました').waitFor();
+    const calls = await page.evaluate(() => window.quickCreateFixture.calls);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[0], calls[1]);
+    assert.deepEqual(calls[0], calls[2]);
+  });
+
+  await t.test('definitive authorization failure shows a useful message and no result', async sub => {
+    const page = await pageFor(sub, {}, 'forbidden');
+    await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+    await page.getByRole('button', { name: '短縮する', exact: true }).click();
+    await page.getByRole('alert').getByText('短縮リンクを作成する権限がありません。').waitFor();
+    assert.equal(await page.getByRole('textbox', { name: '短縮URL', exact: true }).count(), 0);
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 1);
+  });
+
+  await t.test('clipboard denial offers manual copy, including on a small screen', async sub => {
+    const page = await pageFor(sub, { viewport: { width: 320, height: 650 }, colorScheme: 'dark' }, 'copy-denied');
+    await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+    await page.getByRole('button', { name: '短縮する', exact: true }).click();
+    await page.getByRole('button', { name: 'URLをコピー' }).click();
+    await page.getByText('自動でコピーできませんでした。', { exact: false }).waitFor();
+    const result = page.getByRole('textbox', { name: '短縮URL', exact: true });
+    assert.equal(await result.evaluate(input => input.selectionEnd - input.selectionStart), shortUrl.length);
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.clipboard), null);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  });
+
+  await t.test('built production bundle has no fixture or real network mutation path', async sub => {
+    const assetRoot = new URL('../dist/assets/', import.meta.url);
+    const scripts = readdirSync(assetRoot).filter(name => name.endsWith('.js'));
+    assert.ok(scripts.length > 0);
+    for (const script of scripts) {
+      assert.doesNotMatch(readFileSync(new URL(script, assetRoot), 'utf8'), /quickCreateFixture|short\.test\/test-id|合成テスト専用/);
+    }
+    const built = await preview({ root, preview: { host: '127.0.0.1', port: 0, strictPort: true } });
+    sub.after(() => new Promise((resolve, reject) => built.httpServer.close(error => error ? reject(error) : resolve())));
+    const addr = built.httpServer.address();
+    assert.equal(addr.address, '127.0.0.1');
+    const page = await pageFor(sub, {}, '', '/', 'http://127.0.0.1:' + addr.port);
+    await page.getByText('管理APIは未接続です。', { exact: false }).waitFor();
+    assert.equal(await page.getByRole('textbox', { name: 'リンク先URL' }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: '短縮する', exact: true }).isDisabled(), true);
+    assert.equal(await page.evaluate(() => 'quickCreateFixture' in window), false);
+    assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 0);
+    const manifest = page.locator('link[rel="manifest"]');
+    assert.equal(await manifest.getAttribute('crossorigin'), 'use-credentials');
+    const app = await manifest.evaluate(async link => (await fetch(link.href)).json());
+    assert.equal(app.display, 'standalone');
+    assert.equal(app.start_url, '/');
+    assert.equal(app.id, '/');
+    assert.equal(app.scope, '/');
+    const icons = await page.evaluate(async icons => {
+      const apple = document.querySelector('link[rel="apple-touch-icon"]');
+      return Promise.all([...icons, { src: apple.href }].map(async ({ src }) => {
+        const image = new Image();
+        image.src = src;
+        await image.decode();
+        return [image.naturalWidth, image.naturalHeight];
+      }));
+    }, app.icons);
+    assert.deepEqual(icons, [[192, 192], [512, 512], [180, 180]]);
+    assert.deepEqual(await page.evaluate(() => caches.keys()), []);
+  });
+});

@@ -1,0 +1,103 @@
+import { z } from 'zod';
+
+export const linkId = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+export const createInput = z.strictObject({
+  destinationUrl:z.string().min(1).max(4096),
+  domainId:linkId.optional(),
+  slug:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/i).optional(),
+  title:z.string().max(512).optional(),
+  description:z.string().max(4096).optional(),
+});
+const period = {
+  startsAt: z.iso.datetime({precision:3}).nullable().optional(),
+  expiresAt: z.iso.datetime({precision:3}).nullable().optional(),
+};
+export const updateInput = z.strictObject({
+  ...period,
+  isFavorite:z.boolean().optional(),
+  destinationUrl:z.string().min(1).max(4096).optional(),
+  title:z.string().max(512).optional(),
+  description:z.string().max(4096).nullable().optional(),
+  status:z.enum(['active','paused']).optional(),
+}).refine(input=>Object.keys(input).length>0);
+export const listInput = z.strictObject({
+  folderId:linkId.optional(),
+  tagIds:z.string().max(369).refine(value=>{
+    const ids=value.split(',');
+    return ids.length<=10 && new Set(ids).size===ids.length && ids.every(id=>linkId.safeParse(id).success);
+  }).optional(),
+  favorite:z.enum(['true','false']).optional(),
+  limit:z.string().regex(/^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|200)$/).optional(),
+  q:z.string().min(1).max(256).refine(value=>!/[\u0000-\u001f\u007f]/.test(value)).optional(),
+  status:z.enum(['active','paused','deleted']).optional(),domainId:linkId.optional(),
+  cursor:z.string().min(1).max(140).optional(),
+});
+export const mutationSnapshot = z.object({...period,isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
+  title:z.string(),description:z.string().nullable(),domainId:linkId,slug:z.string()});
+export const link = z.strictObject({
+  id:linkId, shortUrl:z.url(), slug:z.string(), destinationUrl:z.url(),
+  status:z.enum(['active','paused','deleted']), revision:z.number().int().positive(),
+  createdAt:z.iso.datetime(),
+});
+export const detailedLink=link.extend({...period,isFavorite:z.boolean().optional(),title:z.string(),description:z.string().nullable()});
+const listedLink=detailedLink.extend({etag:z.string()});
+export const linkPage=z.strictObject({items:listedLink.array().max(200),nextCursor:z.string().nullable()});
+
+export type CreateLink = z.input<typeof createInput>;
+export type UpdateLink = z.input<typeof updateInput>;
+export type ListQuery = z.input<typeof listInput>;
+export type LinkBody = z.output<typeof link>;
+export type DetailedLinkBody = z.output<typeof detailedLink>;
+export type LinkPage = z.output<typeof linkPage>;
+
+export const versionSummary = z.strictObject({
+  version:z.number().int().positive(),
+  changeType:z.enum(['create','edit','delete','restore']),
+  createdAt:z.iso.datetime(),
+  restoredFromVersion:z.number().int().positive().nullable(),
+});
+export const historyPage = z.strictObject({items:versionSummary.array().max(200),nextCursor:z.string().nullable()});
+export const historyDetail = versionSummary.extend({snapshot:mutationSnapshot});
+export const pageQuery = listInput.pick({limit: true, cursor: true});
+export const historyQuery = pageQuery;
+export type LinkVersionSummary = z.output<typeof versionSummary>;
+export type LinkVersionPage = z.output<typeof historyPage>;
+// The API identifies the resource in the path, not in each historical snapshot.
+export type LinkVersion = z.output<typeof historyDetail> & { linkId: string };
+type Snapshot = LinkVersion['snapshot'];
+export type VersionChange = {
+  field: keyof Snapshot;
+  before: Snapshot[keyof Snapshot];
+  after: Snapshot[keyof Snapshot];
+};
+
+const comparisonFields = [
+  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug', 'isFavorite', 'startsAt', 'expiresAt',
+] as const satisfies readonly (keyof Snapshot)[];
+
+/** Compare the visible settings in the requested direction, independent of timeline order. */
+export function compareLinkVersions(before: LinkVersion, after: LinkVersion): VersionChange[] {
+  if (!linkId.safeParse(before.linkId).success || before.linkId !== after.linkId) {
+    throw new TypeError('Versions must belong to the same link');
+  }
+  const changes: VersionChange[] = [];
+  for (const field of comparisonFields) {
+    const previous = before.snapshot[field];
+    const next = after.snapshot[field];
+    if (previous !== next) changes.push({ field, before: previous, after: next });
+  }
+  return changes;
+}
+
+const classification = z.strictObject({id:linkId,name:z.string().min(1)});
+export const folder = classification.extend({parentId:linkId.nullable(),sortOrder:z.number().int()});
+export const tag = classification.extend({color:z.string().nullable()});
+export const folderPage = z.strictObject({items:folder.array().max(200),nextCursor:z.string().nullable()});
+export const tagPage = z.strictObject({items:tag.array().max(200),nextCursor:z.string().nullable()});
+
+const classificationName = z.string().min(1).max(128).regex(/^[^\u0000-\u001f\u007f-\u009f]+$/)
+  .refine(name => name.trim().length > 0 && !/[\ud800-\udfff]/u.test(name));
+export const createFolderInput = z.strictObject({name:classificationName,parentId:linkId.nullable().optional()});
+export const createTagInput = z.strictObject({
+  name:classificationName,color:z.string().regex(/^#[a-fA-F0-9]{6}$/).nullable().optional(),
+});

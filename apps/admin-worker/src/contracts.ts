@@ -1,0 +1,116 @@
+import { z } from 'zod';
+import { createFolderInput, createTagInput, folder, tag, folderPage, tagPage, mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
+export { versionSummary, linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
+
+// V1 stores SQLite booleans as 0/1. Decode before exposing snapshots or replay receipts.
+const storedTime = z.number().int().nonnegative().max(253402300799999).nullable()
+  .transform(value => value===null?null:new Date(value).toISOString());
+export const storedSnapshot = mutationSnapshot.extend({
+  startsAt:storedTime, expiresAt:storedTime,
+  isFavorite: z.union([z.literal(0), z.literal(1)]).transform(value => value === 1),
+});
+
+const problem = z.strictObject({
+  type:z.string(), title:z.string(), status:z.number().int(), code:z.string(), detail:z.string(), requestId:z.uuid(),
+});
+
+const json = (schema: z.ZodType) => ({'application/json':{schema:z.toJSONSchema(schema, {target:'draft-2020-12'})}});
+const failure = (description: string) => ({description, content:{'application/problem+json':{
+  schema:z.toJSONSchema(problem, {target:'draft-2020-12'}),
+}}});
+const etag = {description:'Strong opaque revision tag.', schema:{type:'string'}};
+const transitionParams=[{name:'id',in:'path',required:true,schema:z.toJSONSchema(linkId)},
+  {name:'If-Match',in:'header',required:true,schema:{type:'string'},description:'Strong ETag from authorized read; wildcard is not allowed'},
+  {name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}];
+const authFailures = {'401':failure('Authentication required'), '403':failure('Permission missing'),
+  '500':failure('Internal failure'), '503':failure('Temporarily unavailable')};
+const transitionFailures={
+  ...authFailures,'400':failure('Invalid request or unexpected request body/query'),'404':failure('Link not found'),
+  '409':failure('Idempotency conflict'),'412':failure('Stale revision or incompatible current state'),
+  '422':failure('Ineligible reservation, domain or input'),'428':failure('If-Match required'),
+};
+const transitionResponses={...transitionFailures,
+  '200':{description:'Applied (or original authorized revision replayed)',content:json(detailedLink),headers:{ETag:etag}}};
+const classificationList = (operationId:string,schema:z.ZodType) => ({get:{
+  operationId, summary:'List classifications by ascending ID with links:read',
+  parameters:[{name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+    {name:'cursor',in:'query',schema:{type:'string',maxLength:140}}],
+  responses:{'200':{description:'Classification page',content:json(schema)},
+    ...authFailures,'400':failure('Invalid query or cursor')},
+}});
+const classificationCreate = (operationId:string, permission:string, input:z.ZodType, result:z.ZodType) => ({
+  operationId, summary:'Create a classification with links:read and '+permission,
+  description:'Trimmed display name. Uniqueness uses NFKC and lowercase within the same parent or across all tags.',
+  parameters:[transitionParams[2]], requestBody:{required:true,content:json(input)},
+  responses:{'201':{description:'Created or original result replayed',content:json(result)},
+    ...authFailures,'400':failure('Invalid request or idempotency key'),
+    '409':failure('Name or idempotency conflict'),'413':failure('Request body too large'),
+    '415':failure('Unsupported request media type'),'422':failure('Invalid input or unknown parent')},
+});
+export const openapi = {
+  openapi:'3.1.0', info:{title:'Shoug Link Admin API',version:'0.1.0-draft'}, servers:[{url:'/api/v1'}],
+  components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
+  security:[{accessOAuth:[]}],
+  paths:{
+    '/folders':{...classificationList('listFolders',folderPage),
+      post:classificationCreate('createFolder','folders:create',createFolderInput,folder)},
+    '/tags':{...classificationList('listTags',tagPage),
+      post:classificationCreate('createTag','tags:create',createTagInput,tag)},
+    '/links/{id}/versions':{get:{
+      operationId:'listLinkVersions',summary:'Read version metadata, newest first, including logically deleted links',
+      parameters:[transitionParams[0],
+        {name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+        {name:'cursor',in:'query',schema:{type:'string'},description:'Opaque continuation for the same link'}],
+      responses:{'200':{description:'Version timeline',content:json(historyPage)},...authFailures,
+        '400':failure('Invalid query or cursor'),'404':failure('Link not found')},
+    }},
+    '/links/{id}/versions/{version}':{get:{
+      operationId:'getLinkVersion',summary:'Read a single version with allowlisted link settings',
+      parameters:[transitionParams[0],{name:'version',in:'path',required:true,schema:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}}],
+      responses:{'200':{description:'Version with settings',content:json(historyDetail)},...authFailures,
+        '404':failure('Version not found')},
+    }},
+    '/links':{get:{operationId:'listLinks',summary:'List authorized short links (newest creation first)',
+      parameters:[{name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+        {name:'folderId',in:'query',schema:z.toJSONSchema(linkId)},
+        {name:'tagIds',in:'query',style:'form',explode:false,description:'Require all selected tags',
+          schema:{type:'array',minItems:1,maxItems:10,uniqueItems:true,items:z.toJSONSchema(linkId)}},
+        {name:'favorite',in:'query',schema:{type:'boolean'}},
+        {name:'q',in:'query',schema:{type:'string',minLength:1,maxLength:256}},{name:'status',in:'query',schema:{type:'string',enum:['active','paused','deleted']}},
+        {name:'domainId',in:'query',schema:z.toJSONSchema(linkId)},{name:'cursor',in:'query',schema:{type:'string',maxLength:140},description:'Opaque continuation for the same filters'}],
+      responses:{'200':{description:'Bounded page',content:json(linkPage)},...authFailures,'400':failure('Invalid filter or cursor')},
+    },post:{operationId:'createLink',summary:'Create a short link',
+      parameters:[{name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}],
+      requestBody:{required:true,content:json(createInput)},
+      responses:{'201':{description:'Created (or original result replayed)',content:json(link),headers:{ETag:etag,
+        Location:{description:'Admin resource path',schema:{type:'string'}}}},
+        ...authFailures,'400':failure('Invalid request'), '409':failure('Slug or idempotency conflict'),
+        '413':failure('Request body too large'), '415':failure('Unsupported request media type'), '422':failure('Invalid input')},
+    }},
+    '/links/{id}':{get:{operationId:'getLink',summary:'Read a short link by ID',
+      parameters:[{name:'id',in:'path',required:true,schema:z.toJSONSchema(linkId)}],
+      responses:{'200':{description:'Link found',content:json(link),headers:{ETag:etag}},...authFailures,'404':failure('Link not found')},
+    },patch:{operationId:'updateLink',summary:'Update allowed configuration fields using a strong revision tag',
+      parameters:[{name:'id',in:'path',required:true,schema:z.toJSONSchema(linkId)},
+        {name:'If-Match',in:'header',required:true,schema:{type:'string'},description:'Strong ETag from authorized read; wildcard is not allowed'},
+        {name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}],
+      requestBody:{required:true,content:{'application/json':{schema:{...z.toJSONSchema(updateInput,{target:'draft-2020-12'}),minProperties:1}}}},
+      responses:{'200':{description:'Updated (or original authorized revision replayed)',content:json(detailedLink),headers:{ETag:etag}},
+        ...authFailures,'400':failure('Invalid request'),'404':failure('Link not found'),'409':failure('Conflict'),
+        '412':failure('Stale or invalid revision tag'),'413':failure('Request body too large'),'415':failure('Unsupported request media type'),
+        '422':failure('Invalid input'),'428':failure('If-Match required')},
+    },delete:{operationId:'deleteLink',summary:'Logically delete a link while preserving its URL reservation',
+      description:'No request body or query. Requires separate delete and read permissions.',parameters:transitionParams,responses:transitionResponses}},
+    '/links/{id}/versions/{version}/restore':{post:{operationId:'restoreLinkVersion',summary:'Restore an earlier version as a new revision',
+      description:'Requires restore and read. Restores destination, title, description, favorite, period and status. No request body or query.',
+      parameters:[...transitionParams,{name:'version',in:'path',required:true,schema:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}}],
+      responses:transitionResponses}},
+    '/links/{id}/duplicate':{post:{operationId:'duplicateLink',summary:'Create a new link with a new random slug',
+      description:'Requires create and read. Copies destination, title and description on the same domain. No request body or query.',
+      parameters:transitionParams,responses:{...transitionFailures,'201':{description:'Created or replayed',content:json(link),
+        headers:{ETag:etag,Location:{description:'Admin resource path',schema:{type:'string'}}}}}}},
+    '/links/{id}/restore':{post:{operationId:'restoreLink',summary:'Restore the exact preserved logical deletion',
+      description:'No request body or query. Requires separate restore and read permissions; restores original active/paused state.',
+      parameters:transitionParams,responses:transitionResponses}},
+  },
+};

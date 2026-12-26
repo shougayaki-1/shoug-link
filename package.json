@@ -7,6 +7,8 @@
   },
   "packageManager": "pnpm@10.34.10",
   "scripts": {
+    "staging:prepare": "node packages/repo-checks/dist/staging.js",
+    "build:evidence": "node packages/repo-checks/dist/build-evidence.js",
     "check": "pnpm run typecheck && pnpm run build && pnpm run test",
     "typecheck": "pnpm -r --if-present run typecheck",
     "build": "pnpm -r --if-present run build",
