@@ -46,3 +46,11 @@ main 66ab51f、develop a94e039。#35〜#42 のリモート先端は 88d25e4 の�
 Codex CLI 0.172.0で動的登録を指定し、ループバックで待機。Googleの組織制限（org_internal）で停止し、待機を終了。認可コード交換、両要求のresource、PKCE成立、署名済みsubject・audience、初期化、合成ツールの読取（0回）、更新・失効は未確認。再試験前に許可済み本人とGoogleアプリの対象組織の適合を確認する。共用IdPの変更は別承認。試験資源の撤去も未確認。[Googleのエラー仕様](https://developers.google.com/identity/protocols/oauth2/web-server) / [隔離試験手順](../poc/sl-002/README.md)
 
 正式StagingのCore D1は引継ぎ時点で空。WranglerのD1一覧は認証エラー10000、連携経由でも再認証が続き、現状と共有枠を再確認できず。移行・書込み・配備は未実施。実D1の競合と復元は別の隔離DBで実施し、合格後に正式Coreへ製品の移行だけを適用する。[ローカルD1の既存証跡](../poc/sl-003/local-d1.md)
+
+### 専用Google IdPへの切替後（同日17:23 JST）
+
+本人限定のStaging専用IdPで新規認証。初回は終了コード1で原因未確定。再試行でCodex CLI 0.172.0の動的登録とOAuthログインが成功した。S256対応の認可サーバーでの接続成功を確認し、認可・交換要求の個別パラメータは採取していない。
+
+Codex app-serverの一時スレッドで初期化済みサーバー名とOAuth状態を確認。ツール一覧は read_rehearsal_status のみ。空入力のスキーマと読取専用属性を照合し、1回の呼出しで合成結果の mode と status が期待値に一致。Workerの署名・issuer・audience・本人確認を通過した経路を確認した。固定subjectの照合、別audience拒否、更新・失効は未検証。ローカル資格情報を削除。隔離資源の撤去は未確認。
+
+正式Coreは所有者のダッシュボード確認で空、読書き各0件。CodexのD1権限は未解決。実D1試験と正式配備は未実施。
