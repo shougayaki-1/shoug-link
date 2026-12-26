@@ -22,6 +22,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@shoug-link/admin-contract": "workspace:*"
+    "@shoug-link/admin-contract": "workspace:*",
+    "@shoug-link/access": "workspace:*"
   }
 }

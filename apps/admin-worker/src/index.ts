@@ -1,5 +1,6 @@
 import { passwordKey, registerPasswordRoutes, type PasswordConfig } from './password.js';
 import { registerUsageRoutes } from './usage.js';
+import { isBearerAuthorization } from '@shoug-link/admin-contract/oauth';
 import { registerRules } from './rules.js';
 import { registerAliasRoutes } from './aliases.js';
 
@@ -439,7 +440,7 @@ export function createExternalAdminApi(config: AdminConfig, db: AdminD1, getVeri
     }
     const bearer = request.headers.get('authorization') ?? '';
     const assertion = request.headers.get('cf-access-jwt-assertion');
-    if (!/^Bearer [A-Za-z0-9._~+/=-]{1,8192}$/i.test(bearer) || !assertion) {
+    if (!isBearerAuthorization(bearer) || !assertion) {
       return problem(requestId,'auth','access_required');
     }
     let owner: AccessOwner | null;
