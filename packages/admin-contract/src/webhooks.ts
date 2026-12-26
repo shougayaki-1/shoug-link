@@ -15,9 +15,9 @@ export const webhookEvent=z.union([
 const name=z.string().trim().min(1).max(80).regex(/^[^\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/);
 const events=subscription.array().min(1).max(subscription.options.length)
   .refine(items=>new Set(items).size===items.length);
-const signingSecret=z.string().regex(/^[a-f0-9]{64}$/);
+const signingSecret=z.string().regex(/^[a-f0-9]{64}$/).meta({writeOnly:true,description:'32 random bytes encoded as lower-case hex'});
 export const createWebhook=z.strictObject({
-  name,events,endpoint:z.string().min(1).max(2048),signingSecret,enabled:z.boolean().optional(),
+  name,events,endpoint:z.string().min(1).max(2048).meta({writeOnly:true}),signingSecret,enabled:z.boolean().optional(),
 });
 export const editWebhook=z.strictObject({name:name.optional(),events:events.optional(),enabled:z.boolean().optional()})
   .refine(input=>Object.keys(input).length>0);

@@ -15,6 +15,8 @@ import { versionSummary, createInput, storedSnapshot, linkId, listInput, openapi
 import type { AnalyticsD1 } from '@shoug-link/analytics-db';
 import { analyticsGet, registerAnalytics } from './analytics.js';
 import { healthGet, registerHealth, type HealthConfig } from './health.js';
+import { registerWebhooks, webhookGet } from './webhooks.js';
+import type { WebhookConfig } from '@shoug-link/webhooks';
 export { openapi };
 
 const API = '/api/v1';
@@ -24,7 +26,7 @@ const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosnif
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
 export type ApiContext = { strictLimitsEnabled?: boolean; requestId: string; owner: AccessOwner };
-type AdminConfig = AccessConfig & HealthConfig & { strictLimitsEnabled?: boolean };
+type AdminConfig = AccessConfig & HealthConfig & { webhooks?:WebhookConfig; strictLimitsEnabled?: boolean };
 type OwnerAction = `${'folders'|'tags'}:${'create'|'update'|'delete'}` | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
 export type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
@@ -37,7 +39,8 @@ const problems = {
   conflict:[409,'Conflict','Conflict'], tooLarge:[413,'Content Too Large','Request body too large'],
   media:[415,'Unsupported Media Type','Unsupported request media type'], input:[422,'Unprocessable Content','Invalid input'],
   stale:[412,'Precondition Failed','Revision no longer current'], precondition:[428,'Precondition Required','If-Match required'],
-  rate:[429,'Too Many Requests','Manual check limit reached'],
+  rate:[429,'Too Many Requests','Rate limit reached'],
+  webhookMissing:[404,'Not Found','Webhook or delivery not found'],
   internal:[500,'Internal Server Error','Internal failure'], unavailable:[503,'Service Unavailable','Temporarily unavailable'],
 } as const;
 
@@ -369,7 +372,7 @@ export function createInternalAdminApi(config: AdminConfig, db: AdminD1, secret:
     const url = new URL(request.url);
     const filterable = request.method === 'GET' &&
       /^\/internal\/api\/(?:domains|folders|tags|links(?:\/[a-f0-9-]{36}\/(?:versions|aliases))?)$/.test(url.pathname);
-    if (url.origin !== config.origin || (url.search && !filterable && !analyticsGet(request) && !healthGet(request))) return problem(requestId,'missing','not_found');
+    if (url.origin !== config.origin || (url.search && !filterable && !analyticsGet(request) && !healthGet(request) && !webhookGet(request))) return problem(requestId,'missing','not_found');
     const assertion = webAssertion(request,config.origin);
     if (!assertion) return problem(requestId,'forbidden','web_session_required');
     const owner = await verifyOwnerAssertion(assertion,config,getKey ?? accessKeys(config.issuer));
@@ -393,6 +396,7 @@ export function createInternalAdminApi(config: AdminConfig, db: AdminD1, secret:
   registerLinks(app,db,'/internal/api');
   registerAnalytics(app,db,'/internal/api',analytics,{problem,safeHeaders,principalFilter});
   registerHealth(app,db,'/internal/api',config,{problem,safeHeaders,principalFilter,filterFingerprint});
+  registerWebhooks(app,db,'/internal/api',config.webhooks,{...aliasHelpers,filterFingerprint});
   app.onError(handleError);
   app.notFound(c=>problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
   return app;
@@ -439,6 +443,7 @@ export function createExternalAdminApi(config: AdminConfig, db: AdminD1, getVeri
   registerLinks(app,db,API);
   registerAnalytics(app,db,API,analytics,{problem,safeHeaders,principalFilter});
   registerHealth(app,db,API,config,{problem,safeHeaders,principalFilter,filterFingerprint});
+  registerWebhooks(app,db,API,config.webhooks,{...aliasHelpers,filterFingerprint});
   app.onError(handleError);
   app.notFound(c => problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
   return app;

@@ -5,6 +5,7 @@ import { now, validId } from './storage.js';
 const types=new Map<string,Subscription>([
   ['link.create','link.created'],['link.delete','link.deleted'],['link.edit','link.updated'],['link.restore','link.updated'],
   ['link.alias.create','link.updated'],['link.alias.edit','link.updated'],['link.alias.delete','link.updated'],
+  ['link.password.put','link.updated'],['link.password.delete','link.updated'],
   ['link.usage.put','link.updated'],['link.usage.delete','link.updated'],['link.usage.reset','link.updated'],
   ['link.expired','link.expired'],['link.limit_reached','link.limit_reached'],
   ['link.unhealthy','link.unhealthy'],['link.recovered','link.recovered'],

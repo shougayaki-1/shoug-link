@@ -17,6 +17,7 @@ export const storedSnapshot = mutationSnapshot.extend({
 });
 
 import { healthStatus, healthPage, healthSummary, checksPage, checkReceipt } from '@shoug-link/admin-contract/health';
+import { createWebhook, editWebhook, rotateWebhook, webhookPage, deliveryPage, webhookReceipt, deliveryReceipt } from '@shoug-link/admin-contract/webhooks';
 const healthPagination=[{name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
   {name:'cursor',in:'query',schema:{type:'string',maxLength:140}}];
 
@@ -102,6 +103,21 @@ const classificationDetail = (kind:'Folder'|'Tag',entry:z.ZodType,update:z.ZodTy
       parameters:transitionParams,responses},
   };
 };
+const hookAccess='Requires webhooks:manage and links:read. No outbound network transport is configured.';
+const hookFailures={...authFailures,'400':failure('Invalid request or cursor'),'404':failure('Webhook or delivery not found')};
+const hookWriteFailures={...hookFailures,'409':failure('Idempotency conflict or ineligible delivery'),
+  '413':failure('Request body too large'),'415':failure('Unsupported media type'),'422':failure('Invalid settings')};
+const hookConfig=(operationId:string,summary:string,request?:z.ZodType)=>({
+  operationId,summary,description:hookAccess,parameters:transitionParams,
+  ...(request?{requestBody:{required:true,content:json(request)}}:{}),
+  responses:{'200':{description:'Updated or replayed',content:json(webhookReceipt),headers:{ETag:etag}},
+    ...hookWriteFailures,'412':failure('Stale configuration'),'428':failure('If-Match required')},
+});
+const hookQueue=(operationId:string,summary:string)=>({
+  operationId,summary,description:hookAccess,parameters:[transitionParams[0],transitionParams[2]],
+  responses:{'202':{description:'Queued or replayed',content:json(deliveryReceipt)},
+    ...hookFailures,'409':failure('Ineligible or conflicting key'),'429':failure('Test limit reached')},
+});
 export const openapi = {
   openapi:'3.1.0', info:{title:'Shoug Link Admin API',version:'0.1.0-draft'}, servers:[{url:'/api/v1'}],
   components:{securitySchemes:{accessOAuth:{type:'http',scheme:'bearer',description:'Cloudflare Access Managed OAuth opaque access token.'}}},
@@ -238,5 +254,20 @@ export const openapi = {
       parameters:[transitionParams[0],transitionParams[2]],responses:{'202':{description:'Queued or replayed',content:json(checkReceipt)},
         ...authFailures,'400':failure('Invalid request'),'404':failure('Link not found'),'409':failure('Ineligible, pending or conflicting key'),
         '429':failure('Manual check limit reached')}}},
+    '/webhooks':{
+      get:{operationId:'listWebhooks',summary:'Read webhook hosts and subscriptions',description:hookAccess,
+        parameters:aliasPageParams,responses:{'200':{description:'Redacted settings',content:json(webhookPage)},...hookFailures}},
+      post:{operationId:'createWebhook',summary:'Register a webhook, disabled unless explicitly requested',description:hookAccess,
+        parameters:[transitionParams[2]],requestBody:{required:true,content:json(createWebhook)},
+        responses:{'201':{description:'Created or replayed',content:json(webhookReceipt),headers:{ETag:etag}},...hookWriteFailures}}},
+    '/webhooks/{id}':{
+      patch:hookConfig('editWebhook','Change name, subscriptions or enabled state',editWebhook),
+      delete:hookConfig('deleteWebhook','Revoke subscriptions and discard sealed credentials')},
+    '/webhooks/{id}/rotate-secret':{post:hookConfig('rotateWebhookSecret','Replace the signing key',rotateWebhook)},
+    '/webhooks/{id}/test':{post:hookQueue('testWebhook','Queue an isolated test event')},
+    '/webhooks/{id}/deliveries':{get:{operationId:'listWebhookDeliveries',summary:'Read bounded delivery history',
+      description:hookAccess,parameters:[transitionParams[0],...aliasPageParams],
+      responses:{'200':{description:'Redacted delivery history',content:json(deliveryPage)},...hookFailures}}},
+    '/webhook-deliveries/{id}/retry':{post:hookQueue('retryWebhookDelivery','Retry an eligible failed delivery')},
   },
 };
