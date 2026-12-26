@@ -15,7 +15,7 @@ private let body = """
 """
 private let authorization = #"{"access_token":"next","refresh_token":"rotated","token_type":"Bearer","expires_in":900}"#
 private func json(_ text: String, status: Int = 200) -> Reply {
-    Reply(status: status, contentType: "application/json; charset=utf-8", data: Data(text.utf8), etag: #""1""#)
+    Reply(status: status, contentType: "application/json; charset=utf-8", data: Data(text.utf8), etag: "\"sl-\(id)-v1\"")
 }
 private func credential(expired: Bool = false) -> Credentials {
     Credentials(access: "test", refresh: "renew", expires: Date().addingTimeInterval(expired ? -60 : 900))
@@ -226,6 +226,8 @@ private actor Gate {
     for bad in [
         json(body.replacingOccurrences(of: "https://short.test", with: "javascript:")),
         json(body.replacingOccurrences(of: "active", with: "deleted")),
+        json(body.replacingOccurrences(of: "example", with: "EXAMPLE")),
+        json(body.replacingOccurrences(of: #""revision":1"#, with: #""revision":2"#)),
         json(body.replacingOccurrences(of: id, with: "01940000-0000-7000-8000-000000000002")),
         Reply(status: 200, contentType: "text/html", data: Data("private".utf8)),
         Reply(status: 200, contentType: "application/json", data: Data(body.utf8), etag: "W/\"1\""),
@@ -239,6 +241,16 @@ private actor Gate {
     await #expect(throws: LinkError.authentication) { try await denied.list() }
     #expect(store.read()?.access == "test")
     #expect(!LinkError.message(NSError(domain: "private", code: 2)).contains("private"))
+}
+
+@Test func creationBindsCustomSlug() async throws {
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app, store: Memory(credential()),
+                            transport: Fixture { _ in json(body, status: 201) })
+    let destination = "https://site.test/path?private"
+    let created = try await client.create(CreateLink(destination: destination, slug: "EXAMPLE"), key: UUID())
+    #expect(created.shortURL.lastPathComponent == "example")
+    let other = try CreateLink(destination: destination, slug: "other")
+    await #expect(throws: LinkError.uncertain) { try await client.create(other, key: UUID()) }
 }
 
 @Test func readableQR() throws {

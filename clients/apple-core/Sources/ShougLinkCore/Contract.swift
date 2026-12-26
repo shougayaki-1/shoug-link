@@ -83,7 +83,7 @@ public struct ShortLink: Identifiable, Sendable, Equatable {
 
     init(_ row: LinkResponse) throws {
         guard row.id.linkID, row.revision > 0, row.status == "active",
-              row.slug.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,63}"),
+              row.slug.matches("[a-z0-9][a-z0-9_-]{0,63}"),
               let short = CreateLink.webURL(row.shortUrl, secure: true), let domain = short.host,
               domain.utf8.count <= 253,
               domain.matches(#"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"#),

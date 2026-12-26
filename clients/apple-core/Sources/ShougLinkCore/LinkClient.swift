@@ -119,9 +119,11 @@ public actor LinkClient {
 
     private var endpoint: URL { PublicClient.origin.appending(path: "api/v1/links") }
 
-    private func single(_ reply: Reply) throws -> ShortLink {
-        guard let tag = reply.etag, tag.matches(#""[!#-~]{1,256}""#) else { throw LinkError.invalid }
-        return try ShortLink(reply.decode(LinkResponse.self))
+    private func single(_ reply: Reply, requestedSlug: String? = nil) throws -> ShortLink {
+        let row = try reply.decode(LinkResponse.self)
+        guard reply.etag == "\"sl-\(row.id)-v\(row.revision)\"",
+              requestedSlug == nil || row.slug == requestedSlug?.lowercased() else { throw LinkError.invalid }
+        return try ShortLink(row)
     }
 
     public func create(_ input: CreateLink, key: UUID) async throws -> ShortLink {
@@ -131,7 +133,7 @@ public actor LinkClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(key.uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key")
         let response = try await send(req, created: true)
-        do { return try single(response) }
+        do { return try single(response, requestedSlug: input.slug) }
         catch { throw LinkError.uncertain }
     }
 
