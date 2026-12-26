@@ -1,4 +1,5 @@
 import { accessOwnerCurrent } from '@shoug-link/core-db';
+import { linkId } from '@shoug-link/admin-contract/links';
 import type { JWTVerifyGetKey } from 'jose';
 import { accessKeys, separateAudiences, validAccessConfig, verifyOwnerAssertion } from './access.js';
 import api, { stagingDocument } from './index.js';
@@ -25,6 +26,18 @@ function deny(status: number) {
 // The generated entry supplies only build-time files. Verification keys can be
 // supplied by offline tests, never through an HTTP request or Worker binding.
 export function createDirectWorker(assets: ReadonlyMap<string, Asset>, getKey?: JWTVerifyGetKey): typeof api {
+  // Only serve a document for routes actually included in this build.
+  // API and arbitrary unknown paths must never fall back to the Web shell.
+  const documents = new Set(['/']);
+  for (const file of assets.keys()) {
+    if (/^\/assets\/AnalyticsPage-[\w-]+\.js$/.test(file)) documents.add('/analytics');
+    if (/^\/assets\/HealthPage-[\w-]+\.js$/.test(file)) documents.add('/health');
+    if (/^\/assets\/WebhooksPage-[\w-]+\.js$/.test(file)) documents.add('/integrations/webhooks');
+  }
+  function isDocument(path: string) {
+    const detail = /^\/links\/([^/]+)\/(analytics|health)$/.exec(path);
+    return detail ? documents.has('/'+detail[2]) && linkId.safeParse(detail[1]).success : documents.has(path);
+  }
   return {
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
@@ -49,7 +62,7 @@ export function createDirectWorker(assets: ReadonlyMap<string, Asset>, getKey?: 
       }
       const assertion = matchingWebCookie(request);
       if (!assertion) return deny(403);
-      const asset = assets.get(url.pathname === '/' ? '/index.html' : url.pathname);
+      const asset = assets.get(isDocument(url.pathname) ? '/index.html' : url.pathname);
       if (!asset) return deny(404);
       try {
         const owner = await verifyOwnerAssertion(assertion, config, getKey ?? accessKeys(config.issuer));

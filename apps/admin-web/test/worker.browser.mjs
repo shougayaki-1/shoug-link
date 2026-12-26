@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
 import { setup, config, getKey, signed } from '../../admin-worker/test/fixture.mjs';
+import { analyticsFixture } from '../../admin-worker/test/analytics-fixture.mjs';
 import { createDirectWorker } from '../../admin-worker/dist/direct-assets.js';
 import { readWebAssets } from '../../admin-worker/scripts/embed-web.mjs';
 import redirect from '../../redirect-worker/dist/index.js';
@@ -23,6 +24,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
   t.after(() => rm(outDir, {recursive:true, force:true}));
   await build({root, logLevel:'error', build:{outDir, emptyOutDir:false},
     define:{'import.meta.env.VITE_STRICT_LIMITS_ENABLED':'"true"',
+      'import.meta.env.VITE_ANALYTICS_ENABLED':'"true"','import.meta.env.VITE_HEALTH_ENABLED':'"true"',
+      'import.meta.env.VITE_WEBHOOKS_ENABLED':'"true"',
       'import.meta.env.VITE_REDIRECT_RULES_ENABLED':'"true"','import.meta.env.VITE_WEB_API_ENABLED':'"true"'}});
   const app = createDirectWorker(readWebAssets(outDir));
   // Keep the production key resolver and its cache. Only the synthetic issuer
@@ -44,10 +47,12 @@ test('isolated web build → signed session → SQLite → public redirect', asy
   const web = {...config,audience:'b'.repeat(64)};
   const jwt = await signed({audience:web.audience});
   for (const width of [1280,320]) {
-    const {binding,db,patch,post} = setup(t,{permissions:[
+    const core = setup(t,{permissions:[
       'links:read','links:create','links:update','links:delete','links:restore','folders:create','tags:create',
       'folders:update','tags:update','folders:delete','tags:delete',
+      'analytics:read','health:check','webhooks:manage',
     ]});
+    const {binding,db,patch,post} = core;
     const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     const env = {
       CORE_DB:binding, ADMIN_ORIGIN:web.origin, ACCESS_ISSUER:web.issuer,
@@ -500,6 +505,29 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     assert.equal(db.prepare('SELECT count(*) n FROM public_urls WHERE link_id=?').get(id).n,1);
     await exerciseAliases({page,db,patch,binding,width,loseReply:()=>{losePatchResponse=true;}});
     await ruleFlow({page,web,post,db,binding,patch,loseSave:()=>{loseRuleResponse=true;}});
+    // Use the signed document and asset entry for every optional page,
+    // including a deep link and a hard reload. No SPA fallback in the test.
+    const {store,one}=await analyticsFixture(t,core);
+    env.ANALYTICS_API_ENABLED='true';
+    env.ANALYTICS_DB=store.db;
+    const navigate=name=>page.getByRole('link',{name,exact:true}).click();
+    await navigate('アクセス分析');
+    await page.getByText('8 件',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'転送数の上位を表示'}).click();
+    await page.getByRole('link',{name:/paper.*6件/}).click();
+    assert.equal(new URL(page.url()).pathname,'/links/'+one+'/analytics');
+    assert.equal((await page.reload()).status(),200);
+    await page.getByText('6 件',{exact:true}).waitFor();
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await navigate('リンクの状態');
+    await page.getByText('リンクの状態は現在確認できません。').waitFor();
+    assert.equal((await page.goto(web.origin+'/links/'+one+'/health')).status(),200);
+    await page.getByRole('heading',{name:'確認履歴'}).waitFor();
+    await page.getByText('リンクの状態は現在確認できません。').waitFor();
+    await navigate('Webhook');
+    await page.getByText('Webhook の設定は現在利用できません。').waitFor();
+    await navigate('リンク管理');
+    await page.getByRole('textbox',{name:'リンク先URL'}).waitFor();
     db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
     const priorDocuments = documents.length;
     // Chromium may show its own error document for a bodyless HTTP denial.

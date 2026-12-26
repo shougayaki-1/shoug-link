@@ -29,14 +29,15 @@ export function readWebAssets(root) {
     throw new Error('Expected regular Web build directories');
   }
   const names = readdirSync(root);
-  const chunks = readdirSync(join(root, 'assets'));
-  const entry = chunks.find(name => /^index-[a-zA-Z0-9_-]+\.js$/.test(name));
-  const decoder = chunks.find(name => /^jsQR-[a-zA-Z0-9_-]+\.js$/.test(name));
+  const chunks = readdirSync(join(root, 'assets')).sort();
+  const modules = new Map(chunks.map(name =>
+    [/^(index|jsQR|AnalyticsPage|HealthPage|WebhooksPage)-[\w-]+\.js$/.exec(name)?.[1], name]));
+  const entry = modules.get('index');
   if (names.length !== types.size + 1 || names.some(name => name !== 'assets' && !types.has(name)) ||
-      chunks.length !== 2 || !entry || !decoder) {
+      modules.has(undefined) || modules.size !== chunks.length || !entry || !modules.has('jsQR')) {
     throw new Error('Unexpected Web output. Review the assets before embedding.');
   }
-  const scripts = [entry, decoder].map(name => ['assets/' + name, 'text/javascript; charset=utf-8']);
+  const scripts = chunks.map(name => ['assets/' + name, 'text/javascript; charset=utf-8']);
   const entries = new Map();
   let size = 0;
   for (const [name, contentType] of [...types, ...scripts]) {
@@ -50,8 +51,11 @@ export function readWebAssets(root) {
       : {text:new TextDecoder('utf-8', {fatal:true}).decode(bytes)};
     entries.set('/'+name, {contentType, ...body});
   }
+  // Vite uses quoted strings or plain template literals for these imports.
+  const main = entries.get('/assets/' + entry).text;
+  const imports = new Set(Array.from(main.matchAll(/\bimport\((["'\x60])\.\/([\w-]+\.js)\1\)/g), match => match[2]));
   if (!entries.get('/index.html').text.includes('src="/assets/' + entry + '"') ||
-      !entries.get('/assets/' + entry).text.includes('./' + decoder)) {
+      imports.size !== chunks.length - 1 || chunks.some(name => name !== entry && !imports.has(name))) {
     throw new Error('Web entry and compiled script do not match');
   }
   return entries;

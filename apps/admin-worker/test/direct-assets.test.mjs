@@ -75,6 +75,25 @@ test('direct Web files require Access admission, a matching signed app cookie an
   assert.equal((await read('/')).status, 503);
 });
 
+test('only included Web pages and validated detail routes can load the signed document', async t => {
+  const {worker,env,request,db}=web(t);
+  const id='00000000-0000-7000-8000-000000000001';
+  const enabled=createDirectWorker(new Map([...files,['/assets/AnalyticsPage-a1.js',files.get('/assets/index-abc.js')]]),getKey);
+  const read=path=>enabled.fetch(request(path),env,ctx);
+  for (const path of ['/analytics?from=2026-01-01','/links/'+id+'/analytics']) {
+    assert.equal((await worker.fetch(request(path),env,ctx)).status,404);
+    assert.equal(await (await read(path)).text(),page);
+    assert.equal((await enabled.fetch(request(path),env,{})).status,401);
+  }
+  for (const path of ['/health','/integrations/webhooks','/links/'+id+'/health','/links/invalid/analytics',
+    '/links/'+id+'/analytics.js','/other','/mcp','/analytics/extra','/assets/unknown.js']) {
+    assert.equal((await read(path)).status,404);
+  }
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
+  assert.equal((await read('/analytics')).status,403);
+  assert.equal((await read('/assets/AnalyticsPage-a1.js')).status,403);
+});
+
 test('API paths keep their own admission and error responses', async t => {
   const {worker, env, request} = web(t);
   const internal = await worker.fetch(request('/internal/api/links'), env, ctx);
@@ -104,6 +123,14 @@ test('offline embedding rejects extra files, symlinks and stale script reference
   writeFileSync(extra, 'example');
   assert.throws(() => readWebAssets(root), /Unexpected Web output/);
   rmSync(extra);
+  const optional = join(root,'assets/HealthPage-real.js');
+  writeFileSync(optional,'example');
+  assert.throws(() => readWebAssets(root), /do not match/);
+  writeFileSync(script, 'import("./jsQR-def.js");import("./HealthPage-real.js")');
+  assert.equal(readWebAssets(root).size,11);
+  rmSync(optional);
+  assert.throws(() => readWebAssets(root), /do not match/);
+  writeFileSync(script, 'import("./jsQR-def.js")');
   writeFileSync(join(root,'.env'), 'synthetic');
   assert.throws(() => readWebAssets(root), /Unexpected Web output/);
   rmSync(join(root,'.env'));

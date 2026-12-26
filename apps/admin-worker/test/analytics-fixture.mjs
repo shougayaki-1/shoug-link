@@ -10,8 +10,7 @@ const start=Math.floor((Date.now()+offset)/day)*day-offset;
 export const date=n=>new Date(start+offset+n*day).toISOString().slice(0,10);
 export const period='?from='+date(-7)+'&through='+date(-1);
 
-export async function analyticsFixture(t) {
-  const core=setup(t,{permissions:['links:read','links:create','analytics:read']});
+export async function analyticsFixture(t,core=setup(t,{permissions:['links:read','links:create','analytics:read']})) {
   const store=fixture(t);
   const create=async slug=>{
     const response=await core.post({slug,destinationUrl:'https://private-destination.test/secret?synthetic=yes'},
