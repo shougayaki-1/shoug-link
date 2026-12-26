@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
+import Checkbox from '@mui/material/Checkbox';
+import FormControlLabel from '@mui/material/FormControlLabel';
 import Chip from '@mui/material/Chip';
 import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
@@ -37,6 +39,7 @@ function LinkRow({ item, writeClipboard, reload }: { reload:()=>void; item: List
         <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
           <Chip size="small" label={labels[item.status]} color={item.status === 'active' ? 'primary' : 'default'} />
           <Typography component="h3" sx={{ fontSize: '1rem', fontWeight: 650 }}>
+            {item.isFavorite && <span role="img" aria-label="お気に入り">★ </span>}
             {item.title || '無題'}
           </Typography>
         </Stack>
@@ -113,7 +116,11 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
         event.preventDefault();
         if (invalid) return;
         const q = draft.q?.trim();
-        const next = { ...(q && { q }), ...(draft.status && { status: draft.status }) };
+        const next = {
+          ...(q && { q }),
+          ...(draft.status && { status: draft.status }),
+          ...(draft.favorite && { favorite: draft.favorite }),
+        };
         saveFilters(next);
         reset(next);
       }} sx={{ display: 'grid', gap: 1.5, alignItems: 'start',
@@ -133,6 +140,9 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
           {Object.entries(labels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
         </Box>
         <Button type="submit" variant="contained" sx={{ mt: 0.5 }}>検索</Button>
+        <FormControlLabel label="お気に入りのみ" sx={{ gridColumn: '1 / -1', minHeight: 48, m: 0 }}
+          control={<Checkbox checked={draft.favorite === 'true'} onChange={event =>
+            setDraft({ ...draft, favorite: event.target.checked ? 'true' : undefined })} />} />
       </Box>
       {failure ? (
         <Alert severity="error" sx={{ mt: 2 }} action={
@@ -142,7 +152,7 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
         <>
           <Typography role="status" variant="body2" color="text.secondary" sx={{ mt: 2 }}>
             {page.items.length ? `${cursors.length + 1}ページ目・${page.items.length}件（新しい順）`
-              : filters.q || filters.status || cursors.length ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}
+              : filters.q || filters.status || filters.favorite || cursors.length ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}
           </Typography>
           <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0 }}>
             {page.items.map(item =>

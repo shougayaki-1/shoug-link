@@ -2,6 +2,8 @@ import { ConflictPreview, LinkHistory } from './history/LinkHistory.tsx';
 import { useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
+import Checkbox from '@mui/material/Checkbox';
+import FormControlLabel from '@mui/material/FormControlLabel';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
@@ -127,6 +129,8 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
         if (title!==item.title) changes.title=title;
         if (description!==item.description) changes.description=description;
         if (status!==item.status) changes.status=status;
+        const isFavorite = fields.has('isFavorite');
+        if (isFavorite !== Boolean(item.isFavorite)) changes.isFavorite = isFavorite;
         if (!Object.keys(changes).length) return setMessage('変更はありません。');
         void save('edit',changes);
       }}>
@@ -136,11 +140,13 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
             {conflict && <Typography component="h3" variant="subtitle1">入力内容</Typography>}
             {copyUrl ? <Typography role="status" sx={{overflowWrap:'anywhere'}}>新しい短縮URL　{copyUrl}</Typography>
               : action==='duplicate' ? <Typography>転送先、タイトル、説明を複製し、新しい短縮URLを公開します。停止中のリンクからも公開中のリンクが作成されます。</Typography>
-              : action==='version' ? <Typography>第{version}版の転送先、タイトル、説明、公開状態を新しい版として保存します。公開中の版を選ぶと転送が再開します。</Typography>
+              : action==='version' ? <Typography>第{version}版の転送先、タイトル、説明、お気に入り、公開状態を新しい版として保存します。公開中の版を選ぶと転送が再開します。</Typography>
               : action==='edit' ? <>
               <TextField name="title" label="タイトル" defaultValue={item.title} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
               <TextField name="destinationUrl" label="転送先URL" required defaultValue={item.destinationUrl} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
               <TextField name="description" label="説明" multiline defaultValue={item.description ?? ''} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
+              <FormControlLabel label="お気に入り" sx={{ minHeight: 48 }}
+                control={<Checkbox name="isFavorite" defaultChecked={item.isFavorite ?? false} disabled={busy || conflict} />} />
               <label>公開状態　<select name="status" defaultValue={item.status} disabled={busy || conflict} style={{minHeight:48,font:'inherit'}}>
                 <option value="active">公開中</option><option value="paused">停止中</option>
               </select></label>

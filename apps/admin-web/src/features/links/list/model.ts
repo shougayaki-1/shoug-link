@@ -1,7 +1,8 @@
 export type Status = 'active' | 'paused' | 'deleted';
-export type ListQuery = { q?: string; cursor?: string; limit?: number; status?: Status };
+export type ListQuery = { favorite?: 'true'; q?: string; cursor?: string; limit?: number; status?: Status };
 export type ListItem = {
   id: string;
+  isFavorite?: boolean;
   title: string;
   description: string | null;
   shortUrl: string;
@@ -26,16 +27,19 @@ export function fromLocation(): ListQuery {
   const q = params.get('q')?.trim();
   const status = params.get('status');
   return {
+    ...(params.get('favorite') === 'true' && { favorite: 'true' as const }),
     ...(q && validSearch(q) && { q }),
     ...(isStatus(status) && { status }),
   };
 }
 
-export function saveFilters({ q, status }: ListQuery) {
+export function saveFilters({ q, status, favorite }: ListQuery) {
   const url = new URL(location.href);
   // Keep pasted URLs and query strings out of navigation history.
   if (q && !/[:/?#@=&%]/.test(q)) url.searchParams.set('q', q);
   else url.searchParams.delete('q');
+  if (favorite) url.searchParams.set('favorite', favorite);
+  else url.searchParams.delete('favorite');
   if (status) url.searchParams.set('status', status);
   else url.searchParams.delete('status');
   if (url.href !== location.href) history.pushState(null, '', url);

@@ -10,20 +10,21 @@ import {
 const actions = { create: '作成', edit: '編集', delete: '削除', restore: '復元' };
 const fields = {
   destinationUrl: 'リンク先URL', title: 'タイトル', description: '説明',
-  status: '公開状態', domainId: 'ドメインID', slug: '短縮パス',
+  status: '公開状態', domainId: 'ドメインID', slug: '短縮パス', isFavorite: 'お気に入り',
 };
 const date = new Intl.DateTimeFormat('ja-JP', {
   timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric',
   hour: '2-digit', minute: '2-digit',
 });
 
-function display(field: VersionChange['field'], value: string | null) {
+function display(field: VersionChange['field'], value: VersionChange['before']) {
+  if (typeof value === 'boolean') return value ? '登録済み' : '未登録';
   if (field === 'status') {
     if (value === 'active') return '公開中';
     if (value === 'paused') return '一時停止';
     if (value === 'deleted') return '削除済み';
   }
-  if (value === null) return '未設定';
+  if (value === null || value === undefined) return '未設定';
   return value === '' ? '空欄' : value;
 }
 

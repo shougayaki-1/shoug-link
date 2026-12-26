@@ -9,25 +9,27 @@ export const createInput = z.strictObject({
   description:z.string().max(4096).optional(),
 });
 export const updateInput = z.strictObject({
+  isFavorite:z.boolean().optional(),
   destinationUrl:z.string().min(1).max(4096).optional(),
   title:z.string().max(512).optional(),
   description:z.string().max(4096).nullable().optional(),
   status:z.enum(['active','paused']).optional(),
 }).refine(input=>Object.keys(input).length>0);
 export const listInput = z.strictObject({
+  favorite:z.enum(['true','false']).optional(),
   limit:z.string().regex(/^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|200)$/).optional(),
   q:z.string().min(1).max(256).refine(value=>!/[\u0000-\u001f\u007f]/.test(value)).optional(),
   status:z.enum(['active','paused','deleted']).optional(),domainId:linkId.optional(),
   cursor:z.string().min(1).max(140).optional(),
 });
-export const mutationSnapshot = z.object({destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
+export const mutationSnapshot = z.object({isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
   title:z.string(),description:z.string().nullable(),domainId:linkId,slug:z.string()});
 export const link = z.strictObject({
   id:linkId, shortUrl:z.url(), slug:z.string(), destinationUrl:z.url(),
   status:z.enum(['active','paused','deleted']), revision:z.number().int().positive(),
   createdAt:z.iso.datetime(),
 });
-export const detailedLink=link.extend({title:z.string(),description:z.string().nullable()});
+export const detailedLink=link.extend({isFavorite:z.boolean().optional(),title:z.string(),description:z.string().nullable()});
 const listedLink=detailedLink.extend({etag:z.string()});
 export const linkPage=z.strictObject({items:listedLink.array().max(200),nextCursor:z.string().nullable()});
 
@@ -59,7 +61,7 @@ export type VersionChange = {
 };
 
 const comparisonFields = [
-  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug',
+  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug', 'isFavorite',
 ] as const satisfies readonly (keyof Snapshot)[];
 
 /** Compare the visible settings in the requested direction, independent of timeline order. */

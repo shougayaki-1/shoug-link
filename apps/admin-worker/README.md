@@ -1,8 +1,8 @@
 # 管理API Workers側（#6、Draft）
 
 - `POST /api/v1/links`: 認可を通った `destinationUrl` を短縮リンクとして保存します。省略時は確認済み既定ドメイン、指定時は確認済みドメインのみ選択します。`Idempotency-Key` が必須で、同じ主体・操作・正規化済み入力は24時間以内に元の応答を返します。予約・履歴・監査・Outbox・冪等記録はCoreの同じバッチです。宛先は冪等記録に複製しません。
-- `GET /api/v1/links`: 現在も `links:read` がある本人だけが新規作成日時降順（同時刻はUUIDv7降順）で最大50件、`limit` 1–200、`cursor`で続き、`q`（タイトル・slug・宛先の文字列部分一致）、`status`、`domainId`の任意絞り込みを利用します。通常は削除済みを除外し、`status=deleted` だけでゴミ箱を選びます。カーソルは選択条件のダイジェスト付きで、条件を変更すると再検索が必要。件数・検索対象の推測、無権限を空の成功として返す処理はありません。一覧項目にタイトル、説明、個別ETagを含めます。フォルダ・タグ・任意ソート・ヘルスは後続仕様です。
-- `PATCH /api/v1/links/:id`: `links:update` と設定を返すための `links:read` が独立して必要。`destinationUrl`、`title`、`description`（明示nullでクリア）、`status`（active/pausedのみ、削除済みは復元の別経路）に限定。強い対象IDと版のETagによる `If-Match` 未指定428、不正・古い版412、競合409、同一 `Idempotency-Key` と正規化された変更は24時間以内に元の版の結果を返します。新しいURL予約・付け替え・削除・復元は行いません。元の既存GET/POSTの最小response形は維持し、PATCH結果はタイトル/説明を追加。冪等記録にURL・設定値を複製せず、正規の不変版履歴から現在の権限で読み戻します。権限を失った場合は結果を推定・開示しません。
+- `GET /api/v1/links`: 現在も `links:read` がある本人だけが新規作成日時降順（同時刻はUUIDv7降順）で最大50件、`limit` 1–200、`cursor`で続き、`q`（タイトル・slug・宛先の文字列部分一致）、`status`、`domainId`、`favorite=true|false`の任意絞り込みを利用します。通常は削除済みを除外し、`status=deleted` だけでゴミ箱を選びます。カーソルは選択条件のダイジェスト付きで、条件を変更すると再検索が必要。件数・検索対象の推測、無権限を空の成功として返す処理はありません。一覧項目にタイトル、説明、`isFavorite`、個別ETagを含めます。フォルダ・タグ・任意ソート・ヘルスは後続仕様です。
+- `PATCH /api/v1/links/:id`: `links:update` と設定を返すための `links:read` が独立して必要。`destinationUrl`、`title`、`description`（明示nullでクリア）、`isFavorite`（真偽値）、`status`（active/pausedのみ、削除済みは復元の別経路）に限定。強い対象IDと版のETagによる `If-Match` 未指定428、不正・古い版412、競合409、同一 `Idempotency-Key` と正規化された変更は24時間以内に元の版の結果を返します。新しいURL予約・付け替え・削除・復元は行いません。元の既存GET/POSTの最小response形は維持し、PATCH結果はタイトル/説明/お気に入りを追加。冪等記録にURL・設定値を複製せず、正規の不変版履歴から現在の権限で読み戻します。権限を失った場合は結果を推定・開示しません。
 - `DELETE /api/v1/links/:id` と `POST /api/v1/links/:id/restore`: 論理削除と復元の独立した正規入口です。`links:delete`/`links:restore` を操作ごとに分け、設定を戻り値で開示する `links:read` も必須。本文・queryは受けず、強いIf-MatchとIdempotency-Keyで同じ対象/版の意図を確定します。削除は主URLを不活性にして永久予約・ID・全履歴を残し、復元は元のactive/pausedの状態と同じ主URLだけを復帰させます。既存正本の削除状態、予約の整合、元版、現在も確認済みactiveドメイン、現在も自己ループしない宛先を検証します（不適合なドメインや宛先も削除は可能）。一回の原子batchの成功時だけ履歴・監査・Outbox・冪等応答を追加し、過去版結果は現在の権限で読み戻します。物理削除・別URLの予約・再利用・通常PATCHによる復元はできません。
 - `GET /api/v1/links/:id`: 別個の閲覧権限を持つ所有者だけが、保存された1件を読み戻せます。作成・取得は `Cache-Control: no-store` と改訂版の強いETagを返します。HonoルートとOpenAPI 3.1の作成入力は同じZod定義です。エラーは先行するadmin-contractの型と互換です。
 - 入口は外部用のBearer経路だけです。Cloudflare Accessで受け付ける不透明トークンと、Workerが独立検証するアプリJWTを区別します。Workerの `ctx.access.aud` も固定のAdmin audienceに一致しなければ拒否します。署名鍵は固定の設定済みAccessチームからのみ取得し、設定済みAdminオリジン・発行元・単一のAdmin audience・有効期限を検証します。署名済みの `sub` は設定済みの単一所有者 (`ACCESS_OWNER_SUBJECT`) に固定し、Coreの有効な `owner` と操作別権限も照合します。認証情報をクエリや本文では受け取りません。署名済み整数秒期限を現在DB認可・作成/編集の同一batch終端・HTTP最終応答まで保持し、失効時の成功情報/ETag/Location露出を防ぎます。Cookieを使う内部API、Service Token、MCPからの呼出しは未接続です。
@@ -20,7 +20,7 @@
 
 ### 変更履歴の参照（#10）
 
-外部APIの `GET /api/v1/links/:id/versions` は論理削除後も `links:read` で参照可能です。版番号の降順に変更種別、記録日時、復元元の版を返します。既定50件、limit 1〜200、次ページは同一リンクで nextCursor を cursor に渡します。個別の `GET /api/v1/links/:id/versions/:version` だけが snapshot を含み、V1の宛先、タイトル、説明、状態、ドメインID、slug に限定します。未知のスキーマ版は503。現在版の更新用ETagは履歴から取得できません。差分UI・過去版への復元・複製は別途実装します。
+外部APIの `GET /api/v1/links/:id/versions` は論理削除後も `links:read` で参照可能です。版番号の降順に変更種別、記録日時、復元元の版を返します。既定50件、limit 1〜200、次ページは同一リンクで nextCursor を cursor に渡します。個別の `GET /api/v1/links/:id/versions/:version` だけが snapshot を含み、V1の宛先、タイトル、説明、状態、ドメインID、slug、お気に入りに限定します。未知のスキーマ版は503。現在版の更新用ETagは履歴から取得できません。差分UI・過去版への復元・複製は別途実装します。
 
 ### Web専用の作成経路（実環境OFF）
 

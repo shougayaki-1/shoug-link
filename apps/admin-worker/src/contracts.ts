@@ -1,6 +1,11 @@
 import { z } from 'zod';
-import { historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
+import { mutationSnapshot, historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
 export { versionSummary, linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
+
+// V1 stores SQLite booleans as 0/1. Decode before exposing snapshots or replay receipts.
+export const storedSnapshot = mutationSnapshot.extend({
+  isFavorite: z.union([z.literal(0), z.literal(1)]).transform(value => value === 1),
+});
 
 const problem = z.strictObject({
   type:z.string(), title:z.string(), status:z.number().int(), code:z.string(), detail:z.string(), requestId:z.uuid(),
@@ -44,6 +49,7 @@ export const openapi = {
     }},
     '/links':{get:{operationId:'listLinks',summary:'List authorized short links (newest creation first)',
       parameters:[{name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+        {name:'favorite',in:'query',schema:{type:'boolean'}},
         {name:'q',in:'query',schema:{type:'string',minLength:1,maxLength:256}},{name:'status',in:'query',schema:{type:'string',enum:['active','paused','deleted']}},
         {name:'domainId',in:'query',schema:z.toJSONSchema(linkId)},{name:'cursor',in:'query',schema:{type:'string',maxLength:140},description:'Opaque continuation for the same filters'}],
       responses:{'200':{description:'Bounded page',content:json(linkPage)},...authFailures,'400':failure('Invalid filter or cursor')},

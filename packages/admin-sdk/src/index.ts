@@ -9,7 +9,7 @@ export {
   compareLinkVersions, type LinkVersion, type LinkVersionSummary, type LinkVersionPage, type VersionChange,
 } from '@shoug-link/admin-contract/links';
 export type { CreateLink, UpdateLink, LinkPage };
-export type ListLinks = Omit<ListQuery, 'limit'> & { limit?: number };
+export type ListLinks = Omit<ListQuery, 'limit' | 'favorite'> & { limit?: number; favorite?: boolean };
 export type ListLinkVersions = Pick<ListLinks, 'limit' | 'cursor'>;
 export type Link = LinkBody & { etag: string };
 export type DetailedLink = DetailedLinkBody & { etag: string };
@@ -212,7 +212,9 @@ export function createAdminClient(options: AdminOptions) {
       return { linkId: id, ...result.data };
     },
     async listLinks(filters: ListLinks = {}): Promise<LinkPage> {
+      input(filters.favorite === undefined || typeof filters.favorite === 'boolean');
       const query = listInput.safeParse({ ...filters,
+        favorite: filters.favorite?.toString(),
         limit: filters.limit === undefined ? undefined : String(filters.limit) });
       input(query.success);
       const params = new URLSearchParams();

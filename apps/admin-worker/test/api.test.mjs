@@ -180,6 +180,42 @@ test('authorized bounded list, exact filters, stable same-timestamp continuation
   assert.deepEqual(effects(db),before);
 });
 
+test('favorite edits preserve revision, replay, history and filtered continuation semantics', async t => {
+  const { app, db, post, patch, get } = setup(t, { permissions: ['links:create', 'links:read', 'links:update'] });
+  const { createAdminClient } = await import('@shoug-link/admin-sdk');
+  const api = createAdminClient({
+    origin: config.origin,
+    accessToken: async () => 'synthetic.token',
+    transport(request) {
+      request.headers.set('cf-access-jwt-assertion', assertion);
+      return app.request(request);
+    },
+  });
+  const created = await post({ ...secretFree, title: '保管' });
+  const { id } = await created.json();
+  const second = await api.createLink(secretFree, 'second');
+  const headers = { 'If-Match': created.headers.get('ETag') };
+  await problem(await patch(id, { isFavorite: 1 }, headers), 422, 'invalid_link');
+  await problem(await get('/links?favorite=1'), 400, 'invalid_list_query');
+  const page = await api.listLinks({ favorite: false, limit: 1 });
+  assert.ok(page.nextCursor);
+  await problem(await get('/links?favorite=true&cursor=' + page.nextCursor), 400, 'invalid_cursor');
+  const write = { idempotencyKey: 'favorite', ifMatch: headers['If-Match'] };
+  const saved = await api.updateLink(id, { isFavorite: true }, write);
+  assert.equal(saved.isFavorite, true);
+  assert.equal(saved.revision, 2);
+  assert.deepEqual((await api.listLinks({ favorite: true, q: '保管', status: 'active' })).items, [saved]);
+  assert.deepEqual((await api.listLinks({ favorite: false })).items.map(item => item.id), [second.id]);
+  await problem(await patch(id, { isFavorite: false }, { ...headers, 'Idempotency-Key': 'favorite' }), 409, 'idempotency_conflict');
+  await problem(await patch(id, { isFavorite: false }, headers), 412, 'revision_mismatch');
+  const cleared = await api.updateLink(id, { isFavorite: false }, { idempotencyKey: 'clear', ifMatch: saved.etag });
+  assert.equal(cleared.isFavorite, false);
+  assert.deepEqual(await api.updateLink(id, { isFavorite: true }, write), saved);
+  assert.equal((await api.getLinkVersion(id, 2)).snapshot.isFavorite, true);
+  assert.deepEqual((await api.listLinks({ favorite: true })).items, []);
+  assert.deepEqual(effects(db), [2, 2, 4, 4, 4, 4]);
+});
+
 test('list default page is 50, explicit limit may be 200',async t=>{
   const {db,get}=setup(t);
   const insert=db.prepare(`INSERT INTO links(id,destination_url,title,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at)
@@ -496,7 +532,7 @@ test('history keyset remains stable across edits and exposes only approved setti
   assert.equal(detail.headers.get('cache-control'),'no-store');
   const {snapshot}=await detail.json();
   assert.equal(snapshot.title,'Previous');
-  assert.deepEqual(Object.keys(snapshot).sort(),['description','destinationUrl','domainId','slug','status','title']);
+  assert.deepEqual(Object.keys(snapshot).sort(),['description','destinationUrl','domainId','isFavorite','slug','status','title']);
   assert.equal((await (await get(path+'/2')).json()).snapshot.title,'Current');
   for(const query of ['limit=0','limit=201','limit=2&limit=1','q=a','cursor='+nextCursor+'.1','cursor=bad.1']){
     assert.equal((await get(path+'?'+query)).status,400);
@@ -717,7 +753,7 @@ test('historical restore is revision guarded, authorized, replayable and preserv
   const {db,post,patch,app,get}=setup(t,{permissions:['links:read','links:create','links:update','links:restore']});
   const created=await post({...secretFree,title:'原本'});
   const {id,shortUrl}=await created.json();
-  const changed=await patch(id,{title:'変更',status:'paused'},{'If-Match':created.headers.get('etag')});
+  const changed=await patch(id,{title:'変更',status:'paused',isFavorite:true},{'If-Match':created.headers.get('etag')});
   const write=(version,etag,key='restore-v1')=>app.request(hostname+'/links/'+id+'/versions/'+version+'/restore',{
     method:'POST',headers:{authorization:'Bearer synthetic.token','cf-access-jwt-assertion':assertion,'If-Match':etag,'Idempotency-Key':key}});
   const before=effects(db);
@@ -733,6 +769,7 @@ test('historical restore is revision guarded, authorized, replayable and preserv
   assert.equal(left.shortUrl,shortUrl);
   assert.equal(left.revision,3);
   assert.equal(left.title,'原本');
+  assert.equal(left.isFavorite,false);
   assert.equal(left.status,'active');
   assert.equal((await write(1,changed.headers.get('etag'),'different')).status,412);
   assert.equal((await write(2,changed.headers.get('etag'))).status,409);

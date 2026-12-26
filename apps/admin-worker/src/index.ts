@@ -6,7 +6,7 @@ import type { AccessOwner, CoreD1, Statement } from '@shoug-link/core-db';
 import type { AdminProblem } from '@shoug-link/admin-contract';
 import { accessKeys, validAccessConfig, verifyOwnerAssertion } from './access.js';
 import type { AccessConfig } from './access.js';
-import { versionSummary, createInput, mutationSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
+import { versionSummary, createInput, storedSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
 export { openapi };
 
 const API = '/api/v1';
@@ -47,7 +47,7 @@ function linkBody(row: LinkRow) {
   return {id,slug,destinationUrl,status:linkStatus,revision,shortUrl:`https://${row.hostname}/${slug}`,createdAt:new Date(row.created_at).toISOString()};
 }
 const etag=(id:string,revision:number)=>`"sl-${id}-v${revision}"`;
-function linkResponse(row:LinkRow,status:200|201,metadata?:{title:string;description:string|null},base=API) {
+function linkResponse(row:LinkRow,status:200|201,metadata?:{title:string;description:string|null;isFavorite:boolean},base=API) {
   return Response.json({...linkBody(row),...metadata}, {status,headers:{...safeHeaders,ETag:etag(row.id,row.revision),
     ...(status===201?{Location:`${base}/links/${row.id}`}:{})}});
 }
@@ -94,7 +94,7 @@ function versionBody(row:VersionRow) {
     createdAt:new Date(row.created_at).toISOString(), restoredFromVersion:row.restored_from_version});
 }
 
-type ListRow=LinkRow & {title:string;description:string|null};
+type ListRow=LinkRow & {title:string;description:string|null;is_favorite:number};
 function parseRevision(value:string,id:string) {
   const match=/^"sl-([a-f0-9-]{36})-v([1-9][0-9]*)"$/.exec(value);
   const revision=Number(match?.[2]);
@@ -161,9 +161,12 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     }
     const parsed=listInput.safeParse(params);
     if(!parsed.success)return problem(requestId,'invalid','invalid_list_query');
-    const {q,status,domainId,cursor}=parsed.data;
+    const {q,status,domainId,cursor,favorite}=parsed.data;
+    const favoriteValue = favorite === undefined ? null : Number(favorite === 'true');
     const limit=Number(parsed.data.limit??50);
-    const fingerprint=await filterFingerprint([q??null,status??null,domainId??null]);
+    const filterValues = [q??null, status??null, domainId??null];
+    if (favorite !== undefined) filterValues.push(favorite);
+    const fingerprint = await filterFingerprint(filterValues);
     let afterAt:number|null=null,afterId:string|null=null;
     if(cursor!==undefined){
       const match=/^(0|[1-9][0-9]{0,14})\.([a-f0-9-]{36})\.([a-f0-9]{64})$/.exec(cursor);
@@ -175,24 +178,25 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     // One guarded read: an authorized empty page is one sentinel row; a
     // missing current owner/permission is zero rows, never an empty success.
     const result=await db.prepare(`WITH admitted AS(SELECT a.id FROM principals a WHERE ${principalFilter}),
-      page AS (SELECT l.id,p.normalized_slug AS slug,d.hostname,l.destination_url,l.title,l.description,l.status,l.revision,l.created_at
+      page AS (SELECT l.id,p.normalized_slug AS slug,d.hostname,l.destination_url,l.title,l.description,l.is_favorite,l.status,l.revision,l.created_at
         FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 JOIN domains d ON d.id=p.domain_id
         WHERE EXISTS(SELECT 1 FROM admitted) AND ((? IS NULL AND l.status<>'deleted') OR l.status=?)
-          AND (? IS NULL OR d.id=?) AND (? IS NULL OR instr(lower(l.title),lower(?))>0 OR
+          AND (? IS NULL OR d.id=?) AND (? IS NULL OR l.is_favorite=?)
+          AND (? IS NULL OR instr(lower(l.title),lower(?))>0 OR
             instr(lower(p.normalized_slug),lower(?))>0 OR instr(lower(l.destination_url),lower(?))>0)
           AND (? IS NULL OR l.created_at<? OR (l.created_at=? AND l.id<?))
         ORDER BY l.created_at DESC,l.id DESC LIMIT ?)
       SELECT page.* FROM admitted LEFT JOIN page ON 1=1 ORDER BY page.created_at DESC,page.id DESC`)
       .bind(owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read',status??null,status??null,domainId??null,domainId??null,
-        q??null,q??null,q??null,q??null,afterAt,afterAt,afterAt,afterId,limit+1).all<ListRow|{id:null}>();
+        favoriteValue,favoriteValue,q??null,q??null,q??null,q??null,afterAt,afterAt,afterAt,afterId,limit+1).all<ListRow|{id:null}>();
     if(!result.success||!Array.isArray(result.results)||result.results.length>limit+1)throw new Error('Invalid list result');
     if(!result.results.length)return problem(requestId,'forbidden','links_read_denied');
     if(result.results.length===1&&result.results[0]?.id===null)return Response.json({items:[],nextCursor:null},{headers:safeHeaders});
     const authorizedRows=result.results.map(row=>{
-      if(row.id===null||!linkId.safeParse(row.id).success||!Number.isSafeInteger(row.created_at)||
+      if(row.id===null||![0,1].includes(row.is_favorite)||!linkId.safeParse(row.id).success||!Number.isSafeInteger(row.created_at)||
         !Number.isSafeInteger(row.revision)||row.revision<1||typeof row.title!=='string'||
         (row.description!==null&&typeof row.description!=='string'))throw new Error('Invalid list row');
-      return {...linkBody(row),title:row.title,description:row.description,etag:etag(row.id,row.revision)};
+      return {...linkBody(row),title:row.title,description:row.description,isFavorite:row.is_favorite===1,etag:etag(row.id,row.revision)};
     });
     const page=authorizedRows.slice(0,limit);
     const last=result.results[limit-1];
@@ -265,7 +269,7 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     if (row.version === null) return problem(requestId,'missing','not_found');
     if (row.schema_version !== 1) return problem(requestId,'unavailable','unsupported_snapshot');
     // Strip all unrecognized fields. Never return raw stored JSON to the client.
-    const snapshot = mutationSnapshot.parse(JSON.parse(row.snapshot_json));
+    const snapshot = storedSnapshot.parse(JSON.parse(row.snapshot_json));
     return Response.json({...versionBody(row),snapshot},{headers:safeHeaders});
   });
 }
@@ -368,11 +372,11 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
       .bind(receipt.id,receipt.revision,changeType,owner.issuer,owner.subject,owner.expiresAtSeconds,action,actorId)
       .first<{snapshot_json:string;created_at:number}>();
     if(!row)return problem(requestId,'forbidden',`links_${action.split(':')[1]}_denied`);
-    const snapshot=mutationSnapshot.safeParse(JSON.parse(row.snapshot_json));
+    const snapshot=storedSnapshot.safeParse(JSON.parse(row.snapshot_json));
     if(!snapshot.success||!receipt.domainHostname||snapshot.data.status!==receipt.status||snapshot.data.domainId!==receipt.domainId||
         snapshot.data.slug!==receipt.slug)throw new Error('Invalid mutation receipt');
     return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:snapshot.data.destinationUrl,
-      status:receipt.status,revision:receipt.revision,created_at:row.created_at},200,{title:snapshot.data.title,description:snapshot.data.description});
+      status:receipt.status,revision:receipt.revision,created_at:row.created_at},200,{title:snapshot.data.title,description:snapshot.data.description,isFavorite:snapshot.data.isFavorite});
   };
 
   app.patch(`${base}/links/:id`,async c=>{
@@ -416,7 +420,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
         AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read'))`)
         .bind(receipt.id,owner.issuer,owner.subject,owner.expiresAtSeconds,action,actor.id).first<{snapshot_json:string}>();
       if (!row) return problem(requestId,'forbidden','links_create_denied');
-      const snapshot=mutationSnapshot.parse(JSON.parse(row.snapshot_json));
+      const snapshot=storedSnapshot.parse(JSON.parse(row.snapshot_json));
       if (!receipt.domainHostname || snapshot.slug!==receipt.slug || snapshot.domainId!==receipt.domainId) throw Error();
       return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,
         destination_url:snapshot.destinationUrl,status:receipt.status,revision:1,created_at:receipt.updatedAt},201,undefined,base);
