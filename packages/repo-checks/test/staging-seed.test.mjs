@@ -14,15 +14,17 @@ const fixture = {
   createdAt: 1700000000001,
 };
 
-function open(t) {
+function open(t, input = fixture) {
   const db = new DatabaseSync(':memory:', {enableForeignKeyConstraints: true});
   t.after(() => db.close());
   const root = new URL('../../core-db/migrations/', import.meta.url);
+  db.exec('CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL)');
   for (const file of readdirSync(root).filter(name => /^000[1-5]_.*\.sql$/.test(name)).sort()) {
     db.exec(readFileSync(new URL(file, root), 'utf8'));
+    db.prepare('INSERT INTO d1_migrations(name) VALUES (?)').run(file);
   }
-  const plan = prepareStagingSeed(fixture, (sql, ...values) => {
-    for (const value of Object.values(fixture)) assert.ok(!sql.includes(String(value)));
+  const plan = prepareStagingSeed(input, (sql, ...values) => {
+    for (const value of Object.values(input)) assert.ok(!sql.includes(String(value)));
     return () => db.prepare(sql).get(...values);
   });
   function apply() {
@@ -79,10 +81,35 @@ test('a missing permission or final insert failure rolls back every row', t => {
   assert.deepEqual(counts(), [0, 0, 0]);
 });
 
-test('reject invalid or live inputs without binding or echoing identifiers', () => {
+test('only the exact Staging redirect host is allowed outside .test', t => {
+  const {apply, verified, db} = open(t, {...fixture, hostname: 's-dev.shoug.org'});
+  apply();
+  assert.equal(verified(), 1);
+  db.exec('DELETE FROM d1_migrations WHERE id=5');
+  assert.equal(verified(), 0);
+});
+
+test('missing, reordered, renamed or extra migrations fail closed before seed', t => {
+  for (const change of [
+    'DROP TABLE d1_migrations',
+    'DELETE FROM d1_migrations WHERE id=3',
+    'UPDATE d1_migrations SET id=6 WHERE id=1',
+    "UPDATE d1_migrations SET name='0003_unknown.sql' WHERE id=3",
+    "INSERT INTO d1_migrations(name) VALUES ('0006_future.sql')",
+  ]) {
+    const {db, apply, counts} = open(t);
+    db.exec(change);
+    assert.throws(apply, /NOT NULL|no such table: d1_migrations/);
+    assert.deepEqual(counts(), [0, 0, 0]);
+  }
+});
+
+test('reject invalid or out-of-scope inputs without binding or echoing identifiers', () => {
   for (const patch of [
     {ownerId: fixture.domainId}, {domainId: 'invalid'}, {subject: undefined},
     {subject: "owner' OR 1"}, {issuer: fixture.issuer + '/path'}, {hostname: 'short.example.org'},
+    {hostname: 's.shoug.org'}, {hostname: 'link-dev.shoug.org'}, {hostname: 'other.s-dev.shoug.org'},
+    {hostname: 's-dev.shoug.org.'}, {hostname: 'S-dev.shoug.org'},
     {hostname: 'short.test:443'}, {verifiedAt: fixture.createdAt + 1}, {createdAt: NaN},
   ]) {
     assert.throws(() => prepareStagingSeed({...fixture, ...patch}, () => assert.fail('bound invalid input')),

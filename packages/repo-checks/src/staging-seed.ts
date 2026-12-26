@@ -21,6 +21,9 @@ const otherTables = [
 const seedTables = ['principals', 'principal_permissions', 'domains'];
 const allowedTables = [...seedTables, ...otherTables, 'd1_migrations', '_cf_KV', 'sqlite_sequence'];
 const untouched = [
+  `(SELECT json_group_array(name) FROM (SELECT name FROM d1_migrations ORDER BY id))
+    = json_array('0001_identity.sql','0002_links.sql','0003_effects.sql',
+                 '0004_principal_permissions.sql','0005_classification.sql')`,
   `NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table'
     AND name NOT IN (${allowedTables.map(name => `'${name}'`).join(',')}))`,
   ...otherTables.map(name => `NOT EXISTS (SELECT 1 FROM ${name})`),
@@ -55,7 +58,7 @@ export function prepareStagingSeed<T>(
   if (![ownerId, domainId, issuer, subject, hostname].every(value => typeof value === 'string') ||
       !uuidV7.test(ownerId) || !uuidV7.test(domainId) || ownerId === domainId ||
       !accessIssuer.test(issuer) || !/^[\w-]{1,128}$/.test(subject) ||
-      hostname.length > 253 || !syntheticHost.test(hostname) ||
+      hostname.length > 253 || (hostname !== 's-dev.shoug.org' && !syntheticHost.test(hostname)) ||
       !Number.isSafeInteger(verifiedAt) || !Number.isSafeInteger(createdAt) ||
       verifiedAt <= 0 || verifiedAt > createdAt) {
     throw Error('Invalid Staging seed');
