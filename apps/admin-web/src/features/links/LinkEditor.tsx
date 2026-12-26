@@ -1,3 +1,4 @@
+import { ClassificationEditor, type ClassificationPatch } from './ClassificationEditor.tsx';
 import { ConflictPreview, LinkHistory } from './history/LinkHistory.tsx';
 import { useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
@@ -25,6 +26,7 @@ function japanTime(value?:string|null) {
 }
 
 export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
+  const [classification,setClassification] = useState<ClassificationPatch>({});
   const [version,setVersion] = useState<number>();
   const [copyUrl,setCopyUrl] = useState<string>();
   const [history,setHistory] = useState(false);
@@ -69,7 +71,7 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
       }
       if (response.status===422) {
         pending.current = null;
-        setMessage('指定した設定を適用できません。転送先やドメインを確認してください。');
+        setMessage('指定した設定を適用できません。転送先、ドメイン、分類を確認してください。');
         return;
       }
       if (op==='duplicate') {
@@ -86,6 +88,7 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
       if (result.id!==item.id || result.revision!==item.revision+1) throw Error();
       pending.current = null;
       setAction(null);
+      setClassification({});
       reload();
     } catch {
       setMessage('変更結果を確認できません。同じ内容で再試行するか、一覧を再取得してください。');
@@ -100,6 +103,7 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
     setAction(null);
     setMessage('');
     setVersion(undefined);
+    setClassification({});
     setCopyUrl(undefined);
     if (pending.current || stale || copyUrl) reload();
   }
@@ -129,7 +133,7 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
         const title = String(fields.get('title')).trim();
         const description = String(fields.get('description')).trim() || null;
         const status = fields.get('status')==='active'?'active':'paused';
-        const changes:UpdateLink = {};
+        const changes:UpdateLink = {...classification};
         if (destinationUrl!==item.destinationUrl) changes.destinationUrl=destinationUrl;
         if (title!==item.title) changes.title=title;
         if (description!==item.description) changes.description=description;
@@ -155,11 +159,13 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
             {conflict && <Typography component="h3" variant="subtitle1">入力内容</Typography>}
             {copyUrl ? <Typography role="status" sx={{overflowWrap:'anywhere'}}>新しい短縮URL　{copyUrl}</Typography>
               : action==='duplicate' ? <Typography>転送先、タイトル、説明を複製し、新しい短縮URLを公開します。停止中のリンクからも公開中のリンクが作成されます。</Typography>
-              : action==='version' ? <Typography>第{version}版の転送先、タイトル、説明、お気に入り、公開期間、公開状態を新しい版として保存します。公開中の版を選ぶと転送が再開します。</Typography>
+              : action==='version' ? <Typography>第{version}版の転送先、タイトル、説明、お気に入り、公開期間、公開状態を新しい版として保存します。分類の記録がある版ではフォルダとタグも戻します。公開中の版を選ぶと転送が再開します。</Typography>
               : action==='edit' ? <>
               <TextField name="title" label="タイトル" defaultValue={item.title} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
               <TextField name="destinationUrl" label="転送先URL" required defaultValue={item.destinationUrl} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
               <TextField name="description" label="説明" multiline defaultValue={item.description ?? ''} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
+              <ClassificationEditor item={item} value={classification} onChange={setClassification}
+                disabled={busy || stale || Boolean(pending.current)} />
               <Typography variant="body2">公開期間（日本時間）・空欄は制限なし</Typography>
               {periodFields.map(([key,label])=> <TextField key={key} name={key} type="datetime-local" label={label}
                 defaultValue={japanTime(item[key])} disabled={busy}

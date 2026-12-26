@@ -209,12 +209,38 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const folder='00000000-0000-7000-8000-000000000011';
     db.prepare("INSERT INTO folders VALUES (?,NULL,'業務','業務',0,0,0)").run(parent);
     db.prepare("INSERT INTO folders VALUES (?,?,'資料','資料',0,0,0)").run(folder,parent);
-    db.prepare('UPDATE links SET folder_id=? WHERE id=?').run(folder,id);
     for (const name of ['共有','確認済み']) {
       const tag=crypto.randomUUID().replace(/^(........-....-)4/,'$17');
       db.prepare('INSERT INTO tags VALUES (?,?,?,NULL,0)').run(tag,name,name);
-      db.prepare('INSERT INTO link_tags VALUES (?,?,0)').run(id,tag);
     }
+    const openClassification=async()=>{
+      await original.getByRole('button',{name:'編集',exact:true}).click();
+      await dialog.getByRole('button',{name:/分類を編集/}).click();
+    };
+    const picker=dialog.getByRole('combobox',{name:'保存先フォルダ'});
+    if (width===320) await page.route('**/tags?limit=200',r=>r.fulfill({status:503}),{times:1});
+    await openClassification();
+    if (width===320) {
+      await dialog.getByText(/分類を取得できませんでした/).waitFor();
+      await dialog.getByRole('button',{name:'再試行'}).click();
+    }
+    await picker.selectOption({label:'業務 / 資料'});
+    for (const name of ['共有','確認済み']) await dialog.getByRole('checkbox',{name}).check();
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    const assignment=page.waitForResponse(r=>r.request().method()==='PATCH');
+    await save();
+    assert.equal((await assignment).status(),200);
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(db.prepare('SELECT folder_id FROM links WHERE id=?').get(id).folder_id,folder);
+    assert.equal(db.prepare('SELECT count(*) n FROM link_tags WHERE link_id=?').get(id).n,2);
+    await openClassification();
+    assert.equal(await picker.inputValue(),folder);
+    for (const name of ['共有','確認済み']) assert.ok(await dialog.getByRole('checkbox',{name}).isChecked());
+    await dialog.getByRole('button',{name:'キャンセル'}).click();
+    await original.getByRole('button',{name:'履歴'}).click();
+    await dialog.getByText('業務 / 資料',{exact:true}).waitFor();
+    await dialog.getByText(/共有、確認済み|確認済み、共有/).waitFor();
+    await dialog.getByRole('button',{name:'閉じる'}).click();
     await page.getByRole('button',{name:'フォルダ・タグ'}).click();
     const choice=page.getByRole('combobox',{name:'フォルダ'});
     await choice.selectOption({label:'業務 / 資料'});
