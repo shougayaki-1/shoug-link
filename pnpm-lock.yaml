@@ -82,6 +82,9 @@ importers:
       '@napi-rs/keyring':
         specifier: 2.1.3
         version: 2.1.3
+      '@shoug-link/admin-contract':
+        specifier: workspace:*
+        version: link:../../packages/admin-contract
       '@shoug-link/admin-sdk':
         specifier: workspace:*
         version: link:../../packages/admin-sdk
@@ -137,6 +140,9 @@ importers:
 
   clients/quick-links:
     dependencies:
+      '@shoug-link/admin-contract':
+        specifier: workspace:*
+        version: link:../../packages/admin-contract
       '@shoug-link/admin-sdk':
         specifier: workspace:*
         version: link:../../packages/admin-sdk

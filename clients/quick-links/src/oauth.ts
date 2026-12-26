@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { isAccessToken } from '@shoug-link/admin-contract/oauth';
 import type { Profile } from './profile.js';
 
-const access = z.string().regex(/^[A-Za-z0-9._~+/=-]{1,8192}$/);
+const access = z.string().refine(isAccessToken);
 const refresh = z.string().regex(/^[!-~]{1,8192}$/);
 const token = z.strictObject({
   accessToken: access, expiresAt: z.number().int().positive(), refreshToken: refresh.optional(),
