@@ -77,6 +77,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/admin-sdk
 
+  apps/jobs-worker:
+    dependencies:
+      '@shoug-link/core-db':
+        specifier: workspace:*
+        version: link:../../packages/core-db
+      '@shoug-link/outbound-policy':
+        specifier: workspace:*
+        version: link:../../packages/outbound-policy
+
   apps/redirect-worker: {}
 
   packages/admin-contract:
