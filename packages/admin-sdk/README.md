@@ -48,3 +48,15 @@ const changes = compareLinkVersions(before, after);
 `createLink` と `updateLink` の入力に `folderId` と `tagIds` を指定できます。編集時に指定を省くと元の値が残ります。フォルダを外す場合は `folderId: null`、タグをすべて外す場合は `tagIds: []` とします。
 
 `replaceLinkTags(id, tagIds, write)` はタグだけを全件置き換えます。既存のタグIDを重複なしで最大50件指定できます。再送時は元の `write` を保ち、意図を変更する場合は最新のETagと新しい冪等キーを使ってください。
+
+## 検証済みドメインと別名（#16）
+
+`listDomains({limit,cursor})` は利用可能なドメインを返します。`listLinkAliases(id,{limit,cursor})` はそのリンクの未削除の別名と、親リンクの版を示す `etag` を返します。どちらも引数のページ指定は任意です。
+
+| 操作 | SDK |
+| --- | --- |
+| 別名の予約 | `createLinkAlias(id,{domainId,slug},write)` |
+| 停止・再開 | `updateLinkAlias(id,aliasId,{enabled},write)` |
+| 別名の永久停止 | `deleteLinkAlias(id,aliasId,write)` |
+
+成功時は `{linkId, revision, alias, etag}` が返ります。親リンクの設定編集と別名の変更は版を共有します。次の変更には更新後の `etag` を使ってください。削除後もそのドメインで同じ短縮名は再利用できません。

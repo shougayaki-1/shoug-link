@@ -1,3 +1,4 @@
+import { registerAliasRoutes } from './aliases.js';
 import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
 import { issueToken, validToken, webAssertion } from './web-session.js';
 import { Hono, type Context } from 'hono';
@@ -16,10 +17,10 @@ const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
-type ApiContext = { requestId: string; owner: AccessOwner };
+export type ApiContext = { requestId: string; owner: AccessOwner };
 type OwnerAction = 'folders:create' | 'tags:create' | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
-type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
+export type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
 type LinkStatus = 'active' | 'paused' | 'deleted';
 type LinkRow = { id: string; slug: string; hostname: string; destination_url: string; status: LinkStatus;
   revision: number; created_at: number };
@@ -120,6 +121,9 @@ const principalFilter = `a.type='owner' AND a.enabled=1 AND a.external_issuer=? 
   AND CAST(strftime('%s','now') AS INTEGER) < ?
   AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)`;
 
+const aliasHelpers={principalFilter,problem,readBody,safeHeaders,etag,parseRevision,IDEMPOTENCY_KEY};
+export type AliasHelpers=typeof aliasHelpers;
+
 const principalFor = (db:AdminD1) => (owner: AccessOwner, action: OwnerAction) => db.prepare(
     `SELECT a.id FROM principals a WHERE ${principalFilter}`,
   ).bind(owner.issuer,owner.subject,owner.expiresAtSeconds,action).first<{id:string}>();
@@ -150,9 +154,11 @@ function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
     if (error instanceof CoreError) {
       switch (error.code) {
         case 'auth-expired':return problem(requestId,'auth','access_required');
+        case 'alias-limit':return problem(requestId,'conflict','alias_limit');
         case 'classification-taken':return problem(requestId,'conflict','classification_name_taken');
         case 'invalid-classification':return problem(requestId,'input','invalid_classification');
         case 'forbidden':
+          if (c.req.path.includes('/aliases')) return problem(requestId,'forbidden','alias_change_denied');
           if (c.req.path.endsWith('/folders')) return problem(requestId,'forbidden','folders_create_denied');
           if (c.req.method==='POST' && c.req.path.endsWith('/tags')) return problem(requestId,'forbidden','tags_create_denied');
           return problem(requestId,'forbidden',(c.req.method==='PATCH'||c.req.method==='PUT')?'links_update_denied':
@@ -347,7 +353,7 @@ export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret
     const request = c.req.raw;
     const url = new URL(request.url);
     const filterable = request.method === 'GET' &&
-      /^\/internal\/api\/(?:folders|tags|links(?:\/[a-f0-9-]{36}\/versions)?)$/.test(url.pathname);
+      /^\/internal\/api\/(?:domains|folders|tags|links(?:\/[a-f0-9-]{36}\/(?:versions|aliases))?)$/.test(url.pathname);
     if (url.origin !== config.origin || (url.search && !filterable)) return problem(requestId,'missing','not_found');
     const assertion = webAssertion(request,config.origin);
     if (!assertion) return problem(requestId,'forbidden','web_session_required');
@@ -419,6 +425,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   const core = new CoreLinks(db);
   const principal = principalFor(db);
 
+  registerAliasRoutes(app,db,base,core,aliasHelpers);
   registerReads(app,db,base);
   app.post(`${base}/links`,c=>createLink(c,db,core,base));
 

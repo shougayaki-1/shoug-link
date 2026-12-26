@@ -59,5 +59,20 @@ try {
   await repo.replaceTags(scope('clear'),x.id,4,[]);
   assert.equal(await s('SELECT 1 FROM link_tags WHERE link_id=?',x.id).first(),null);
   assert.equal((await s('SELECT folder_id FROM links WHERE id=?',x.id).first()).folder_id,folderId);
-  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement']}));
+  await db.batch([
+    s("INSERT INTO domains VALUES (?,'other.test','active',0,123,123,123)",folderId),
+    s("INSERT INTO principal_permissions VALUES ('fake-owner','links:create',123),('fake-owner','links:delete',123)"),
+  ]);
+  const makeAlias=()=>repo.changeAlias(scope('alias'),x.id,5,{action:'create',domainId:folderId,slug:'Sample'});
+  const [alias,repeat]=await Promise.all([makeAlias(),makeAlias()]);
+  assert.deepEqual(alias,repeat);
+  const disabled=await repo.changeAlias(scope('disable'),x.id,6,{action:'edit',aliasId:alias.publicUrlId,enabled:false});
+  assert.equal(disabled.enabled,false);
+  const retired=await repo.changeAlias(scope('retire'),x.id,7,{action:'delete',aliasId:alias.publicUrlId});
+  assert.equal(retired.revision,8);
+  await assert.rejects(repo.changeAlias(scope('blocked'),x.id,8,{action:'create',domainId:folderId,slug:'sample'}),{code:'slug-taken'});
+  const rows=await s('SELECT version,snapshot_json FROM link_versions WHERE link_id=? ORDER BY version DESC LIMIT 3',x.id).all();
+  assert.deepEqual(rows.results.map(row=>JSON.parse(row.snapshot_json).aliases.map(a=>a.enabled)),[[],[0],[1]]);
+  assert.equal((await s('SELECT revision FROM links WHERE id=?',x.id).first()).revision,8);
+  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement','alias replay, status and tombstone']}));
 } finally { await mf.dispose(); }
