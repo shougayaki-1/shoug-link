@@ -1,4 +1,5 @@
 import { useClassificationChoices } from '../list/useClassificationChoices.ts';
+import {ruleText} from '../rules/labels.ts';
 import { useEffect, useId, useState } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -10,7 +11,7 @@ import {
 
 const actions = { create: '作成', edit: '編集', delete: '削除', restore: '復元' };
 const fields = {
-  usageLimit:'利用上限',folderId:'フォルダ',tagIds:'タグ',
+  rules:'転送ルール',usageLimit:'利用上限',folderId:'フォルダ',tagIds:'タグ',
   startsAt:'開始日時',expiresAt:'終了日時',destinationUrl: 'リンク先URL', title: 'タイトル', description: '説明',
   status: '公開状態', domainId: 'ドメインID', slug: '短縮パス', isFavorite: 'お気に入り',
 };
@@ -21,6 +22,8 @@ const date = new Intl.DateTimeFormat('ja-JP', {
 
 type Choices = ReturnType<typeof useClassificationChoices>['choices'];
 function display(field: VersionChange['field'], value: VersionChange['before'], choices?: Choices) {
+  if (field==='rules' && Array.isArray(value)) return value.length
+    ? value.map((rule,i)=>typeof rule==='string'?rule:ruleText(rule,i)).join('\n\n'):'ルールなし';
   if (Array.isArray(value)) return value.length
     ? value.map(id=>choices?.tags.find(tag=>tag.id===id)?.name ?? id).join('、') : '未設定';
   if (field==='folderId' && value) return choices?.folders.find(f=>f.id===value)?.name ?? String(value);

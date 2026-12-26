@@ -1,10 +1,14 @@
+import { evaluateRules, savedRules } from '@shoug-link/admin-contract/rules';
+import { RULES_JSON } from '@shoug-link/core-db/rules';
+import { requestContext } from './rule-context.js';
 import { recordRedirect, type AnalyticsEnv } from './analytics.js';
 import { limitedRedirect, type UsageEnv, type UsageRow } from './usage-limit.js';
 
-interface Env extends UsageEnv, AnalyticsEnv {}
+interface Env extends UsageEnv, AnalyticsEnv { REDIRECT_RULES_ENABLED?: string; }
 
 interface PublicLink extends UsageRow {
   domain_id: string;
+  rules_json: string;
   enabled: number;
   url_deleted_at: number | null;
   status: 'active' | 'paused' | 'deleted' | null;
@@ -24,7 +28,7 @@ const RESERVATION = `
     AND p.normalized_slug = ?`;
 
 const LOOKUP = `
-  SELECT p.id AS url_id, d.id AS domain_id, l.id AS link_id, l.revision, p.enabled, p.deleted_at AS url_deleted_at,
+  SELECT p.id AS url_id, d.id AS domain_id, l.id AS link_id, ${RULES_JSON} AS rules_json, l.revision, p.enabled, p.deleted_at AS url_deleted_at,
          l.status, l.deleted_at AS link_deleted_at, l.starts_at, l.expires_at,
          l.destination_url, l.query_policy, usage.max_count, usage.used_count, usage.requires_confirmation
   ${RESERVATION}`;
@@ -38,7 +42,8 @@ const CONFIRM_LOCATION = `
     AND p.enabled = 1 AND p.deleted_at IS NULL
     AND (l.starts_at IS NULL OR l.starts_at <= ?)
     AND (l.expires_at IS NULL OR l.expires_at > ?)
-    AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname = ?)`;
+    AND ${RULES_JSON} = ?
+    AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname IN (?,?))`;
 
 const errors = {
   400: '確認できませんでした。リンクを開き直してください。 / Confirmation failed. Please reopen the link.',
@@ -132,8 +137,21 @@ export default {
 
       // Query forwarding and fallback are outside the ordinary redirect path.
       if (link.query_policy !== 'discard') return failure(request, 503);
-      const destination = parseDestination(link.destination_url);
-      if (!destination) return failure(request, 503);
+      const fallback = parseDestination(link.destination_url);
+      if (!fallback) return failure(request, 503);
+      let destination=fallback;
+      if (link.rules_json!=='[]') {
+        // Never silently bypass a stored decision if execution is disabled
+        // or the stored settings cannot be interpreted.
+        if (link.max_count!==null || env.REDIRECT_RULES_ENABLED!=='true') return failure(request,503);
+        const rules=savedRules.parse(JSON.parse(link.rules_json));
+        const index=evaluateRules(rules,requestContext(request,now));
+        if (index!==null) {
+          const selected=parseDestination(rules[index]!.destinationUrl);
+          if (!selected) return failure(request,503);
+          destination=selected;
+        }
+      }
 
       if (link.max_count !== null) {
         const result = await limitedRedirect(request, env, link, url.hostname, slug, destination, publicHeaders());
@@ -151,7 +169,8 @@ export default {
       const confirmationTime = Date.now();
       const confirmation = await env.CORE_DB.prepare(CONFIRM_LOCATION).bind(
         url.hostname, slug, link.url_id, link.revision, link.destination_url,
-        confirmationTime, confirmationTime, destinationHost,
+        confirmationTime, confirmationTime, link.rules_json,
+        destinationHost, fallback.hostname.replace(/\.+$/, ''),
       ).first<{ confirmed: number; link_id: string; domain_id: string }>();
       if (confirmation?.confirmed !== 1) return failure(request, 503);
 

@@ -167,6 +167,7 @@ test('staged migrations preserve existing identity, URL reservation and history 
   });
   assert.deepEqual(db.prepare('SELECT * FROM link_usage_limits').all(), []);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.deepEqual(db.prepare('SELECT * FROM redirect_rules').all(),[]);
   const scope = actor('restore-after-upgrade', 'upgrade-owner');
   const restored = await links.transition(scope, 'restore', linkId, 2);
   assert.deepEqual(

@@ -16,7 +16,11 @@ export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|
     : (method==='PATCH'||method==='DELETE') && /^\/internal\/api\/links\/[a-f0-9-]{36}\/aliases\/[a-f0-9-]{36}$/.test(path);
   const usageRoute = (method==='PUT' || method==='DELETE') && /^\/internal\/api\/links\/[a-f0-9-]{36}\/usage-limit$/.test(path) ||
     method==='POST' && /^\/internal\/api\/links\/[a-f0-9-]{36}\/usage-limit\/reset$/.test(path);
-  if (!health && !usageRoute && (method==='PUT' || (!catalogEdit && !aliasRoute && !(method==='POST' && ['/internal/api/folders','/internal/api/tags'].includes(path)) && !/^\/internal\/api\/links(?:\/[a-f0-9-]{36}(?:\/duplicate|(?:\/versions\/[1-9][0-9]*)?\/restore)?)?$/.test(path)))) throw Error('Invalid route');
+  const rules=(method==='PUT' && /^\/internal\/api\/links\/[a-f0-9-]{36}\/rules$/.test(path)) ||
+    (method==='POST' && /^\/internal\/api\/links\/[a-f0-9-]{36}\/rules\/evaluate$/.test(path));
+  const catalog=method==='POST' && ['/internal/api/folders','/internal/api/tags'].includes(path);
+  const links=method!=='PUT' && /^\/internal\/api\/links(?:\/[a-f0-9-]{36}(?:\/duplicate|(?:\/versions\/[1-9][0-9]*)?\/restore)?)?$/.test(path);
+  if (!health && !catalogEdit && !aliasRoute && !usageRoute && !rules && !catalog && !links) throw Error('Invalid route');
   const signal = AbortSignal.timeout(15000);
   const headers = {'X-Shoug-Web':'1'};
   const csrf = await fetch('/internal/api/csrf',{...options,headers,signal});

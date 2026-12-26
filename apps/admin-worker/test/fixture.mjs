@@ -49,7 +49,7 @@ function setup(t, opts={}) {
       } catch (error) {db.exec('ROLLBACK');throw error;}
     },
   };
-  const app = createExternalAdminApi(opts.config ?? config,binding,opts.getKey ?? getKey);
+  const app = createExternalAdminApi({...opts.config??config,rulesEnabled:opts.rulesEnabled},binding,opts.getKey ?? getKey);
   const auth = (jwt=assertion) => ({authorization:'Bearer synthetic.token', 'cf-access-jwt-assertion':jwt});
   const post = (body=secretFree, headers={}, jwt=assertion, requestUrl=`${hostname}/links`) =>
     app.request(requestUrl,{method:'POST',body:typeof body === 'string' ? body : JSON.stringify(body),headers:{...auth(jwt),

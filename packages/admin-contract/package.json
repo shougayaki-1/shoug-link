@@ -18,6 +18,10 @@
     "./links": {
       "types": "./src/links.ts",
       "default": "./dist/links.js"
+    },
+    "./rules": {
+      "types": "./src/rules.ts",
+      "default": "./dist/rules.js"
     }
   },
   "scripts": {
