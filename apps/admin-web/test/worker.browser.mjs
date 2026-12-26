@@ -1,3 +1,4 @@
+import { exerciseAliases } from './alias-flow.mjs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { execFileSync } from 'node:child_process';
@@ -430,6 +431,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await original.waitFor({state:'detached'});
     assert.equal(db.prepare('SELECT status FROM links WHERE id=?').get(id).status,'deleted');
     assert.equal(db.prepare('SELECT count(*) n FROM public_urls WHERE link_id=?').get(id).n,1);
+    await exerciseAliases({page,db,patch,binding,width,loseReply:()=>{losePatchResponse=true;}});
     assert.deepEqual(unexpected,[]);
     await context.close();
   }
