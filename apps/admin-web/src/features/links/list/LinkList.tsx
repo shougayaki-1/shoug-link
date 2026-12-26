@@ -16,6 +16,24 @@ import { fromLocation, isStatus, listError, saveFilters, validSearch,
 type Clipboard = (text: string) => Promise<void>;
 const labels = { active: '公開中', paused: '停止中', deleted: '削除済み' };
 
+function PublicationStatus({item}:{item:ListItem}) {
+  const [now, setNow] = useState(Date.now);
+  const start = item.startsAt ? Date.parse(item.startsAt) : -Infinity;
+  const end = item.expiresAt ? Date.parse(item.expiresAt) : Infinity;
+  useEffect(() => {
+    if (item.status !== 'active') return;
+    const boundary = now < start ? start : end;
+    if (!Number.isFinite(boundary) || boundary <= now) return;
+    // Browser timers cannot represent delays longer than a signed 32-bit integer.
+    const timer = window.setTimeout(() => setNow(Date.now()),
+      Math.min(2_147_483_647, Math.max(1, boundary - Date.now())));
+    return () => window.clearTimeout(timer);
+  }, [item.status, now, start, end]);
+  const label = item.status !== 'active' ? labels[item.status]
+    : now < start ? '公開予定' : now >= end ? '期間終了' : labels.active;
+  return <Chip size="small" label={label} color={label === labels.active ? 'primary' : 'default'} />;
+}
+
 function LinkRow({ item, writeClipboard, reload }: { reload:()=>void; item: ListItem; writeClipboard?: Clipboard }) {
   const [message, setMessage] = useState('');
   const url = useRef<HTMLSpanElement>(null);
@@ -37,7 +55,7 @@ function LinkRow({ item, writeClipboard, reload }: { reload:()=>void; item: List
       '& + li': { borderTop: 1, borderColor: 'divider' } }}>
       <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
         <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
-          <Chip size="small" label={labels[item.status]} color={item.status === 'active' ? 'primary' : 'default'} />
+          <PublicationStatus item={item} />
           <Typography component="h3" sx={{ fontSize: '1rem', fontWeight: 650 }}>
             {item.isFavorite && <span role="img" aria-label="お気に入り">★ </span>}
             {item.title || '無題'}
@@ -136,8 +154,8 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
           }}
           sx={{ height: 56, px: 1, minWidth: 0, font: 'inherit', border: 1, borderRadius: 1,
             bgcolor: 'background.paper', color: 'text.primary', borderColor: 'divider' }}>
-          <option value="">公開・停止</option>
-          {Object.entries(labels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
+          <option value="">削除済み以外</option>
+          {Object.entries(labels).map(([status, label]) => <option key={status} value={status}>{status === 'active' ? '公開設定（期間外含む）' : label}</option>)}
         </Box>
         <Button type="submit" variant="contained" sx={{ mt: 0.5 }}>検索</Button>
         <FormControlLabel label="お気に入りのみ" sx={{ gridColumn: '1 / -1', minHeight: 48, m: 0 }}
