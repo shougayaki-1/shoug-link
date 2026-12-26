@@ -103,9 +103,23 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const {id} = db.prepare('SELECT id FROM links').get();
     const race = await patch(id,{title:'別の変更'},{'If-Match':'"sl-'+id+'-v2"'});
     assert.equal(race.status,200);
+    if (width === 320) {
+      await page.route('**/versions?limit=1', route => route.fulfill({status:503}), {times:1});
+    }
     await dialog.getByRole('textbox',{name:'タイトル'}).fill('古い編集');
     await save();
     await dialog.getByText(/別の変更があるため/).waitFor();
+    if (width === 320) {
+      await dialog.getByText(/変更履歴を読み込めませんでした/).waitFor();
+      await dialog.getByRole('button',{name:'再試行'}).click();
+    }
+    await dialog.getByText('保存済みの内容 ・ 第3版').waitFor();
+    await dialog.getByText('別の変更', {exact:true}).waitFor();
+    const draft = dialog.getByRole('textbox',{name:'タイトル'});
+    assert.equal(await draft.inputValue(), '古い編集');
+    assert.equal(await draft.isEditable(), false);
+    assert.equal(await dialog.getByRole('button',{name:'保存'}).count(), 0);
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
     await dialog.getByRole('button',{name:'一覧を再取得'}).click();
     await row.getByText('別の変更',{exact:true}).waitFor();
     const confirm = async name=>{

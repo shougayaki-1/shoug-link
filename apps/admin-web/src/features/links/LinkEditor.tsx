@@ -1,4 +1,4 @@
-import { LinkHistory } from './history/LinkHistory.tsx';
+import { ConflictPreview, LinkHistory } from './history/LinkHistory.tsx';
 import { useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
@@ -23,6 +23,7 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
   const [message,setMessage] = useState('');
   const [busy,setBusy] = useState(false);
   const [stale,setStale] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const pending = useRef<{key:string;intent:string}|null>(null);
   const sending = useRef(false);
 
@@ -44,6 +45,12 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
       if (!sent || [401,403].includes(response.status)) {
         setMessage('ログイン状態と操作権限を確認し、一覧を再取得してください。');
         setStale(true);
+        return;
+      }
+      if (response.status === 412 && op === 'edit') {
+        setConflict(true);
+        setStale(true);
+        setMessage('別の変更があるため保存できません。入力内容と保存済みの値を確認してください。一覧を再取得すると入力内容は破棄されます。');
         return;
       }
       if ([404,409,412].includes(response.status)) {
@@ -110,16 +117,18 @@ export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
         <DialogContent dividers>
           <Stack spacing={2}>
             <Typography sx={{overflowWrap:'anywhere'}}>{item.shortUrl}</Typography>
+            {conflict && <Typography component="h3" variant="subtitle1">入力内容</Typography>}
             {action==='edit' ? <>
-              <TextField name="title" label="タイトル" defaultValue={item.title} disabled={busy} />
-              <TextField name="destinationUrl" label="転送先URL" required defaultValue={item.destinationUrl} disabled={busy} />
-              <TextField name="description" label="説明" multiline defaultValue={item.description ?? ''} disabled={busy} />
-              <label>公開状態　<select name="status" defaultValue={item.status} disabled={busy} style={{minHeight:48,font:'inherit'}}>
+              <TextField name="title" label="タイトル" defaultValue={item.title} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
+              <TextField name="destinationUrl" label="転送先URL" required defaultValue={item.destinationUrl} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
+              <TextField name="description" label="説明" multiline defaultValue={item.description ?? ''} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
+              <label>公開状態　<select name="status" defaultValue={item.status} disabled={busy || conflict} style={{minHeight:48,font:'inherit'}}>
                 <option value="active">公開中</option><option value="paused">停止中</option>
               </select></label>
             </> : <Typography>{action==='delete'?'転送を停止し、ゴミ箱に移動します。短縮URLは引き続き予約されます。':
               '削除前の状態に戻します。公開中だった場合は転送も再開します。'}</Typography>}
             {message && <Alert severity="warning">{message}</Alert>}
+            {conflict && <ConflictPreview linkId={item.id} revision={item.revision} />}
           </Stack>
         </DialogContent>
         <DialogActions sx={{flexWrap:'wrap'}}>

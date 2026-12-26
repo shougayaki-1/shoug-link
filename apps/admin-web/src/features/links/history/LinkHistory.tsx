@@ -54,6 +54,46 @@ function errorText(error: unknown) {
     : '変更履歴を読み込めませんでした。';
 }
 
+export function ConflictPreview({ linkId, revision }: { linkId: string; revision: number }) {
+  const [latest, setLatest] = useState<LinkVersion>();
+  const [error, setError] = useState<string>();
+  const [attempt, retry] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+    async function load() {
+      const page = historyPage.parse(await read(linkId, '?limit=1', signal));
+      const version = page.items[0]?.version;
+      if (!version || version <= revision) throw Error();
+      const result = await versionAt(linkId, version, signal);
+      if (!controller.signal.aborted) setLatest(result);
+    }
+    load().catch(reason => {
+      if (!controller.signal.aborted) setError(errorText(reason));
+    });
+    return () => controller.abort();
+  }, [linkId, revision, attempt]);
+
+  if (error) return <Box role="alert">{error}
+    <Button onClick={() => { setError(undefined); retry(n => n + 1); }}>再試行</Button>
+  </Box>;
+  if (!latest) return <Typography role="status">保存済みの値を確認中…</Typography>;
+  return <Box sx={{ bgcolor: 'action.hover', p: 2, borderRadius: 3 }}>
+    <Typography component="h3" variant="subtitle1">保存済みの内容 ・ 第{latest.version}版</Typography>
+    <Box component="dl" sx={{ m: 0 }}>
+      {(['title', 'destinationUrl', 'description', 'status'] as const).map(field =>
+        <Box key={field} sx={{ mt: 1 }}>
+          <Typography component="dt" variant="body2" color="text.secondary">{fields[field]}</Typography>
+          <Box component="dd" sx={{ m: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
+            <bdi>{display(field, latest.snapshot[field])}</bdi>
+          </Box>
+        </Box>
+      )}
+    </Box>
+  </Box>;
+}
+
 function Difference({ linkId, before, after }: { linkId: string; before: number; after: number }) {
   const [changes, setChanges] = useState<VersionChange[]>();
   const [error, setError] = useState<string>();
