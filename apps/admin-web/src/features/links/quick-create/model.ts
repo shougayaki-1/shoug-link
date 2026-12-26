@@ -9,7 +9,8 @@ export type CreateOutcome =
   | { kind: 'rejected'; reason: 'auth' | 'forbidden' | 'invalid' | 'conflict' | 'rate' }
   | { kind: 'unknown' };
 
-export type CreateLink = (input: CreateInput) => Promise<CreateOutcome>;
+// Only the ephemeral call receives a password. Retried CreateInput never stores one.
+export type CreateLink = (input: CreateInput & Readonly<{ password?: string }>) => Promise<CreateOutcome>;
 
 export function parseDestination(input: string): string | null {
   const value = input.trim();

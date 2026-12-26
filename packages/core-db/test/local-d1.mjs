@@ -95,5 +95,30 @@ try {
   assert.equal(await usage(), 0);
   assert.deepEqual(JSON.parse((await s('SELECT snapshot_json FROM link_versions WHERE link_id=? AND version=4', limited.id).first())
     .snapshot_json).usageLimit, once);
-  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement','alias replay, status and tombstone','atomic create, usage retention, reset and replay']}));
+  const enrollment = { password: crypto.randomUUID(), intentSecret: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex') };
+  const enroll = () => repo.create(scope('create-locked'),
+    { ...input, slug: 'locked', usageLimit: once, folderId, tagIds: [tagId] }, enrollment);
+  await assert.rejects(enroll(), { code: 'forbidden' });
+  await s("INSERT INTO principal_permissions VALUES ('fake-owner','links:password',123)").run();
+  const locked = await enroll();
+  assert.deepEqual(await enroll(), locked);
+  const inspect = () => s(`SELECT l.revision,c.credential_revision,u.used_count,t.tag_id FROM links l
+    JOIN link_usage_limits u ON u.link_id=l.id JOIN link_tags t ON t.link_id=l.id
+    LEFT JOIN link_credentials c ON c.link_id=l.id WHERE l.id=?`, locked.id).first();
+  assert.deepEqual(await inspect(), { revision: 1, credential_revision: 1, used_count: 0, tag_id: tagId });
+  const replacement = { ...enrollment, password: crypto.randomUUID() };
+  const rotate = () => repo.changePassword(scope('rotate'), locked.id, 1, replacement);
+  const [rotated, replay] = await Promise.all([rotate(), rotate()]);
+  assert.deepEqual(rotated, replay);
+  assert.deepEqual(await inspect(), { revision: 2, credential_revision: 2, used_count: 0, tag_id: tagId });
+  await assert.rejects(repo.changePassword(scope('rotate'), locked.id, 1, enrollment), { code: 'idempotency-conflict' });
+  await assert.rejects(repo.duplicate(scope('copy'), locked.id, 2), { code: 'password-restricted' });
+  await s('CREATE TRIGGER suppress_password_delete BEFORE DELETE ON link_credentials BEGIN SELECT RAISE(IGNORE); END').run();
+  await assert.rejects(repo.changePassword(scope('release'), locked.id, 2, null));
+  assert.equal((await inspect()).credential_revision, 2);
+  await s('DROP TRIGGER suppress_password_delete').run();
+  const release = await repo.changePassword(scope('release'), locked.id, 2, null);
+  assert.equal(release.passwordProtected, false);
+  assert.deepEqual(await inspect(), { revision: 3, credential_revision: null, used_count: 0, tag_id: tagId });
+  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement','alias replay, status and tombstone','atomic create, usage retention, reset and replay','protected enrollment, rotation, replay, rollback and removal']}));
 } finally { await mf.dispose(); }

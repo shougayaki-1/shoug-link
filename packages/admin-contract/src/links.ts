@@ -1,6 +1,16 @@
 import { z } from 'zod';
 
 export const linkId = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+const password = z.string().min(1).max(512).refine(value => {
+  const normalized = value.normalize('NFC');
+  const length = Array.from(normalized).length;
+  return length >= 15 && length <= 128 && !!normalized.trim() && !/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value);
+}).meta({ format: 'password', writeOnly: true,
+  description: '15–128 Unicode code points after NFC normalization. No control characters or blank passwords.' });
+export const setPasswordInput = z.strictObject({ password });
+export const passwordStatus = z.strictObject({ linkId, revision: z.number().int().positive(), passwordProtected: z.boolean() });
+export type SetPasswordInput = z.input<typeof setPasswordInput>;
+export type PasswordStatus = z.output<typeof passwordStatus>;
 const limitFields = { maxCount: z.number().int().positive(), requiresConfirmation: z.boolean() };
 const validConfirmation = (value: { maxCount: number; requiresConfirmation: boolean }) =>
   value.maxCount > 1 || value.requiresConfirmation;
@@ -22,6 +32,7 @@ const assignment = {
   tagIds:tagSet.optional(),
 };
 export const createInput = z.strictObject({
+  password: password.optional(),
   usageLimit: usageLimit.optional(),
   ...assignment,
   destinationUrl:z.string().min(1).max(4096),
@@ -58,6 +69,7 @@ export const listInput = z.strictObject({
 export const mutationSnapshot = z.object({usageLimit: usageLimit.nullable().optional(),...assignment,...period,isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
   title:z.string(),description:z.string().nullable(),domainId:linkId,slug:z.string()});
 export const link = z.strictObject({
+  passwordProtected: z.literal(true).optional(),
   usageLimit: usageLimit.optional(),
   ...assignment,
   id:linkId, shortUrl:z.url(), slug:z.string(), destinationUrl:z.url(),

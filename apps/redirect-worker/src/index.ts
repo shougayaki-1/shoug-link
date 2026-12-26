@@ -1,4 +1,5 @@
-import { limitedRedirect, type UsageEnv as Env, type UsageRow } from './usage-limit.js';
+import { unlock, dbTime, type Unlock } from './password.js';
+import { invalidUsage, limitedRedirect, type UsageEnv as Env, type UsageRow } from './usage-limit.js';
 
 interface PublicLink extends UsageRow {
   enabled: number;
@@ -15,6 +16,7 @@ const RESERVATION = `
   FROM domains AS d
   JOIN public_urls AS p ON p.domain_id = d.id
   LEFT JOIN links AS l ON l.id = p.link_id
+  LEFT JOIN link_credentials AS credential ON credential.link_id = l.id
   LEFT JOIN link_usage_limits AS usage ON usage.link_id = l.id
   WHERE ${VERIFIED_DOMAIN}
     AND p.normalized_slug = ?`;
@@ -22,6 +24,7 @@ const RESERVATION = `
 const LOOKUP = `
   SELECT p.id AS url_id, l.id AS link_id, l.revision, p.enabled, p.deleted_at AS url_deleted_at,
          l.status, l.deleted_at AS link_deleted_at, l.starts_at, l.expires_at,
+         credential.credential_revision, credential.hash_version,
          l.destination_url, l.query_policy, usage.max_count, usage.used_count, usage.requires_confirmation
   ${RESERVATION}`;
 
@@ -29,6 +32,9 @@ const CONFIRM_LOCATION = `
   SELECT 1 AS confirmed
   ${RESERVATION}
     AND usage.link_id IS NULL
+    AND ((?=0 AND credential.link_id IS NULL) OR
+         (credential.credential_revision=? AND credential.hash_version=1 AND credential.credential_revision>0))
+    AND (?=0 OR ?>${dbTime})
     AND p.id = ? AND l.revision = ? AND l.destination_url = ?
     AND l.status = 'active' AND l.query_policy = 'discard' AND l.deleted_at IS NULL
     AND p.enabled = 1 AND p.deleted_at IS NULL
@@ -41,6 +47,7 @@ const errors = {
   404: 'リンクが見つかりません。 / Link not found.',
   405: 'このメソッドは使えません。 / Method not allowed.',
   410: 'このリンクは現在利用できません。 / This link is unavailable.',
+  429: 'しばらく待ってリンクを開き直してください。 / Please wait and reopen the link.',
   503: '一時的に利用できません。 / Service temporarily unavailable.',
 };
 
@@ -57,6 +64,7 @@ function publicHeaders(): Headers {
 function plainText(request: Request, status: number, body: string): Response {
   const headers = publicHeaders();
   headers.set('Content-Type', 'text/plain; charset=utf-8');
+  if (status === 429) headers.set('Retry-After', '60');
   if (status === 405) headers.set('Allow', 'GET, HEAD');
   return new Response(request.method === 'HEAD' ? null : body, { status, headers });
 }
@@ -87,8 +95,10 @@ export default {
     ) {
       return failure(request, 404);
     }
-    const submission = request.method === 'POST' && env.STRICT_LIMITS_ENABLED === 'true'
-      ? /^\/_\/continue\/([a-z0-9][a-z0-9_-]{0,63})$/.exec(url.pathname) : null;
+    const submission = request.method === 'POST'
+      ? /^\/_\/(continue|unlock)\/([a-z0-9][a-z0-9_-]{0,63})$/.exec(url.pathname) : null;
+    if (submission?.[1] === 'continue' && env.STRICT_LIMITS_ENABLED !== 'true') return failure(request, 405);
+    if (submission?.[1] === 'unlock' && env.PASSWORD_PROTECTION_ENABLED !== 'true') return failure(request, 405);
     if (!submission && request.method !== 'GET' && request.method !== 'HEAD') return failure(request, 405);
 
     if (url.pathname === '/' || url.pathname === '/robots.txt') {
@@ -108,7 +118,7 @@ export default {
 
     // A single ASCII path segment shares the reservation's case-insensitive slug contract.
     if (!submission && !/^\/[a-z0-9][a-z0-9_-]{0,63}$/i.test(url.pathname)) return failure(request, 404);
-    const slug = submission?.[1] ?? url.pathname.slice(1).toLowerCase();
+    const slug = submission?.[2] ?? url.pathname.slice(1).toLowerCase();
 
     try {
       const link = await env.CORE_DB.prepare(LOOKUP).bind(url.hostname, slug).first<PublicLink>();
@@ -130,18 +140,35 @@ export default {
       const destination = parseDestination(link.destination_url);
       if (!destination) return failure(request, 503);
 
+      let unlocked: Unlock | undefined;
+      if (link.credential_revision !== null) {
+        if (submission && submission[1] !== 'unlock') return failure(request, 400);
+        if (link.max_count !== null) {
+          const unavailable = invalidUsage(env, link);
+          if (unavailable) return failure(request, unavailable);
+        }
+        const result = await unlock(request, env, link, url.hostname, slug, publicHeaders());
+        if (typeof result === 'number') return failure(request, result);
+        if (result instanceof Response) return result;
+        unlocked = result;
+      } else if (submission?.[1] === 'unlock') {
+        return failure(request, 400);
+      }
+
       if (link.max_count !== null) {
-        const result = await limitedRedirect(request, env, link, url.hostname, slug, destination, publicHeaders());
+        const result = await limitedRedirect(request, env, link, url.hostname, slug, destination, publicHeaders(), unlocked);
         return typeof result === 'number' ? failure(request, result) : result;
       }
-      if (submission) return failure(request, 400);
+      if (submission && !unlocked) return failure(request, 400);
 
       // Recheck the candidate and the loop guard in the same read, including all
       // reserved hosts. Do not emit an old Location if the candidate changed.
       const destinationHost = destination.hostname.replace(/\.+$/, '');
       const confirmationTime = Date.now();
       const confirmation = await env.CORE_DB.prepare(CONFIRM_LOCATION).bind(
-        url.hostname, slug, link.url_id, link.revision, link.destination_url,
+        url.hostname, slug, unlocked?.credentialRevision ?? 0, unlocked?.credentialRevision ?? 0,
+        unlocked?.expiresAt ?? 0, unlocked?.expiresAt ?? 0,
+        link.url_id, link.revision, link.destination_url,
         confirmationTime, confirmationTime, destinationHost,
       ).first<{ confirmed: number }>();
       if (confirmation?.confirmed !== 1) return failure(request, 503);
@@ -149,9 +176,10 @@ export default {
       // The confirmation parameters predate the D1 round trip.
       if (link.expires_at !== null && Date.now() >= link.expires_at) return failure(request, 410);
 
+      if (unlocked && Date.now() >= unlocked.expiresAt) return failure(request, 400);
       const headers = publicHeaders();
       headers.set('Location', destination.href);
-      return new Response(null, { status: 302, headers });
+      return new Response(null, { status: unlocked ? 303 : 302, headers });
     } catch {
       return failure(request, 503);
     }

@@ -1,3 +1,4 @@
+import { setPasswordInput, passwordStatus } from '@shoug-link/admin-contract/links';
 import { resetUsageInput, setUsageInput, usageReceipt, usageView } from '@shoug-link/admin-contract/links';
 import { aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput } from '@shoug-link/admin-contract/links';
 import { z } from 'zod';
@@ -33,6 +34,8 @@ const transitionFailures={
 };
 const transitionResponses={...transitionFailures,
   '200':{description:'Applied (or original authorized revision replayed)',content:json(detailedLink),headers:{ETag:etag}}};
+const passwordSuccess = { description: 'Password state only, including parent revision',
+  content: json(passwordStatus), headers: { ETag: etag } };
 const usageResponses = {
   ...transitionFailures,
   '200': { description: 'Committed usage settings for this revision, excluding the live count',
@@ -94,6 +97,17 @@ export const openapi = {
       description:'Requires links:read, links:update and links:delete. No body or query.',
       parameters:aliasParams,responses:{'200':aliasSuccess,...transitionFailures},
     }},
+    '/links/{id}/password': {
+      get: { operationId: 'getLinkPasswordStatus', summary: 'Read protection status with links:read',
+        parameters: [transitionParams[0]], responses: { ...authFailures, '404': failure('Link not found'), '200': passwordSuccess } },
+      put: { operationId: 'setLinkPassword', summary: 'Protect all aliases with links:read, links:update and links:password',
+        description: 'Disabled pending security and CPU verification. Replaces the existing password and invalidates old forms. Never sent back.',
+        parameters: transitionParams, requestBody: { required: true, content: json(setPasswordInput) },
+        responses: { ...transitionFailures, '200': passwordSuccess, '413': failure('Request body too large'), '415': failure('Unsupported media type') } },
+      delete: { operationId: 'removeLinkPassword', summary: 'Remove protection with links:read, links:update and links:password',
+        description: 'All aliases become accessible subject to any remaining restrictions. No body or query.',
+        parameters: transitionParams, responses: { ...transitionFailures, '200': passwordSuccess } },
+    },
     '/links/{id}/usage-limit': {
       get: { operationId: 'getUsageLimit', summary: 'Read settings and current or retained usage with links:read',
         description: 'Use this parent link ETag as If-Match for all usage changes. Grants increment usedCount without changing settings, revision or ETag.',
@@ -137,7 +151,7 @@ export const openapi = {
         {name:'domainId',in:'query',schema:z.toJSONSchema(linkId)},{name:'cursor',in:'query',schema:{type:'string',maxLength:140},description:'Opaque continuation for the same filters'}],
       responses:{'200':{description:'Bounded page',content:json(linkPage)},...authFailures,'400':failure('Invalid filter or cursor')},
     },post:{operationId:'createLink',summary:'Create a short link',
-      description:'Setting a folder, tags or an initial usage limit also requires links:read. Initial limits require the feature gate and are committed atomically with the reservation.',
+      description:'Setting a folder, tags or an initial usage limit also requires links:read. Initial protection requires links:read, links:password and the password feature gate. Restrictions are committed atomically with the reservation.',
       parameters:[{name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',pattern:'^[A-Za-z0-9._:-]{1,128}$'}}],
       requestBody:{required:true,content:json(createInput)},
       responses:{'201':{description:'Created (or original result replayed)',content:json(link),headers:{ETag:etag,
@@ -167,7 +181,7 @@ export const openapi = {
       responses:{...transitionResponses,'413':failure('Request body too large'),'415':failure('Unsupported request media type')},
     }},
     '/links/{id}/versions/{version}/restore':{post:{operationId:'restoreLinkVersion',summary:'Restore an earlier version as a new revision',
-      description:'Requires restore and read. Restores destination, title, description, favorite, period, status and recorded classifications. Usage limits and consumption are preserved. Older snapshots omit classifications and preserve the current assignment. No request body or query.',
+      description:'Requires restore and read. Restores destination, title, description, favorite, period, status and recorded classifications. Passwords, usage limits and consumption are preserved. Older snapshots omit classifications and preserve the current assignment. No request body or query.',
       parameters:[...transitionParams,{name:'version',in:'path',required:true,schema:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}}],
       responses:transitionResponses}},
     '/links/{id}/duplicate':{post:{operationId:'duplicateLink',summary:'Create a new link with a new random slug',

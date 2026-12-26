@@ -1,3 +1,4 @@
+import { LinkPassword } from '../password/LinkPassword.tsx';
 import { UsageLimits } from '../usage/UsageLimits.tsx';
 import { ClassificationFilters } from './ClassificationFilters.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
@@ -80,6 +81,8 @@ function LinkRow({ item, writeClipboard, reload, selected, toggle }: { selected:
         {import.meta.env.VITE_WEB_API_ENABLED === 'true' && <LinkEditor item={item} reload={reload} />}
         {import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' &&
           item.status !== 'deleted' && <UsageLimits item={item} reload={reload} />}
+        {import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_PASSWORD_PROTECTION_ENABLED === 'true' &&
+          item.status !== 'deleted' && <LinkPassword item={item} reload={reload} />}
         <Typography role="status" variant="body2">{message}</Typography>
       </Box>
     </Box>
