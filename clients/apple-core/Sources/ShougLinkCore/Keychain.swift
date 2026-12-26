@@ -9,25 +9,29 @@ public protocol CredentialStore: Sendable {
 
 public enum ClientRole: Sendable { case app, extensionReader }
 
-/// Only the main app has the private group. The mirror never contains a refresh credential.
+/// The iOS mirror never contains a refresh credential. macOS has no shared item.
 public struct KeychainStore: CredentialStore {
     private let role: ClientRole
     private let account: String
     private let mainGroup: String
-    private let sharedGroup: String
+    private let sharedGroup: String?
+    private let service: String
 
     public init(profile: PublicClient, role: ClientRole, teamPrefix: String) throws {
-        guard teamPrefix.matches(#"[A-Z0-9]{10}\."#) else { throw LinkError.unconfigured }
+        guard teamPrefix.matches(#"[A-Z0-9]{10}\."#), role == .app || profile.application == .iOS else {
+            throw LinkError.unconfigured
+        }
         self.role = role
         self.account = profile.account
-        self.mainGroup = teamPrefix + PublicClient.scheme
-        self.sharedGroup = teamPrefix + PublicClient.scheme + ".shared"
+        self.mainGroup = teamPrefix + profile.callbackScheme
+        self.sharedGroup = profile.application == .iOS ? mainGroup + ".shared" : nil
+        self.service = profile.callbackScheme + ".oauth"
     }
 
     private func query(_ group: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: PublicClient.scheme + ".oauth",
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrAccessGroup as String: group,
             kSecAttrSynchronizable as String: false,
@@ -36,7 +40,8 @@ public struct KeychainStore: CredentialStore {
     }
 
     public func read() throws -> Credentials? {
-        var attributes = query(role == .app ? mainGroup : sharedGroup)
+        guard let group = role == .app ? mainGroup : sharedGroup else { throw LinkError.storage }
+        var attributes = query(group)
         attributes[kSecReturnData as String] = true
         attributes[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -69,13 +74,14 @@ public struct KeychainStore: CredentialStore {
     public func save(_ credentials: Credentials) throws {
         guard role == .app && credentials.valid else { throw LinkError.storage }
         // Invalidate the old mirror before rotation. If writing fails, a stale extension session cannot survive.
-        try delete(sharedGroup)
+        if let sharedGroup { try delete(sharedGroup) }
         try put(credentials, group: mainGroup)
-        try put(credentials.shared, group: sharedGroup)
+        if let sharedGroup { try put(credentials.shared, group: sharedGroup) }
     }
 
     public func clear() throws {
         guard role == .app else { throw LinkError.storage }
+        guard let sharedGroup else { return try delete(mainGroup) }
         let shared: Void? = try? delete(sharedGroup)
         try delete(mainGroup)
         if shared == nil { throw LinkError.storage }

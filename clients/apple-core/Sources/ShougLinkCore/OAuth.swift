@@ -3,9 +3,14 @@ import Foundation
 import Security
 
 public struct PublicClient: Sendable {
+    public enum Application: Sendable { case iOS, macOS }
     public static let origin = URL(string: "https://link-dev.shoug.org")!
     public static let scheme = "org.shoug.link.staging"
     public static let redirect = scheme + ":/oauth/callback"
+    public static let macScheme = "org.shoug.link.macos.staging"
+    let application: Application
+    var callbackScheme: String { application == .iOS ? Self.scheme : Self.macScheme }
+    var callback: String { callbackScheme + ":/oauth/callback" }
     let issuer: String
     let resource: String
     let clientID: String
@@ -14,7 +19,7 @@ public struct PublicClient: Sendable {
     let revocation: URL?
 
     /// Non-secret, deployment-owned settings. No destination-derived discovery.
-    public init(_ metadata: [String: String]) throws {
+    public init(_ metadata: [String: String], application: Application = .iOS) throws {
         let keys: Set<String> = ["issuerHost", "clientID", "resourcePath", "authorizationPath", "tokenPath", "revocationPath"]
         guard Set(metadata.keys).isSubset(of: keys),
               let host = metadata["issuerHost"],
@@ -33,6 +38,7 @@ public struct PublicClient: Sendable {
         let token = try endpoint("tokenPath")
         let revoke = (metadata["revocationPath"] ?? "").isEmpty ? nil : try endpoint("revocationPath")
         guard auth != token, auth != revoke, token != revoke else { throw LinkError.unconfigured }
+        self.application = application
         self.issuer = issuer
         self.clientID = client
         self.resource = Self.origin.absoluteString + path
@@ -42,7 +48,7 @@ public struct PublicClient: Sendable {
     }
 
     public var account: String {
-        let scope = [issuer, clientID, resource, Self.redirect, token.absoluteString].joined(separator: "\n")
+        let scope = [issuer, clientID, resource, callback, token.absoluteString].joined(separator: "\n")
         return Data(SHA256.hash(data: Data(scope.utf8))).base64URL
     }
 }
@@ -59,6 +65,7 @@ struct Authorization {
     let state: String
     let url: URL
     private let issuer: String
+    private let redirect: String
 
     init(client: PublicClient) throws {
         func random() throws -> String {
@@ -77,11 +84,12 @@ struct Authorization {
         let state = try random()
         let query = try encodeFields([
             "client_id": client.clientID, "response_type": "code", "resource": client.resource,
-            "redirect_uri": PublicClient.redirect, "code_challenge": challenge,
+            "redirect_uri": client.callback, "code_challenge": challenge,
             "code_challenge_method": "S256", "state": state,
         ])
         guard let url = URL(string: client.authorization.absoluteString + "?" + query) else { throw LinkError.authentication }
         self.issuer = client.issuer
+        self.redirect = client.callback
         self.verifier = verifier
         self.state = state
         self.url = url
@@ -89,7 +97,7 @@ struct Authorization {
 
     func exchange(_ callback: URL) throws -> [String: String] {
         guard callback.absoluteString.utf8.count <= 8192,
-              callback.absoluteString.hasPrefix(PublicClient.redirect + "?"),
+              callback.absoluteString.hasPrefix(redirect + "?"),
               let parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
               parts.fragment == nil, let fields = parts.queryItems else { throw LinkError.callback }
         let values = Dictionary(grouping: fields, by: \.name)
@@ -100,7 +108,7 @@ struct Authorization {
         guard one("state") == state, values["error"] == nil,
               values["iss"] == nil || one("iss") == issuer,
               let code = one("code"), code.matches("[!-~]{1,4096}") else { throw LinkError.callback }
-        return ["grant_type":"authorization_code","code":code,"redirect_uri":PublicClient.redirect,"code_verifier":verifier]
+        return ["grant_type":"authorization_code","code":code,"redirect_uri":redirect,"code_verifier":verifier]
     }
 }
 
@@ -110,7 +118,9 @@ public struct Credentials: Codable, Sendable, Equatable {
     let expires: Date
 
     var valid: Bool {
-        access.matches("[A-Za-z0-9._~+/=-]{1,8192}") && (refresh?.matches("[!-~]{1,8192}") ?? true)
+        // Cloudflare Managed OAuth may include a literal "oauth:" in its opaque access token.
+        access.utf8.count <= 8192 && access.matches("(?:oauth:)?[A-Za-z0-9._~+/=-]+")
+            && (refresh?.matches("[!-~]{1,8192}") ?? true)
     }
     var shared: Credentials { Credentials(access: access, refresh: nil, expires: expires) }
 }
