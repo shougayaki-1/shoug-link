@@ -149,3 +149,37 @@ test('snapshot rejects wrong version and invalid URLs; secret fields never reach
   assert.deepEqual(compareLinkVersions(before, before), []);
   assert.throws(() => compareLinkVersions(before, { ...after, linkId: id.slice(0, -1) + '2' }), TypeError);
 });
+
+test('an operation waiting for refresh can renew the token it actually used', async () => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let generation = 0;
+  const seen = [];
+  const api = createAdminClient({
+    origin,
+    accessToken: async () => 'token' + generation,
+    async refresh() {
+      if (!generation) {
+        entered.resolve();
+        await release.promise;
+      }
+      generation++;
+    },
+    async transport(request) {
+      const isWaitingCall = request.url.includes('limit=2');
+      const token = request.headers.get('Authorization');
+      if (isWaitingCall) seen.push(token);
+      if (token === 'Bearer token0' || (isWaitingCall && token === 'Bearer token1')) {
+        return new Response(null,{status:401});
+      }
+      return Response.json({items:[],nextCursor:null});
+    },
+  });
+  const first = api.listLinks({limit:1});
+  await entered.promise;
+  const second = api.listLinks({limit:2});
+  release.resolve();
+  await Promise.all([first,second]);
+  assert.deepEqual(seen,['Bearer token1','Bearer token2']);
+  assert.equal(generation,2);
+});

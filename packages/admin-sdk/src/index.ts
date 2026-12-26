@@ -103,10 +103,17 @@ export function createAdminClient(options: AdminOptions) {
     const payload = JSON.stringify(body);
     if (payload) headers.set('Content-Type', 'application/json');
     for (let attempt = 0; ; attempt++) {
-      const started = generation;
+      let started: number;
       try {
-        await refreshing;
-        const token = await accessToken();
+        let token: string;
+        // Capture the generation after waiting. If a rotation overlapped the
+        // async credential read, discard that read before sending anything.
+        do {
+          while (refreshing) await refreshing;
+          started = generation;
+          token = await accessToken();
+        } while (generation !== started || refreshing);
+
         if (typeof token !== 'string' || !/^[A-Za-z0-9._~+/=-]{1,8192}$/.test(token)) throw Error();
         headers.set('Authorization', 'Bearer ' + token);
       } catch {
