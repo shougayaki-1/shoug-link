@@ -268,6 +268,23 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await page.getByRole('button',{name:'2件を公開登録'}).click();
     await page.getByText(/処理が完了しました/).waitFor();
     assert.equal(count(),prior+2);
+    for (const format of ['csv','json']) {
+      await page.getByRole('button',{name:'結果を閉じる'}).click();
+
+      const destination='https://'+format+'.test/item?q=1#part';
+      const input=format==='csv'?'destinationUrl,status\r\n'+destination+',active\r\nhttps://skip.test/,paused':
+        JSON.stringify([{destinationUrl:destination},{destinationUrl:'https://skip.test/',expiresAt:'2020-01-01T00:00:00.000Z'}]);
+      await page.getByLabel(/ファイルを開く/).setInputFiles({
+        name:'synthetic.'+format,mimeType:'text/plain',buffer:Buffer.from(input),
+      });
+      await page.waitForFunction(()=>document.querySelector('input[type=file]')?.disabled===false);
+      assert.equal(await page.getByLabel('入力形式').inputValue(),format);
+      await page.getByText('登録内容を確認',{exact:true}).click();
+      await page.getByRole('button',{name:'1件を公開登録'}).click();
+      await page.getByText(/処理が完了しました/).waitFor();
+      assert.equal(db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(destination).n,1);
+    }
+    assert.equal(count(),prior+4);
     assert.deepEqual(unexpected,[]);
     await context.close();
   }
