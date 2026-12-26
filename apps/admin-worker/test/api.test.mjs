@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { decodeAdminError } from '@shoug-link/admin-contract';
-import worker, { createExternalAdminApi, openapi } from '../dist/index.js';
+import worker, { createInternalAdminApi, createExternalAdminApi, openapi } from '../dist/index.js';
 
 const owner = 'synthetic-owner';
 const config = {issuer:'https://synthetic.cloudflareaccess.com', origin:'https://admin.test',audience:'a'.repeat(64),ownerSubject:owner};
@@ -40,7 +40,7 @@ function setup(t, opts={}) {
     async first() {const value=db.prepare(this.sql).get(...this.args)??null;await opts.afterFirst?.(this.sql,value);return value;}
     async all() {await opts.beforeList?.(db);const results=db.prepare(this.sql).all(...this.args);await opts.afterList?.(results);return {success:true,results};}
   }
-  const app = createExternalAdminApi(opts.config ?? config, {
+  const binding = {
     prepare(sql) {return new Stmt(sql);},
     async batch(statements) {
       batches++;
@@ -52,7 +52,8 @@ function setup(t, opts={}) {
         db.exec('COMMIT');return result;
       } catch (error) {db.exec('ROLLBACK');throw error;}
     },
-  },opts.getKey ?? getKey);
+  };
+  const app = createExternalAdminApi(opts.config ?? config,binding,opts.getKey ?? getKey);
   const auth = (jwt=assertion) => ({authorization:'Bearer synthetic.token', 'cf-access-jwt-assertion':jwt});
   const post = (body=secretFree, headers={}, jwt=assertion, requestUrl=`${hostname}/links`) =>
     app.request(requestUrl,{method:'POST',body:typeof body === 'string' ? body : JSON.stringify(body),headers:{...auth(jwt),
@@ -62,7 +63,7 @@ function setup(t, opts={}) {
     body:JSON.stringify(body),headers:{...auth(jwt),'Content-Type':'application/json','Idempotency-Key':'edit-key-1',...headers}});
   const changeState=(id,op,headers={},jwt=assertion,extra={})=>app.request(`${hostname}/links/${id}${op==='restore'?'/restore':''}${extra.query??''}`,{method:op==='delete'?'DELETE':'POST',
     headers:{...auth(jwt),'Idempotency-Key':`${op}-key-1`,...headers},...(extra.body===undefined?{}:{body:extra.body})});
-  return {db,app,post,get,patch,changeState,batches:()=>batches};
+  return {binding,db,app,post,get,patch,changeState,batches:()=>batches};
 }
 
 const effects = db => ['links','public_urls','link_versions','audit_logs','outbox_events','idempotency_keys']
@@ -659,4 +660,46 @@ test('SDK round trip through signed Access assertion, Hono, and Core transaction
     { field: 'status', before: 'active', after: 'paused' },
   ]);
   await assert.rejects(api.getLinkVersion(id, 5), e => e.failure.status === 404);
+});
+
+test('web creation requires same-origin, a dedicated signed session and a session-bound CSRF proof',async t=>{
+  const {binding,db}=setup(t);
+  const web={...config,audience:'b'.repeat(64)};
+  const jwt=await signed({audience:web.audience});
+  const secret=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
+  const api=createInternalAdminApi(web,binding,secret,getKey);
+  const base=config.origin+'/internal/api';
+  const headersFor=token=>({'Sec-Fetch-Site':'same-origin','X-Shoug-Web':'1',
+    'Cf-Access-Jwt-Assertion':token,Cookie:'CF_Authorization='+token});
+  const headers=headersFor(jwt);
+  const csrf=await api.request(base+'/csrf',{headers});
+  assert.equal(csrf.headers.get('cache-control'),'no-store');
+  const {token}=await csrf.json();
+  assert.match(token,/^\d{10}\.[0-9a-f]{64}$/);
+  const create=(extra={})=>api.request(base+'/links',{method:'POST',
+    headers:{...headers,Origin:web.origin,'Content-Type':'application/json','Idempotency-Key':'web-key',
+      'X-CSRF-Token':token,...extra},body:JSON.stringify(secretFree)});
+  const other=await signed({audience:web.audience,expires:'4m'});
+  for (const extra of [{Origin:''},{Origin:'https://other.test'},{'Sec-Fetch-Site':'same-site'},
+    {'X-Shoug-Web':''},{Cookie:''},{Cookie:headers.Cookie+'; '+headers.Cookie},{Authorization:'Bearer synthetic'},
+    {'X-CSRF-Token':''},{'X-CSRF-Token':token+'a'},headersFor(other)]) {
+    assert.equal((await create(extra)).status,403);
+  }
+  assert.equal((await create(headersFor(assertion))).status,401);
+  assert.deepEqual(effects(db),[0,0,0,0,0,0]);
+  const first=await create();
+  assert.equal(first.status,201);
+  const link=await first.json();
+  assert.equal(first.headers.get('Location'),'/internal/api/links/'+link.id);
+  assert.deepEqual(await (await create()).json(),link);
+  assert.deepEqual(effects(db),[1,1,1,1,1,1]);
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:create'");
+  await problem(await create(),403,'links_create_denied');
+  const env={WEB_API_ENABLED:'true',CORE_DB:binding,ADMIN_ORIGIN:web.origin,ACCESS_ISSUER:web.issuer,
+    WEB_CSRF_SECRET:secret,ACCESS_OWNER_SUBJECT:owner,ACCESS_AUDIENCE:config.audience,WEB_ACCESS_AUDIENCE:web.audience};
+  const request=new Request(base+'/csrf',{headers});
+  assert.equal((await worker.fetch(request,env)).status,401);
+  assert.equal((await worker.fetch(request,env,{access:{aud:config.audience}})).status,401);
+  assert.equal((await worker.fetch(request,{...env,WEB_API_ENABLED:'false'})).status,503);
+  assert.equal((await worker.fetch(request,{...env,ACCESS_AUDIENCE:web.audience})).status,503);
 });

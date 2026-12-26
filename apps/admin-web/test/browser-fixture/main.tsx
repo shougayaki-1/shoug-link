@@ -1,3 +1,4 @@
+import { internalCreate } from '../../src/features/links/quick-create/internal.ts';
 import { createRoot } from 'react-dom/client';
 import { AdminApp } from '../../src/AdminApp.tsx';
 import type { CreateInput, CreateOutcome } from '../../src/features/links/quick-create/model.ts';
@@ -11,6 +12,7 @@ const scenario = new URLSearchParams(location.search).get('scenario');
 const shortUrl = 'https://short.test/test-id';
 
 async function createLink(input: CreateInput): Promise<CreateOutcome> {
+  if (scenario === 'web') return internalCreate(input);
   fixture.calls.push(input);
   if (scenario === 'slow') await new Promise(resolve => setTimeout(resolve, 180));
   if (scenario === 'unknown' && fixture.calls.length === 1) return { kind: 'unknown' };
