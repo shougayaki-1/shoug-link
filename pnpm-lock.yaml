@@ -91,6 +91,8 @@ importers:
         specifier: workspace:*
         version: link:../admin-contract
 
+  packages/analytics-db: {}
+
   packages/core-db: {}
 
   packages/outbound-policy: {}
