@@ -1,5 +1,6 @@
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
 import {
+  createFolderInput, createTagInput, folder, tag,
   folderPage, tagPage, pageQuery, type CreateLink, type UpdateLink, type ListQuery, type LinkBody, type DetailedLinkBody, type LinkPage,
   type LinkVersion, type LinkVersionPage, historyQuery, historyPage, historyDetail, versionSummary,
   createInput, updateInput, listInput, linkId, link, detailedLink, linkPage,
@@ -9,6 +10,8 @@ export {
   compareLinkVersions, type LinkVersion, type LinkVersionSummary, type LinkVersionPage, type VersionChange,
 } from '@shoug-link/admin-contract/links';
 export type { CreateLink, UpdateLink, LinkPage };
+export type CreateFolder = ReturnType<typeof createFolderInput.parse>;
+export type CreateTag = ReturnType<typeof createTagInput.parse>;
 export type ListLinks = Omit<ListQuery, 'limit' | 'favorite'> & { limit?: number; favorite?: boolean };
 export type ListLinkVersions = Pick<ListLinks, 'limit' | 'cursor'>;
 export type Link = LinkBody & { etag: string };
@@ -198,6 +201,24 @@ export function createAdminClient(options: AdminOptions) {
   }
 
   return {
+    async createFolder(values: CreateFolder, idempotencyKey: string) {
+      const body = createFolderInput.safeParse(values);
+      input(body.success);
+      const { data } = await send({ resource: 'folders', method: 'POST', path: '', key: idempotencyKey, body: body.data });
+      const result = folder.safeParse(data);
+      if (!result.success || result.data.name !== body.data.name.trim().normalize('NFC') ||
+          result.data.parentId !== (body.data.parentId ?? null) || result.data.id === result.data.parentId) throw invalid();
+      return result.data;
+    },
+    async createTag(values: CreateTag, idempotencyKey: string) {
+      const body = createTagInput.safeParse(values);
+      input(body.success);
+      const { data } = await send({ resource: 'tags', method: 'POST', path: '', key: idempotencyKey, body: body.data });
+      const result = tag.safeParse(data);
+      if (!result.success || result.data.name !== body.data.name.trim().normalize('NFC') ||
+          result.data.color !== (body.data.color?.toUpperCase() ?? null)) throw invalid();
+      return result.data;
+    },
     async listFolders(filters:ListLinkVersions={}) {
       return folderPage.parse(await classifications('folders',filters));
     },
