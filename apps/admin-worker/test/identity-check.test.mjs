@@ -58,6 +58,7 @@ test('Staging proof is opt-in, GET only, isolated from the disabled application 
     for (const settings of [
       { ACCESS_OWNER_SUBJECT: '' }, { ACCESS_ISSUER: 'https://example.test' },
       { ACCESS_AUDIENCE: webAudience }, { WEB_ACCESS_AUDIENCE: 'broken' }, { ACCESS_AUDIENCE: undefined },
+      { MCP_ACCESS_AUDIENCE:webAudience }, { MCP_ACCESS_AUDIENCE:config.audience },
     ]) await check(channel, 503, { env: settings });
     await check(channel, 401, { context: {} });
     await check(channel, 401, { context: { access: { aud: channel === web ? external.aud : web.aud } } });

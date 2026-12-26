@@ -30,6 +30,14 @@ test('Configured Worker requires admission by the expected Access application',a
   for (const ctx of [undefined,{access:{aud:'b'.repeat(64)}}]) {
     await problem(await worker.fetch(request,env,ctx),401,'access_required');
   }
+  const web='b'.repeat(64);
+  for (const settings of [{WEB_ACCESS_AUDIENCE:config.audience},{MCP_ACCESS_AUDIENCE:config.audience},
+    {WEB_ACCESS_AUDIENCE:web,MCP_ACCESS_AUDIENCE:web},{MCP_ACCESS_AUDIENCE:'invalid'},
+    {MCP_ENABLED:'true',WEB_ACCESS_AUDIENCE:web},{WEB_API_ENABLED:'true'}]) {
+    await problem(await worker.fetch(request,{...env,...settings},{access:{aud:config.audience}}),503,'access_not_configured');
+  }
+  await problem(await worker.fetch(request,{...env,WEB_ACCESS_AUDIENCE:web,MCP_ACCESS_AUDIENCE:'c'.repeat(64)}),
+    401,'access_required');
 });
 
 test('Hono + signed assertion + real SQLite create, read and immutable replay',async t=>{
@@ -724,6 +732,9 @@ test('web creation requires same-origin, a dedicated signed session and a sessio
   assert.equal((await worker.fetch(request,env,{access:{aud:config.audience}})).status,401);
   assert.equal((await worker.fetch(request,{...env,WEB_API_ENABLED:'false'})).status,503);
   assert.equal((await worker.fetch(request,{...env,ACCESS_AUDIENCE:web.audience})).status,503);
+  for (const value of [web.audience,config.audience,'malformed']) {
+    await problem(await worker.fetch(request,{...env,MCP_ACCESS_AUDIENCE:value},{access:{aud:web.audience}}),503,'access_not_configured');
+  }
 });
 
 test('web link changes require CSRF, current revision and separate permissions',async t=>{

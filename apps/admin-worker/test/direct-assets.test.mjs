@@ -55,7 +55,8 @@ test('direct Web files require Access admission, a matching signed app cookie an
     assert.equal((await worker.fetch(request('/'), env, context)).status, 401);
   }
   for (const overrides of [{WEB_API_ENABLED:undefined}, {WEB_API_ENABLED:'false'}, {WEB_CSRF_SECRET:'invalid'},
-    {CORE_DB:undefined}, {ACCESS_AUDIENCE:audience}]) {
+    {CORE_DB:undefined}, {ACCESS_AUDIENCE:audience}, {MCP_ACCESS_AUDIENCE:config.audience},
+    {MCP_ACCESS_AUDIENCE:audience}, {MCP_ENABLED:'true'}]) {
     assert.equal((await worker.fetch(request('/'), {...env,...overrides}, ctx)).status, 503);
   }
   for (const token of [await signed(), await signed({audience,subject:'other'}), await signed({audience,expires:'-1s'})]) {

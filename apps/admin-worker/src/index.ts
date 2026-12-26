@@ -12,8 +12,8 @@ import type { JWTVerifyGetKey } from 'jose';
 import { CoreError, CoreLinks, normalizeDestination, accessOwnerCurrent } from '@shoug-link/core-db';
 import type { AccessOwner, CoreD1, Statement } from '@shoug-link/core-db';
 import type { AdminProblem } from '@shoug-link/admin-contract';
-import { accessKeys, externalAssertion, validAccessConfig, verifyOwnerAssertion } from './access.js';
-import type { AccessConfig } from './access.js';
+import { accessKeys, externalAssertion, separateAudiences, validAccessConfig, verifyOwnerAssertion } from './access.js';
+import type { AccessConfig, AdminAudiences } from './access.js';
 import { versionSummary, createInput, storedSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
 import type { AnalyticsD1 } from '@shoug-link/analytics-db';
 import { analyticsGet, registerAnalytics } from './analytics.js';
@@ -626,13 +626,13 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string,r
   app.post(`${base}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 }
 
-type WorkerEnv = {
+type WorkerEnv = AdminAudiences & {
   STAGING_IDENTITY_CHECK_ENABLED?: string;
   PASSWORD_PROTECTION_ENABLED?: string; PASSWORD_INTENT_SECRET?: string;
   REDIRECT_RULES_ENABLED?: string; STRICT_LIMITS_ENABLED?: string;
   ANALYTICS_API_ENABLED?: string; ANALYTICS_DB?: AnalyticsD1;
-  WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
-  ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string; ACCESS_OWNER_SUBJECT?: string };
+  WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
+  ACCESS_ISSUER?: string; ACCESS_OWNER_SUBJECT?: string };
 type WorkerContext = { access?: { aud?: string } };
 
 const stagingOrigin = 'https://link-dev.shoug.org';
@@ -651,7 +651,7 @@ async function identityCheck(request: Request, url: URL, env: WorkerEnv, ctx?: W
       (host !== null && host.toLowerCase() !== url.hostname)) return empty(404);
   const { ACCESS_ISSUER: issuer, ACCESS_OWNER_SUBJECT: ownerSubject,
     ACCESS_AUDIENCE: externalAudience, WEB_ACCESS_AUDIENCE: webAudience } = env;
-  if (!issuer || !ownerSubject || !externalAudience || !webAudience || externalAudience === webAudience) {
+  if (!issuer || !ownerSubject || !externalAudience || !webAudience || !separateAudiences(env)) {
     return empty(503);
   }
   const externalConfig = { origin: stagingOrigin, issuer, ownerSubject, audience: externalAudience };
@@ -689,7 +689,7 @@ export default {
     if (url.pathname.startsWith('/internal/api/')) {
       if (env.WEB_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
           !env.ACCESS_OWNER_SUBJECT || !env.WEB_CSRF_SECRET || !env.WEB_ACCESS_AUDIENCE ||
-          !env.ACCESS_AUDIENCE || env.WEB_ACCESS_AUDIENCE === env.ACCESS_AUDIENCE) {
+          !separateAudiences(env)) {
         return problem(crypto.randomUUID(),'unavailable','access_not_configured');
       }
       if (ctx?.access?.aud !== env.WEB_ACCESS_AUDIENCE) return problem(crypto.randomUUID(),'auth','access_required');
@@ -698,7 +698,7 @@ export default {
         ownerSubject:env.ACCESS_OWNER_SUBJECT,rulesEnabled:env.REDIRECT_RULES_ENABLED==='true',strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true'},env.CORE_DB,env.WEB_CSRF_SECRET,undefined,analytics).fetch(request);
     }
     if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
-      !env.ACCESS_AUDIENCE || !env.ACCESS_OWNER_SUBJECT) {
+      !env.ACCESS_AUDIENCE || !env.ACCESS_OWNER_SUBJECT || !separateAudiences(env)) {
       return problem(crypto.randomUUID(),'unavailable','access_not_configured');
     }
     // This is the platform's per-invocation admission result, not a header or a JWT claim.

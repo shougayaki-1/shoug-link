@@ -1,6 +1,6 @@
 import { accessOwnerCurrent } from '@shoug-link/core-db';
 import type { JWTVerifyGetKey } from 'jose';
-import { accessKeys, validAccessConfig, verifyOwnerAssertion } from './access.js';
+import { accessKeys, separateAudiences, validAccessConfig, verifyOwnerAssertion } from './access.js';
 import api, { stagingDocument } from './index.js';
 import { matchingWebCookie } from './web-session.js';
 
@@ -32,8 +32,8 @@ export function createDirectWorker(assets: ReadonlyMap<string, Asset>, getKey?: 
         return api.fetch(request, env, ctx);
       }
       if (env.WEB_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
-          !env.ACCESS_OWNER_SUBJECT || !env.WEB_ACCESS_AUDIENCE || !/^[a-f0-9]{64}$/.test(env.ACCESS_AUDIENCE ?? '') ||
-          env.WEB_ACCESS_AUDIENCE === env.ACCESS_AUDIENCE || !/^[a-f0-9]{64}$/.test(env.WEB_CSRF_SECRET ?? '')) {
+          !env.ACCESS_OWNER_SUBJECT || !env.WEB_ACCESS_AUDIENCE || !separateAudiences(env) ||
+          !/^[a-f0-9]{64}$/.test(env.WEB_CSRF_SECRET ?? '')) {
         return deny(503);
       }
       const config = {origin:env.ADMIN_ORIGIN, issuer:env.ACCESS_ISSUER, audience:env.WEB_ACCESS_AUDIENCE,
