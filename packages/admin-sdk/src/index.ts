@@ -1,9 +1,10 @@
+import { isAccessToken } from '@shoug-link/admin-contract/oauth';
 import {rulesInput,rulesView,rulesMatch,simulationInput,simulationResult,evaluateRules,
   type RulesInput,type RuleContext} from '@shoug-link/admin-contract/rules';
 export type {RuleContext, RulesInput, RulesView, DraftRule} from '@shoug-link/admin-contract/rules';
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
 import {
-  aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput, type CreateAlias, type UpdateAlias,
+  isPublicShortUrl, aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput, type CreateAlias, type UpdateAlias,
   createFolderInput, createTagInput, folder, tag,
   folderPage, tagPage, pageQuery, type CreateLink, type UpdateLink, type ListQuery, type LinkBody, type DetailedLinkBody, type LinkPage,
   type LinkVersion, type LinkVersionPage, historyQuery, historyPage, historyDetail, versionSummary,
@@ -50,15 +51,15 @@ function input(condition: unknown): asserts condition {
 const invalid = () => new AdminApiError({ kind: 'invalid-response' });
 const strongTag = /^"[!#-~]{1,256}"$/;
 
-function webUrl(value: string, httpsOnly = false) {
+function webUrl(value: string) {
   if (value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value) || !URL.canParse(value)) return false;
   const url = new URL(value);
   return !url.username && !url.password && url.href.length <= 4096 &&
-    (url.protocol === 'https:' || (!httpsOnly && url.protocol === 'http:'));
+    (url.protocol === 'https:' || url.protocol === 'http:');
 }
 
 function safeLink(value: LinkBody) {
-  return webUrl(value.shortUrl, true) && webUrl(value.destinationUrl);
+  return isPublicShortUrl(value) && webUrl(value.destinationUrl);
 }
 
 async function readText(response: Response, limit: number) {
@@ -123,7 +124,7 @@ export function createAdminClient(options: AdminOptions) {
           token = await accessToken();
         } while (generation !== started || refreshing);
 
-        if (typeof token !== 'string' || !/^[A-Za-z0-9._~+/=-]{1,8192}$/.test(token)) throw Error();
+        if (!isAccessToken(token)) throw Error();
         headers.set('Authorization', 'Bearer ' + token);
       } catch {
         throw new AdminApiError({ kind: 'authentication' });

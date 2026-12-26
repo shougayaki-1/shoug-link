@@ -119,6 +119,13 @@ export const createTagInput = z.strictObject({
 
 const publicHostname = z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/)
   .refine(value=>URL.canParse('https://'+value) && new URL('https://'+value).hostname===value);
+// A short link is one canonical public URL. Never display a response
+// that appends additional paths, query data, a fragment or a port.
+export function isPublicShortUrl(value:{slug:string;shortUrl:string}) {
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(value.slug) || !URL.canParse(value.shortUrl)) return false;
+  const host=new URL(value.shortUrl).hostname;
+  return publicHostname.safeParse(host).success && value.shortUrl==='https://'+host+'/'+value.slug;
+}
 export const publicDomain = z.strictObject({id:linkId,hostname:publicHostname,isDefault:z.boolean()});
 export const domainPage = z.strictObject({items:publicDomain.array().max(200),nextCursor:pageQuery.shape.cursor.unwrap().nullable()});
 export const createAliasInput = z.strictObject({domainId:linkId,slug:createInput.shape.slug.unwrap()});
@@ -128,9 +135,7 @@ export const linkAlias = z.strictObject({
   shortUrl:z.url().max(326), enabled:z.boolean(), createdAt:z.iso.datetime(), deletedAt:z.iso.datetime().nullable(),
 }).refine(alias=>{
   if (alias.deletedAt!==null && alias.enabled) return false;
-  if (!URL.canParse(alias.shortUrl)) return false;
-  const host=new URL(alias.shortUrl).hostname;
-  return publicHostname.safeParse(host).success && alias.shortUrl==='https://'+host+'/'+alias.slug;
+  return isPublicShortUrl(alias);
 });
 const aliasOwner = {linkId,revision:z.number().int().positive()};
 export const aliasPage = z.strictObject({...aliasOwner,items:linkAlias.array().max(200),nextCursor:pageQuery.shape.cursor.unwrap().nullable()});

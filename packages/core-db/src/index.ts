@@ -11,9 +11,8 @@ export interface CoreD1 {
   prepare(sql: string): Statement;
   batch(statements: Statement[]): Promise<Array<{success: boolean; meta: {changes: number}}>>;
 }
-export type AccessOwner = { issuer: string; subject: string; expiresAtSeconds: number };
-export const accessOwnerCurrent = (owner: AccessOwner) => Number.isSafeInteger(owner.expiresAtSeconds) &&
-  owner.expiresAtSeconds > 0 && Math.floor(Date.now()/1000) < owner.expiresAtSeconds;
+import {accessOwnerCurrent, type AccessOwner} from '@shoug-link/access/owner';
+export {accessOwnerCurrent, type AccessOwner};
 const requireCurrentOwner = (owner: AccessOwner) => {if(!accessOwnerCurrent(owner))throw new CoreError('auth-expired');};
 // Integer JWT NumericDate and SQLite's statement clock use the same unit.
 const CURRENT_DB_EXPIRY = "CAST(strftime('%s','now') AS INTEGER) < ?";
@@ -38,7 +37,7 @@ const adminPermissions:Readonly<Record<string,string>>={
   'admin-v1-duplicate':'links:create','admin-v1-version':'links:restore','admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
 };
 
-function uuidV7(now: number) {
+export function uuidV7(now: number) {
   const b = crypto.getRandomValues(new Uint8Array(16));
   let stamp = BigInt(now);
   for (let i = 5; i >= 0; i--) { b[i] = Number(stamp & 255n); stamp >>= 8n; }

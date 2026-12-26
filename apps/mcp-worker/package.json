@@ -1,0 +1,22 @@
+{
+  "name": "@shoug-link/mcp-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "@shoug-link/access": "workspace:*",
+    "@shoug-link/admin-contract": "workspace:*",
+    "zod": "4.6.7",
+    "uqr": "0.1.3"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@shoug-link/admin-worker": "workspace:*",
+    "jsqr": "1.4.0"
+  }
+}
