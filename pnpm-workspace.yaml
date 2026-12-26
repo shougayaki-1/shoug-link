@@ -2,3 +2,8 @@ packages:
   - 'apps/*'
   - 'packages/*'
   - 'clients/*'
+
+# WXT's LinkeDOM uses Parser, available in htmlparser2 11 on the pinned Node 24.
+# Remove when LinkeDOM itself resolves domutils >=4.1.0 through htmlparser2.
+overrides:
+  'linkedom@0.18.15>htmlparser2': '11.0.0'
