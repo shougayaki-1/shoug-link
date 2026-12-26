@@ -1,4 +1,4 @@
-import { createFolderInput, createTagInput, folder, tag, folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
+import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
 import { issueToken, validToken, webAssertion } from './web-session.js';
 import { Hono, type Context } from 'hono';
 import type { JWTVerifyGetKey } from 'jose';
@@ -48,7 +48,9 @@ function linkBody(row: LinkRow) {
   return {id,slug,destinationUrl,status:linkStatus,revision,shortUrl:`https://${row.hostname}/${slug}`,createdAt:new Date(row.created_at).toISOString()};
 }
 const etag=(id:string,revision:number)=>`"sl-${id}-v${revision}"`;
-function linkResponse(row:LinkRow,status:200|201,metadata?:{title:string;description:string|null;isFavorite:boolean;startsAt:string|null;expiresAt:string|null},base=API) {
+type Assignment = {folderId?:string|null;tagIds?:string[]};
+type Settings = {title:string;description:string|null;isFavorite:boolean;startsAt:string|null;expiresAt:string|null};
+function linkResponse(row:LinkRow,status:200|201,metadata?:Assignment | (Settings & Assignment),base=API) {
   return Response.json({...linkBody(row),...metadata}, {status,headers:{...safeHeaders,ETag:etag(row.id,row.revision),
     ...(status===201?{Location:`${base}/links/${row.id}`}:{})}});
 }
@@ -95,7 +97,16 @@ function versionBody(row:VersionRow) {
     createdAt:new Date(row.created_at).toISOString(), restoredFromVersion:row.restored_from_version});
 }
 
-type ListRow=LinkRow & {starts_at:number|null;expires_at:number|null;title:string;description:string|null;is_favorite:number};
+type AssignmentRow = {folder_id:string|null;tag_ids:string};
+const assignmentFields = `l.folder_id,(SELECT json_group_array(tag_id) FROM
+  (SELECT tag_id FROM link_tags WHERE link_id=l.id ORDER BY tag_id)) AS tag_ids`;
+function assignment(row:AssignmentRow) {
+  return {
+    folderId:row.folder_id===null ? null : linkId.parse(row.folder_id),
+    tagIds:replaceTagsInput.shape.tagIds.parse(JSON.parse(row.tag_ids)),
+  };
+}
+type ListRow=LinkRow & AssignmentRow & {starts_at:number|null;expires_at:number|null;title:string;description:string|null;is_favorite:number};
 function parseRevision(value:string,id:string) {
   const match=/^"sl-([a-f0-9-]{36})-v([1-9][0-9]*)"$/.exec(value);
   const revision=Number(match?.[2]);
@@ -122,11 +133,15 @@ async function createLink(c:Context<{Variables:ApiContext}>,db:AdminD1,core:Core
     if (!IDEMPOTENCY_KEY.test(idempotencyKey)) return problem(requestId,'invalid','idempotency_key_required');
     const input = createInput.safeParse(await readBody(c.req.raw));
     if (!input.success) return problem(requestId,'input','invalid_link');
+    const {folderId=null,tagIds=[]}=input.data;
+    if ((folderId || tagIds.length) && (await principal(accessOwner,'links:read'))?.id!==actor.id) {
+      return problem(requestId,'forbidden','links_create_denied');
+    }
     const destination = normalizeDestination(input.data.destinationUrl);
     const receipt = await core.create({actorId:actor.id,idempotencyKey,accessOwner,requestId},input.data);
     if (!receipt.domainHostname) throw new Error('Admin creation receipt has no canonical domain');
     return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:destination,
-      status:receipt.status,revision:receipt.revision,created_at:receipt.updatedAt},201,undefined,base);
+      status:receipt.status,revision:receipt.revision,created_at:receipt.updatedAt},201,{folderId,tagIds:[...tagIds].sort()},base);
 }
 
 function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
@@ -139,8 +154,8 @@ function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
         case 'invalid-classification':return problem(requestId,'input','invalid_classification');
         case 'forbidden':
           if (c.req.path.endsWith('/folders')) return problem(requestId,'forbidden','folders_create_denied');
-          if (c.req.path.endsWith('/tags')) return problem(requestId,'forbidden','tags_create_denied');
-          return problem(requestId,'forbidden',c.req.method==='PATCH'?'links_update_denied':
+          if (c.req.method==='POST' && c.req.path.endsWith('/tags')) return problem(requestId,'forbidden','tags_create_denied');
+          return problem(requestId,'forbidden',(c.req.method==='PATCH'||c.req.method==='PUT')?'links_update_denied':
           c.req.method==='DELETE'?'links_delete_denied':c.req.path.endsWith('/duplicate')?'links_create_denied':c.req.path.endsWith('/restore')?'links_restore_denied':'links_create_denied');
         case 'not-found':return problem(requestId,'missing','not_found');
         case 'stale':return problem(requestId,'stale','revision_mismatch');
@@ -222,7 +237,7 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     // One guarded read: an authorized empty page is one sentinel row; a
     // missing current owner/permission is zero rows, never an empty success.
     const result=await db.prepare(`WITH admitted AS(SELECT a.id FROM principals a WHERE ${principalFilter}),
-      page AS (SELECT l.id,p.normalized_slug AS slug,d.hostname,l.destination_url,l.title,l.description,l.is_favorite,l.starts_at,l.expires_at,l.status,l.revision,l.created_at
+      page AS (SELECT l.id,${assignmentFields},p.normalized_slug AS slug,d.hostname,l.destination_url,l.title,l.description,l.is_favorite,l.starts_at,l.expires_at,l.status,l.revision,l.created_at
         FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 JOIN domains d ON d.id=p.domain_id
         WHERE EXISTS(SELECT 1 FROM admitted) AND ((? IS NULL AND l.status<>'deleted') OR l.status=?)
           AND (? IS NULL OR d.id=?) AND (? IS NULL OR l.is_favorite=?)
@@ -241,7 +256,7 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
       if(row.id===null||![0,1].includes(row.is_favorite)||!linkId.safeParse(row.id).success||!Number.isSafeInteger(row.created_at)||
         !Number.isSafeInteger(row.revision)||row.revision<1||typeof row.title!=='string'||
         (row.description!==null&&typeof row.description!=='string'))throw new Error('Invalid list row');
-      return {...linkBody(row),title:row.title,description:row.description,isFavorite:row.is_favorite===1,
+      return {...linkBody(row),...assignment(row),title:row.title,description:row.description,isFavorite:row.is_favorite===1,
         startsAt:row.starts_at===null?null:new Date(row.starts_at).toISOString(),
         expiresAt:row.expires_at===null?null:new Date(row.expires_at).toISOString(),etag:etag(row.id,row.revision)};
     });
@@ -257,11 +272,11 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     if (!await principal(owner,'links:read')) return problem(requestId,'forbidden','links_read_denied');
     const id = linkId.safeParse(c.req.param('id'));
     if (!id.success) return problem(requestId,'missing','not_found');
-    const row = await db.prepare(`SELECT l.id,p.normalized_slug AS slug,d.hostname,l.destination_url,l.status,l.revision,l.created_at
+    const row = await db.prepare(`SELECT l.id,${assignmentFields},p.normalized_slug AS slug,d.hostname,l.destination_url,l.status,l.revision,l.created_at
       FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 JOIN domains d ON d.id=p.domain_id
       WHERE l.id=? AND EXISTS (SELECT 1 FROM principals a WHERE ${principalFilter})`,
-    ).bind(id.data,owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read').first<LinkRow>();
-    return row ? linkResponse(row,200) : problem(requestId,'missing','not_found');
+    ).bind(id.data,owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read').first<LinkRow & AssignmentRow>();
+    return row ? linkResponse(row,200,assignment(row)) : problem(requestId,'missing','not_found');
   });
 
   app.get(`${base}/links/:id/versions`, async c => {
@@ -444,10 +459,13 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     if(!snapshot.success||!receipt.domainHostname||snapshot.data.status!==receipt.status||snapshot.data.domainId!==receipt.domainId||
         snapshot.data.slug!==receipt.slug)throw new Error('Invalid mutation receipt');
     return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:snapshot.data.destinationUrl,
-      status:receipt.status,revision:receipt.revision,created_at:row.created_at},200,{title:snapshot.data.title,description:snapshot.data.description,isFavorite:snapshot.data.isFavorite,startsAt:snapshot.data.startsAt,expiresAt:snapshot.data.expiresAt});
+      status:receipt.status,revision:receipt.revision,created_at:row.created_at},200,{folderId:snapshot.data.folderId,tagIds:snapshot.data.tagIds,title:snapshot.data.title,description:snapshot.data.description,isFavorite:snapshot.data.isFavorite,startsAt:snapshot.data.startsAt,expiresAt:snapshot.data.expiresAt});
   };
 
-  app.patch(`${base}/links/:id`,async c=>{
+  const updateLink=async (c:Context<{Variables:ApiContext}>,tagsOnly:boolean)=>{
+    if (tagsOnly && new URL(c.req.url).search) {
+      return problem(c.get('requestId'),'invalid','unexpected_query');
+    }
     const requestId=c.get('requestId'),owner=c.get('owner');
     const actor=await principal(owner,'links:update');
     // An edit returns the original configuration receipt. Update permission
@@ -461,11 +479,21 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     if(revision===null)return problem(requestId,'stale','revision_mismatch');
     const idempotencyKey=c.req.header('idempotency-key')??'';
     if(!IDEMPOTENCY_KEY.test(idempotencyKey))return problem(requestId,'invalid','idempotency_key_required');
-    const input=updateInput.safeParse(await readBody(c.req.raw));
+    const scope={actorId:actor.id,idempotencyKey,accessOwner:owner,requestId};
+    const body=await readBody(c.req.raw);
+    if (tagsOnly) {
+      const input=replaceTagsInput.safeParse(body);
+      if(!input.success)return problem(requestId,'input','invalid_link');
+      const receipt=await core.replaceTags(scope,id.data,revision,input.data.tagIds);
+      return mutationResponse(requestId,owner,actor.id,'links:update','edit',receipt);
+    }
+    const input=updateInput.safeParse(body);
     if(!input.success)return problem(requestId,'input','invalid_link');
-    const receipt=await core.edit({actorId:actor.id,idempotencyKey,accessOwner:owner,requestId},id.data,revision,input.data);
+    const receipt=await core.edit(scope,id.data,revision,input.data);
     return mutationResponse(requestId,owner,actor.id,'links:update','edit',receipt);
-  });
+  };
+  app.patch(`${base}/links/:id`,c=>updateLink(c,false));
+  app.put(`${base}/links/:id/tags`,c=>updateLink(c,true));
 
   const transition=async(request:Request,requestId:string,owner:AccessOwner,rawId:string,op:'delete'|'restore'|'duplicate',version?:string)=>{
     const action=op==='delete'?'links:delete':op==='duplicate'?'links:create':'links:restore';

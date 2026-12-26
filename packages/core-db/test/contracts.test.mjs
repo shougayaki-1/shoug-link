@@ -148,6 +148,16 @@ test('staged migrations preserve existing identity, URL reservation and history 
   assert.deepEqual(savedState(db), beforeEffects);
   assert.deepEqual(counts(db), [1, 1, 2, 0, 0, 0]);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  applyMigration(db, '0004_principal_permissions.sql');
+  assert.deepEqual(savedState(db), beforeEffects);
+  applyMigration(db, '0005_classification.sql');
+  const upgraded = savedState(db);
+  assert.equal(upgraded.link.folder_id, null);
+  assert.deepEqual({...upgraded,link:{...upgraded.link}}, {
+    ...beforeEffects,link:{...beforeEffects.link,folder_id:null},
+  });
+  assert.deepEqual(db.prepare('SELECT * FROM link_tags').all(), []);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   const scope = actor('restore-after-upgrade', 'upgrade-owner');
   const restored = await links.transition(scope, 'restore', linkId, 2);
   assert.deepEqual(

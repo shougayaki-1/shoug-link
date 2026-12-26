@@ -15,8 +15,9 @@ const requireCurrentOwner = (owner: AccessOwner) => {if(!accessOwnerCurrent(owne
 const CURRENT_DB_EXPIRY = "CAST(strftime('%s','now') AS INTEGER) < ?";
 export type Scope = { actorId: string; idempotencyKey: string; requestId?: string };
 export type AdminCreateScope = Scope & { accessOwner: AccessOwner };
-export type EditLink = { startsAt?:string|null; expiresAt?:string|null; isFavorite?: boolean; destinationUrl?: string; title?: string; description?: string | null; status?: 'active' | 'paused' };
-export type CreateLink = { domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
+type Assignment = {folderId?:string|null; tagIds?:string[]};
+export type EditLink = Assignment & { startsAt?:string|null; expiresAt?:string|null; isFavorite?: boolean; destinationUrl?: string; title?: string; description?: string | null; status?: 'active' | 'paused' };
+export type CreateLink = Assignment & { domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
 type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: string; revision: number; status: 'active' | 'paused' | 'deleted'; updatedAt: number; domainHostname?: string };
 type Failure = 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
 export class CoreError extends Error {
@@ -25,6 +26,7 @@ export class CoreError extends Error {
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
 const DAY_MS = 86_400_000;
 const adminPermissions:Readonly<Record<string,string>>={
+  'admin-v1-set-tags':'links:update',
   'admin-v1-folder-create':'folders:create','admin-v1-tag-create':'tags:create',
   'admin-v1-duplicate':'links:create','admin-v1-version':'links:restore','admin-v1-create':'links:create','admin-v1-edit':'links:update','admin-v1-delete':'links:delete','admin-v1-restore':'links:restore',
 };
@@ -63,10 +65,27 @@ export function normalizeDestination(value: string) {
   return url.href;
 }
 
+const CLASSIFICATION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+function assignmentValues({folderId,tagIds}:Assignment) {
+  if (folderId!=null && (typeof folderId!=='string' || !CLASSIFICATION_ID.test(folderId))) {
+    throw new CoreError('invalid-classification');
+  }
+  if (tagIds!==undefined && (!Array.isArray(tagIds) || tagIds.length>50 ||
+      new Set(tagIds).size!==tagIds.length || tagIds.some(id=>typeof id!=='string'||!CLASSIFICATION_ID.test(id)))) {
+    throw new CoreError('invalid-classification');
+  }
+  // NULL means omitted. An explicit empty array replaces the current set.
+  const tags=tagIds===undefined ? null : JSON.stringify([...tagIds].sort());
+  return {folderId,tags,guard:[folderId??null,folderId??null,tags]};
+}
+const VALID_ASSIGNMENT = `(? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id=?))
+  AND NOT EXISTS (SELECT 1 FROM json_each(?) wanted WHERE NOT EXISTS (SELECT 1 FROM tags t WHERE t.id=wanted.value))`;
+const CURRENT_TAGS = `(SELECT json_group_array(tag_id) FROM
+  (SELECT tag_id FROM link_tags WHERE link_id=l.id ORDER BY tag_id))`;
 const SNAPSHOT = `json_object('destinationUrl',l.destination_url,'title',l.title,'description',l.description,'status',l.status,
  'redirectStatus',l.redirect_status,'isFavorite',l.is_favorite,'startsAt',l.starts_at,'expiresAt',l.expires_at,
  'fallbackUrl',l.fallback_url,'queryPolicy',l.query_policy,'domainId',p.domain_id,'slug',p.normalized_slug,
- 'primaryEnabled',p.enabled)`;
+ 'primaryEnabled',p.enabled,'folderId',l.folder_id,'tagIds',json(COALESCE(?,${CURRENT_TAGS})))`;
 
 function timestamp(value:string|null|undefined) {
   if (value==null) return value;
@@ -80,13 +99,13 @@ export class CoreLinks {
   private s(sql: string, ...args: Value[]) { return this.db.prepare(sql).bind(...args); }
   private first<T>(sql: string, ...args: Value[]) { return this.s(sql, ...args).first<T>(); }
 
-  private async replay<T = LinkResult>(scope: Scope | AdminCreateScope, operation: string, hash: string, now: number) {
+  private async replay<T = LinkResult>(scope: Scope | AdminCreateScope, operation: string, hash: string, now: number, needsRead=false) {
     const proof = 'accessOwner' in scope ? scope.accessOwner : undefined;
     const permission=adminPermissions[operation];
     if(proof){requireCurrentOwner(proof);if(!permission)throw new CoreError('forbidden');}
     const accessCondition = proof ? `AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)
-      ${operation !== 'admin-v1-create' ? "AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')" : ''}` : '';
+      ${needsRead || operation !== 'admin-v1-create' ? "AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')" : ''}` : '';
     const previous = await this.first<{request_hash: string; response_json: string}>(`SELECT i.request_hash,i.response_json FROM idempotency_keys i
       JOIN principals a ON a.id=i.principal_id AND a.enabled=1
       WHERE principal_id=? AND operation=? AND key=? AND expires_at>? ${accessCondition}`,
@@ -106,27 +125,40 @@ export class CoreLinks {
       scope.actorId, operation, scope.idempotencyKey, now);
   }
   private effects(scope: Scope, op: 'create' | 'edit' | 'delete' | 'restore', link: LinkResult, versionId: string, hash: string,
-    now: number, restoredFrom: number | null, idempotencyOperation: string = op, cleanupExpired=false) {
+    now: number, restoredFrom: number | null, idempotencyOperation: string = op, cleanupExpired=false, tags:string|null=null) {
     const event = 'link.' + op;
     const proof='accessOwner' in scope ? (scope as AdminCreateScope).accessOwner : undefined;
     // The final NOT NULL idempotency key is a transactional expiry fence. If
     // the signed assertion expires after the guarded mutation but before
     // completing its effects, a NULL key aborts the entire D1 batch. No
     // mutation anchor means no INSERT (and therefore no artificial error).
-    const effectKey=proof?`CASE WHEN ${CURRENT_DB_EXPIRY} THEN ? ELSE NULL END`:'?';
-    const keyArgs=proof?[proof.expiresAtSeconds,scope.idempotencyKey]:[scope.idempotencyKey];
+    // Only a newly inserted version may change tag relations. Keep retained
+    // rows' timestamps, and fail the batch if the actual set differs.
+    const tagWrites=tags===null ? [] : [
+      this.s(`DELETE FROM link_tags WHERE link_id=? AND EXISTS (SELECT 1 FROM link_versions WHERE id=?)
+        AND tag_id NOT IN (SELECT value FROM json_each(?))`,link.id,versionId,tags),
+      this.s(`INSERT INTO link_tags(link_id,tag_id,created_at)
+        SELECT ?,wanted.value,? FROM json_each(?) wanted
+        WHERE EXISTS (SELECT 1 FROM link_versions WHERE id=?)
+        AND NOT EXISTS (SELECT 1 FROM link_tags WHERE link_id=? AND tag_id=wanted.value)`,
+        link.id,now,tags,versionId,link.id),
+    ];
+    const tagsMatch=tags===null ? '' : ` AND (SELECT ${CURRENT_TAGS} FROM links l WHERE l.id=?)=?`;
+    const effectKey=proof?`CASE WHEN ${CURRENT_DB_EXPIRY}${tagsMatch} THEN ? ELSE NULL END`:'?';
+    const keyArgs=proof?[proof.expiresAtSeconds,...(tags===null?[]:[link.id,tags]),scope.idempotencyKey]:[scope.idempotencyKey];
     // link_versions is the per-batch anchor: if its guarded INSERT was a no-op, all effects are no-ops.
     return [
       this.s(`INSERT INTO link_versions(id,link_id,version,snapshot_json,schema_version,change_type,change_summary,actor_id,restored_from_version,created_at)
         SELECT ?,l.id,l.revision,${SNAPSHOT},1,?,?,?, ?,?
         FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 WHERE l.id=? AND changes()=1`,
-      versionId, op, event, scope.actorId, restoredFrom, now, link.id),
+      versionId, tags, op, event, scope.actorId, restoredFrom, now, link.id),
       this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,request_id,created_at)
         SELECT ?,?,?,?,'applied',?,? FROM link_versions WHERE id=?`, uuidV7(now), scope.actorId, event, link.id, scope.requestId ?? null, now, versionId),
       this.s(`INSERT INTO outbox_events(id,event_type,resource_id,payload_json,created_at)
         SELECT ?,?,?,json_object('schemaVersion',1,'linkId',?,'revision',?),? FROM link_versions WHERE id=?`, uuidV7(now), event, link.id, link.id, link.revision, now, versionId),
       ...(cleanupExpired ? [this.s(`DELETE FROM idempotency_keys WHERE principal_id=? AND operation=? AND key=? AND expires_at<=?
         AND EXISTS (SELECT 1 FROM link_versions WHERE id=?)`,scope.actorId,idempotencyOperation,scope.idempotencyKey,now,versionId)] : []),
+      ...tagWrites,
       this.s(`INSERT INTO idempotency_keys(principal_id,operation,key,request_hash,response_json,expires_at)
         SELECT ?,?,${effectKey},?,?,? FROM link_versions WHERE id=?`,
       scope.actorId, idempotencyOperation, ...keyArgs, hash, JSON.stringify(link), now+DAY_MS, versionId),
@@ -238,10 +270,16 @@ export class CoreLinks {
   private async reserve(scope: Scope | AdminCreateScope, incoming: CreateLink, source?: {id:string;revision:number}): Promise<LinkResult> {
     const now = Date.now();
     const proof = 'accessOwner' in scope ? scope.accessOwner : undefined;
+    const assignment=assignmentValues(incoming);
+    // A new link has no relations. An explicit [] has the same intent as omission.
+    const initialTags=assignment.tags==='[]' ? null : assignment.tags;
+    const needsRead=!!assignment.folderId || initialTags!==null;
+    if (!proof && needsRead) throw new CoreError('forbidden');
     const operation = source ? 'admin-v1-duplicate' : proof ? 'admin-v1-create' : 'create';
     if(proof)requireCurrentOwner(proof);
     const accessCondition = proof ? `AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
-      AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:create')` : '';
+      AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:create')
+      ${needsRead ? "AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')" : ''}` : '';
     const sourceGuard = source ? `AND EXISTS(SELECT 1 FROM links src JOIN public_urls p ON p.link_id=src.id
       WHERE src.id=? AND src.revision=? AND src.status<>'deleted' AND p.is_primary=1 AND p.enabled=1 AND p.domain_id=d.id)
       AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')` : '';
@@ -251,8 +289,10 @@ export class CoreLinks {
     const description = incoming.description ?? null;
     if (title.length > 512 || (description?.length ?? 0) > 4096) throw new CoreError('invalid-input');
     const customSlug = incoming.slug === undefined ? null : normalizeSlug(incoming.slug);
-    const hash = await this.digest(scope, source ? [source.id,source.revision] : [incoming.domainId,url,title,description,customSlug]);
-    const replay = await this.replay(scope, operation, hash, now);
+    const intent = [incoming.domainId,url,title,description,customSlug];
+    if (needsRead) intent.push('classification',assignment.folderId??null,assignment.tags??'[]');
+    const hash = await this.digest(scope, source ? [source.id,source.revision] : intent);
+    const replay = await this.replay(scope, operation, hash, now, needsRead);
     if (replay) return replay;
     const domain = await this.first<{id: string; hostname: string}>(`SELECT id,hostname FROM domains
       WHERE status='active' AND verified_at IS NOT NULL AND (CASE WHEN ? IS NULL THEN is_default=1 ELSE id=? END)`,
@@ -271,19 +311,23 @@ export class CoreLinks {
           // External creates clean expired idempotency only after a real
           // authorized mutation anchor, including when expiry falls mid-batch.
           ...(proof ? [] : [this.guardKey(scope, operation, now)]),
-          this.s(`INSERT INTO links(id,destination_url,title,description,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at)
-            SELECT ?,?,?,?,'active',302,0,'discard',1,?,? FROM domains d JOIN principals a ON a.id=? AND a.enabled=1
+          this.s(`INSERT INTO links(id,destination_url,title,description,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at,folder_id)
+            SELECT ?,?,?,?,'active',302,0,'discard',1,?,?,? FROM domains d JOIN principals a ON a.id=? AND a.enabled=1
             WHERE d.id=? AND d.hostname=? AND d.status='active' AND d.verified_at IS NOT NULL
-            AND (? IS NOT NULL OR d.is_default=1) AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?) ${accessCondition} ${sourceGuard}`,
-          link.id, url, title, description, now, now, scope.actorId, domain.id, domain.hostname, incoming.domainId ?? null, destinationHost, ...accessValues,...(source?[source.id,source.revision]:[])),
+            AND (? IS NOT NULL OR d.is_default=1) AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?) ${accessCondition} ${sourceGuard}
+            AND ${VALID_ASSIGNMENT}`,
+          link.id, url, title, description, now, now, assignment.folderId??null, scope.actorId, domain.id, domain.hostname, incoming.domainId ?? null, destinationHost, ...accessValues,...(source?[source.id,source.revision]:[]),...assignment.guard),
           this.s(`INSERT INTO public_urls(id,link_id,domain_id,normalized_slug,is_primary,enabled,created_at)
             SELECT ?,?,?,?,1,1,? WHERE changes()=1`,link.publicUrlId,link.id,link.domainId,slug,now),
-          ...this.effects(scope, 'create', link, uuidV7(now), hash, now, null, operation, !!proof),
-        ], proof?0:1, proof?[1,2,3,4,6]:[2,3,4,5,6]);
+          ...this.effects(scope, 'create', link, uuidV7(now), hash, now, null, operation, !!proof, initialTags),
+        ], proof?0:1, proof?[1,2,3,4,initialTags===null?6:8]:[2,3,4,5,6]);
         if(proof)requireCurrentOwner(proof);
         if (!changed) {
           if (proof && !await this.first(`SELECT 1 FROM principals a WHERE a.id=? AND a.enabled=1 ${accessCondition}`,
             scope.actorId, ...accessValues)) throw new CoreError('forbidden');
+          if (needsRead && !await this.first(`SELECT 1 WHERE ${VALID_ASSIGNMENT}`,...assignment.guard)) {
+            throw new CoreError('invalid-classification');
+          }
           if (source) {
             const won = await this.replay(scope,operation,hash,now);
             if (won) return won;
@@ -293,7 +337,7 @@ export class CoreLinks {
         }
         return link;
       } catch (error) {
-        const won = await this.replay(scope, operation, hash, now);
+        const won = await this.replay(scope, operation, hash, now, needsRead);
         if (won) return won;
         // Retry and classify only the reservation uniqueness constraint; unrelated provider errors propagate.
         if (!(error instanceof Error) || !error.message.includes('UNIQUE constraint failed: public_urls.domain_id, public_urls.normalized_slug')) throw error;
@@ -304,10 +348,18 @@ export class CoreLinks {
   }
 
   async edit(scope: AdminCreateScope, id: string, revision: number, incoming: EditLink, restoredFrom?: number): Promise<LinkResult> {
+    return this.updateSettings(scope,id,revision,incoming,restoredFrom===undefined?'admin-v1-edit':'admin-v1-version',restoredFrom);
+  }
+
+  async replaceTags(scope:AdminCreateScope,id:string,revision:number,tagIds:string[]):Promise<LinkResult> {
+    return this.updateSettings(scope,id,revision,{tagIds},'admin-v1-set-tags');
+  }
+
+  private async updateSettings(scope:AdminCreateScope,id:string,revision:number,incoming:EditLink,
+    operation:'admin-v1-edit'|'admin-v1-version'|'admin-v1-set-tags',restoredFrom?:number):Promise<LinkResult> {
     if (!Number.isSafeInteger(revision) || revision < 1 || revision === Number.MAX_SAFE_INTEGER ||
         (restoredFrom===undefined && Object.keys(incoming).length === 0)) throw new CoreError('invalid-input');
     const now=Date.now();
-    const operation=restoredFrom===undefined?'admin-v1-edit':'admin-v1-version';
     requireCurrentOwner(scope.accessOwner);
     const accessCondition=`a.id=? AND a.enabled=1 AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)
@@ -333,24 +385,31 @@ export class CoreLinks {
         if (!Number.isSafeInteger(value)||value<0||value>253402300799999) throw new CoreError('invalid-input');
         return new Date(value).toISOString();
       };
-      incoming={startsAt:fromSnapshot(snapshot.startsAt),expiresAt:fromSnapshot(snapshot.expiresAt),
+      // Pre-classification snapshots lack both keys. Preserve today's settings
+      // on restore, rather than interpreting missing data as a removal.
+      incoming={folderId:snapshot.folderId,tagIds:snapshot.tagIds,startsAt:fromSnapshot(snapshot.startsAt),expiresAt:fromSnapshot(snapshot.expiresAt),
         isFavorite:snapshot.isFavorite===1,destinationUrl:snapshot.destinationUrl,title:snapshot.title,description:snapshot.description,status:snapshot.status};
     }
     const destination=incoming.destinationUrl===undefined?undefined:normalizeDestination(incoming.destinationUrl);
     const title=restoredFrom===undefined?incoming.title?.trim():incoming.title;
     const description=incoming.description;
+    const assignment=assignmentValues(incoming);
     const favorite = incoming.isFavorite;
     const start=timestamp(incoming.startsAt);
     const end=timestamp(incoming.expiresAt);
     if (favorite !== undefined && typeof favorite !== 'boolean') throw new CoreError('invalid-input');
     if ((title?.length??0)>512 || (description?.length??0)>4096 ||
         (incoming.status!==undefined && incoming.status!=='active' && incoming.status!=='paused') ||
-        (destination===undefined && title===undefined && description===undefined && incoming.status===undefined && favorite===undefined && start===undefined && end===undefined)) throw new CoreError('invalid-input');
+        (destination===undefined && title===undefined && description===undefined && incoming.status===undefined && favorite===undefined && start===undefined && end===undefined &&
+          assignment.folderId===undefined && assignment.tags===null)) throw new CoreError('invalid-input');
     // Preserve absence versus explicit null, and hash the exact normalized intent.
     // Keep the original request hash for retries of pre-favorite edits.
     const intent = [id,revision,destination,title,description!==undefined,description,incoming.status];
     if (favorite !== undefined) intent.push(favorite);
     if (start!==undefined||end!==undefined) intent.push(start!==undefined,start,end!==undefined,end);
+    if (assignment.folderId!==undefined || assignment.tags!==null) {
+      intent.push('classification',assignment.folderId!==undefined,assignment.folderId,assignment.tags);
+    }
     const hash = await this.digest(scope, restoredFrom===undefined?intent:[id,revision,restoredFrom]);
     const replay=await this.replay(scope,operation,hash,now);
     if (replay) return replay;
@@ -380,16 +439,20 @@ export class CoreLinks {
       const changed=await this.execute([
         this.s(`UPDATE links SET destination_url=COALESCE(?,destination_url),title=COALESCE(?,title),
           description=CASE WHEN ?=1 THEN ? ELSE description END,is_favorite=COALESCE(?,is_favorite),
+          folder_id=CASE WHEN ?=1 THEN ? ELSE folder_id END,
           starts_at=?,expires_at=?,status=?,updated_at=?,revision=revision+1
           WHERE id=? AND revision=? AND status<>'deleted'
           AND EXISTS (SELECT 1 FROM principals a WHERE ${accessCondition})
           AND EXISTS (SELECT 1 FROM public_urls p JOIN domains d ON d.id=p.domain_id
             WHERE p.link_id=links.id AND p.id=? AND p.is_primary=1 AND p.enabled=1 AND p.deleted_at IS NULL
               AND d.id=? AND d.hostname=? AND (?='paused' OR (d.status='active' AND d.verified_at IS NOT NULL)))
-          AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?)`,destination??null,title??null,description!==undefined?1:0,
-          description??null,favorite === undefined ? null : Number(favorite),startsAt,expiresAt,link.status,now,id,revision,...accessValues,old.id,old.domain_id,old.hostname,link.status,host),
-        ...this.effects(scope,restoredFrom===undefined?'edit':'restore',link,uuidV7(now),hash,now,restoredFrom??null,operation,true),
-      ],0,[1,2,3,5]);
+          AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?)
+          AND ${VALID_ASSIGNMENT}`,destination??null,title??null,description!==undefined?1:0,
+          description??null,favorite === undefined ? null : Number(favorite),assignment.folderId===undefined?0:1,assignment.folderId??null,
+          startsAt,expiresAt,link.status,now,id,revision,...accessValues,old.id,old.domain_id,old.hostname,link.status,host,
+          ...assignment.guard),
+        ...this.effects(scope,restoredFrom===undefined?'edit':'restore',link,uuidV7(now),hash,now,restoredFrom??null,operation,true,assignment.tags),
+      ],0,[1,2,3,assignment.tags===null?5:7]);
       requireCurrentOwner(scope.accessOwner);
       if (!changed) {
         if (!await authorized()) throw new CoreError('forbidden');
@@ -399,6 +462,7 @@ export class CoreLinks {
         if (!latest) throw new CoreError('not-found');
         if (latest.revision!==revision) throw new CoreError('stale');
         if (latest.status==='deleted') throw new CoreError('not-editable');
+        if (!await this.first(`SELECT 1 WHERE ${VALID_ASSIGNMENT}`,...assignment.guard)) throw new CoreError('invalid-classification');
         throw new CoreError('ineligible');
       }
       return link;

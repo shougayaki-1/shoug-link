@@ -135,7 +135,7 @@ test('Structured provider and transaction failures do not expose raw exceptions'
 
 test('OpenAPI describes implemented history and CRUD and shares request schemas',()=>{
   assert.equal(openapi.openapi,'3.1.0');
-  assert.deepEqual(Object.keys(openapi.paths),['/folders','/tags','/links/{id}/versions','/links/{id}/versions/{version}','/links','/links/{id}','/links/{id}/versions/{version}/restore','/links/{id}/duplicate','/links/{id}/restore']);
+  assert.deepEqual(Object.keys(openapi.paths),['/folders','/tags','/links/{id}/versions','/links/{id}/versions/{version}','/links','/links/{id}','/links/{id}/tags','/links/{id}/versions/{version}/restore','/links/{id}/duplicate','/links/{id}/restore']);
   assert.deepEqual(Object.keys(openapi.paths['/links/{id}']),['get','patch','delete']);
   for(const operation of [openapi.paths['/links/{id}'].delete,openapi.paths['/links/{id}/restore'].post]){
     assert.ok(operation.parameters.some(p=>p.name==='If-Match'&&p.required));assert.ok(operation.parameters.some(p=>p.name==='Idempotency-Key'&&p.required));
@@ -532,7 +532,7 @@ test('history keyset remains stable across edits and exposes only approved setti
   assert.equal(detail.headers.get('cache-control'),'no-store');
   const {snapshot}=await detail.json();
   assert.equal(snapshot.title,'Previous');
-  assert.deepEqual(Object.keys(snapshot).sort(),['description','destinationUrl','domainId','expiresAt','isFavorite','slug','startsAt','status','title']);
+  assert.deepEqual(Object.keys(snapshot).sort(),['description','destinationUrl','domainId','expiresAt','folderId','isFavorite','slug','startsAt','status','tagIds','title']);
   assert.equal((await (await get(path+'/2')).json()).snapshot.title,'Current');
   for(const query of ['limit=0','limit=201','limit=2&limit=1','q=a','cursor='+nextCursor+'.1','cursor=bad.1']){
     assert.equal((await get(path+'?'+query)).status,400);

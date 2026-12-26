@@ -3,7 +3,7 @@ import {
   createFolderInput, createTagInput, folder, tag,
   folderPage, tagPage, pageQuery, type CreateLink, type UpdateLink, type ListQuery, type LinkBody, type DetailedLinkBody, type LinkPage,
   type LinkVersion, type LinkVersionPage, historyQuery, historyPage, historyDetail, versionSummary,
-  createInput, updateInput, listInput, linkId, link, detailedLink, linkPage,
+  replaceTagsInput, createInput, updateInput, listInput, linkId, link, detailedLink, linkPage,
 } from '@shoug-link/admin-contract/links';
 
 export {
@@ -79,7 +79,7 @@ async function readText(response: Response, limit: number) {
 
 type Operation = {
   resource?: 'folders'|'tags';
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   path: string;
   key?: string;
   body?: object;
@@ -178,8 +178,8 @@ export function createAdminClient(options: AdminOptions) {
     return { ...result.data, etag };
   }
 
-  async function change(method: 'PATCH' | 'DELETE' | 'POST', id: string, write: Write, body?: UpdateLink, version?:number): Promise<DetailedLink> {
-    const path = itemPath(id) + (version===undefined?'':'/versions/'+version) + (method === 'POST' ? '/restore' : '');
+  async function change(method: 'PATCH' | 'DELETE' | 'POST' | 'PUT', id: string, write: Write, body?: UpdateLink, version?:number): Promise<DetailedLink> {
+    const path = itemPath(id) + (version===undefined?'':'/versions/'+version) + (method==='PUT'?'/tags':method==='POST'?'/restore':'');
     const { data, etag } = await send({ method, path, body, key: write?.idempotencyKey, ifMatch: write?.ifMatch });
     const result = detailedLink.safeParse(data);
     if (!result.success || !safeLink(result.data) || result.data.id !== id || !etag || !strongTag.test(etag)) throw invalid();
@@ -281,6 +281,11 @@ export function createAdminClient(options: AdminOptions) {
       input(body.success && Object.values(body.data).some(value => value !== undefined) &&
         (body.data.destinationUrl === undefined || webUrl(body.data.destinationUrl)));
       return change('PATCH', id, write, body.data);
+    },
+    async replaceLinkTags(id:string, tagIds:string[], write:Write) {
+      const body=replaceTagsInput.safeParse({tagIds});
+      input(body.success);
+      return change('PUT',id,write,body.data);
     },
     deleteLink: (id: string, write: Write) => change('DELETE', id, write),
     restoreLinkVersion(id:string, version:number, write:Write) {

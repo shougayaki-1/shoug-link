@@ -1,7 +1,14 @@
 import { z } from 'zod';
 
 export const linkId = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+const tagSet = linkId.array().max(50).refine(ids=>new Set(ids).size===ids.length);
+export const replaceTagsInput = z.strictObject({tagIds:tagSet});
+const assignment = {
+  folderId:linkId.nullable().optional(),
+  tagIds:tagSet.optional(),
+};
 export const createInput = z.strictObject({
+  ...assignment,
   destinationUrl:z.string().min(1).max(4096),
   domainId:linkId.optional(),
   slug:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/i).optional(),
@@ -13,6 +20,7 @@ const period = {
   expiresAt: z.iso.datetime({precision:3}).nullable().optional(),
 };
 export const updateInput = z.strictObject({
+  ...assignment,
   ...period,
   isFavorite:z.boolean().optional(),
   destinationUrl:z.string().min(1).max(4096).optional(),
@@ -32,9 +40,10 @@ export const listInput = z.strictObject({
   status:z.enum(['active','paused','deleted']).optional(),domainId:linkId.optional(),
   cursor:z.string().min(1).max(140).optional(),
 });
-export const mutationSnapshot = z.object({...period,isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
+export const mutationSnapshot = z.object({...assignment,...period,isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
   title:z.string(),description:z.string().nullable(),domainId:linkId,slug:z.string()});
 export const link = z.strictObject({
+  ...assignment,
   id:linkId, shortUrl:z.url(), slug:z.string(), destinationUrl:z.url(),
   status:z.enum(['active','paused','deleted']), revision:z.number().int().positive(),
   createdAt:z.iso.datetime(),
@@ -72,7 +81,7 @@ export type VersionChange = {
 };
 
 const comparisonFields = [
-  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug', 'isFavorite', 'startsAt', 'expiresAt',
+  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug', 'isFavorite', 'startsAt', 'expiresAt', 'folderId', 'tagIds',
 ] as const satisfies readonly (keyof Snapshot)[];
 
 /** Compare the visible settings in the requested direction, independent of timeline order. */
@@ -84,6 +93,10 @@ export function compareLinkVersions(before: LinkVersion, after: LinkVersion): Ve
   for (const field of comparisonFields) {
     const previous = before.snapshot[field];
     const next = after.snapshot[field];
+    // Old snapshots omitted classification. Never show a missing field as a removal.
+    if ((field==='folderId'||field==='tagIds') && (previous===undefined || next===undefined)) continue;
+    if (Array.isArray(previous) && Array.isArray(next) &&
+        previous.length===next.length && previous.every(id=>next.includes(id))) continue;
     if (previous !== next) changes.push({ field, before: previous, after: next });
   }
   return changes;
