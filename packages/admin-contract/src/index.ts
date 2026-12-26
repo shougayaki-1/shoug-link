@@ -13,6 +13,8 @@ export type AdminError =
 
 const PROBLEM_MEDIA_TYPE = 'application/problem+json';
 
+export { isAccessToken as isAccessBearerToken } from './oauth.js';
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

@@ -1,3 +1,4 @@
+import '@shoug-link/admin-contract/no-eval';
 import { internalList } from './features/links/internal-list.ts';
 import { internalCreate } from './features/links/quick-create/internal.ts';
 import { createRoot } from 'react-dom/client';

@@ -10,6 +10,8 @@ export function stagingConfigs(account:string, database:string, name:string) {
     compatibility_date:'2026-02-05',
     workers_dev:false,
     preview_urls:false,
+    observability:{enabled:false},
+    logpush:false,
     send_metrics:false,
     d1_databases:[{binding:'CORE_DB',database_name:name,database_id:database}],
   };

@@ -1,9 +1,8 @@
 import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
-import { isAccessToken } from '@shoug-link/admin-contract/oauth';
 import {rulesInput,rulesView,rulesMatch,simulationInput,simulationResult,evaluateRules,
   type RulesInput,type RuleContext} from '@shoug-link/admin-contract/rules';
 export type {RuleContext, RulesInput, RulesView, DraftRule} from '@shoug-link/admin-contract/rules';
-import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
+import { decodeAdminError, isAccessBearerToken, type AdminError } from '@shoug-link/admin-contract';
 import {
   passwordStatus, setPasswordInput, type SetPasswordInput,
   resetUsageInput, setUsageInput, usageReceipt, usageView, type ResetUsageInput, type SetUsageInput,
@@ -131,7 +130,7 @@ export function createAdminClient(options: AdminOptions) {
           token = await accessToken();
         } while (generation !== started || refreshing);
 
-        if (!isAccessToken(token)) throw Error();
+        if (!isAccessBearerToken(token)) throw Error();
         headers.set('Authorization', 'Bearer ' + token);
       } catch {
         throw new AdminApiError({ kind: 'authentication' });

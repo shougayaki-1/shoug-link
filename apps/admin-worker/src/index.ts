@@ -1,18 +1,18 @@
+import '@shoug-link/admin-contract/no-eval';
 import { passwordKey, registerPasswordRoutes, type PasswordConfig } from './password.js';
 import { registerUsageRoutes } from './usage.js';
-import { isBearerAuthorization } from '@shoug-link/admin-contract/oauth';
 import { registerRules } from './rules.js';
 import { registerAliasRoutes } from './aliases.js';
 
 import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
 import { replaceTagsInput, createFolderInput, createTagInput, folder, tag, folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
-import { issueToken, validToken, webAssertion } from './web-session.js';
+import { issueToken, matchingWebCookie, validToken, webAssertion } from './web-session.js';
 import { Hono, type Context } from 'hono';
 import type { JWTVerifyGetKey } from 'jose';
 import { CoreError, CoreLinks, normalizeDestination, accessOwnerCurrent } from '@shoug-link/core-db';
 import type { AccessOwner, CoreD1, Statement } from '@shoug-link/core-db';
 import type { AdminProblem } from '@shoug-link/admin-contract';
-import { accessKeys, validAccessConfig, verifyOwnerAssertion } from './access.js';
+import { accessKeys, externalAssertion, validAccessConfig, verifyOwnerAssertion } from './access.js';
 import type { AccessConfig } from './access.js';
 import { versionSummary, createInput, storedSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
 import type { AnalyticsD1 } from '@shoug-link/analytics-db';
@@ -432,20 +432,13 @@ export function createExternalAdminApi(config: AdminConfig, db: AdminD1, getVeri
     if (!validAccessConfig(config)) return problem(requestId,'unavailable','access_not_configured');
     const request = c.req.raw;
     if (new URL(request.url).origin !== config.origin) return problem(requestId,'missing','not_found');
-    // This public contract is OAuth Bearer only; cookie + CSRF belongs to /internal/api.
-    if (request.headers.has('cookie') || request.headers.has('cf-access-client-id') ||
-      request.headers.has('cf-access-client-secret') || request.headers.get('sec-fetch-site') === 'cross-site' ||
-      (request.headers.has('origin') && request.headers.get('origin') !== config.origin)) {
-      return problem(requestId,'forbidden','external_client_only');
-    }
-    const bearer = request.headers.get('authorization') ?? '';
-    const assertion = request.headers.get('cf-access-jwt-assertion');
-    if (!isBearerAuthorization(bearer) || !assertion) {
-      return problem(requestId,'auth','access_required');
+    const admission = externalAssertion(request, config.origin);
+    if ('error' in admission) {
+      return problem(requestId, admission.error === 'external_client_only' ? 'forbidden' : 'auth', admission.error);
     }
     let owner: AccessOwner | null;
     try {
-      owner = await verifyOwnerAssertion(assertion,config,getVerificationKey ?? accessKeys(config.issuer));
+      owner = await verifyOwnerAssertion(admission.assertion,config,getVerificationKey ?? accessKeys(config.issuer));
     } catch { return problem(requestId,'unavailable','access_verification_unavailable'); }
     if (!owner||!accessOwnerCurrent(owner)) return problem(requestId,'auth','access_required');
     c.set('owner',owner);
@@ -632,13 +625,67 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string,r
   app.post(`${base}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 }
 
-type WorkerEnv = { PASSWORD_PROTECTION_ENABLED?:string; PASSWORD_INTENT_SECRET?:string; REDIRECT_RULES_ENABLED?:string; STRICT_LIMITS_ENABLED?:string; ANALYTICS_API_ENABLED?:string; ANALYTICS_DB?:AnalyticsD1; WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
+type WorkerEnv = {
+  STAGING_IDENTITY_CHECK_ENABLED?: string;
+  PASSWORD_PROTECTION_ENABLED?: string; PASSWORD_INTENT_SECRET?: string;
+  REDIRECT_RULES_ENABLED?: string; STRICT_LIMITS_ENABLED?: string;
+  ANALYTICS_API_ENABLED?: string; ANALYTICS_DB?: AnalyticsD1;
+  WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
   ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string; ACCESS_OWNER_SUBJECT?: string };
 type WorkerContext = { access?: { aud?: string } };
+
+const stagingOrigin = 'https://link-dev.shoug.org';
+const webCheck = '/internal/api/identity-check';
+const externalCheck = API + '/identity-check';
+export const stagingDocument = '/identity-check';
+
+// This endpoint establishes only the preconfigured owner's identity. It never
+// issues credentials, grants permissions, registers an owner or enters the DB router.
+async function identityCheck(request: Request, url: URL, env: WorkerEnv, ctx?: WorkerContext) {
+  const empty = (status: number) => new Response(null, { status, headers: safeHeaders });
+  const host = request.headers.get('host');
+  if (env.STAGING_IDENTITY_CHECK_ENABLED !== 'true' || env.ADMIN_API_ENABLED !== 'false' ||
+      env.WEB_API_ENABLED !== 'false' || env.ADMIN_ORIGIN !== stagingOrigin ||
+      request.method !== 'GET' || url.href !== stagingOrigin + url.pathname ||
+      (host !== null && host.toLowerCase() !== url.hostname)) return empty(404);
+  const { ACCESS_ISSUER: issuer, ACCESS_OWNER_SUBJECT: ownerSubject,
+    ACCESS_AUDIENCE: externalAudience, WEB_ACCESS_AUDIENCE: webAudience } = env;
+  if (!issuer || !ownerSubject || !externalAudience || !webAudience || externalAudience === webAudience) {
+    return empty(503);
+  }
+  const externalConfig = { origin: stagingOrigin, issuer, ownerSubject, audience: externalAudience };
+  const webConfig = { ...externalConfig, audience: webAudience };
+  if (!validAccessConfig(externalConfig) || !validAccessConfig(webConfig)) return empty(503);
+  const document = url.pathname === stagingDocument;
+  const config = url.pathname === externalCheck ? externalConfig : webConfig;
+  if (ctx?.access?.aud !== config.audience) return empty(401);
+  // A top-level navigation cannot set the Web API's custom header. Keep this
+  // static receipt separate from the API checks and never return any claims.
+  if (document && (request.headers.get('sec-fetch-mode') !== 'navigate' ||
+      request.headers.get('sec-fetch-dest') !== 'document' ||
+      (request.headers.has('origin') && request.headers.get('origin') !== stagingOrigin))) return empty(403);
+  const admission = document ? {assertion:matchingWebCookie(request)}
+    : url.pathname === webCheck ? {assertion:webAssertion(request, stagingOrigin)} : externalAssertion(request, stagingOrigin);
+  if ('error' in admission || !admission.assertion) return empty(401);
+  try {
+    const owner = await verifyOwnerAssertion(admission.assertion, config, accessKeys(issuer));
+    if (!owner || !accessOwnerCurrent(owner)) return empty(401);
+    if (!document) return empty(204);
+    return new Response('Stagingの本人確認が完了しました。管理機能はまだ無効です。', {
+      headers:{...safeHeaders, 'Content-Type':'text/plain; charset=utf-8',
+        'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"},
+    });
+  } catch {
+    return empty(503);
+  }
+}
+
 export default {
   fetch(request: Request, env: WorkerEnv, ctx?: WorkerContext): Response | Promise<Response> {
+    const url = new URL(request.url);
+    if ([webCheck, externalCheck, stagingDocument].includes(url.pathname)) return identityCheck(request, url, env, ctx);
     const analytics=env.ANALYTICS_API_ENABLED==='true' ? env.ANALYTICS_DB : undefined;
-    if (new URL(request.url).pathname.startsWith('/internal/api/')) {
+    if (url.pathname.startsWith('/internal/api/')) {
       if (env.WEB_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
           !env.ACCESS_OWNER_SUBJECT || !env.WEB_CSRF_SECRET || !env.WEB_ACCESS_AUDIENCE ||
           !env.ACCESS_AUDIENCE || env.WEB_ACCESS_AUDIENCE === env.ACCESS_AUDIENCE) {

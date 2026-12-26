@@ -16,6 +16,8 @@ test('Staging requires explicit existing D1 identifiers and has no public entry 
     assert.deepEqual(config.d1_databases,[{binding:'CORE_DB',database_name:name,database_id:database}]);
     assert.equal(config.workers_dev,false);
     assert.equal(config.preview_urls,false);
+    assert.equal(config.observability.enabled,false);
+    assert.equal(config.logpush,false);
     for(const field of ['route','routes','assets','triggers','services']) assert.equal(field in config,false);
   }
   assert.equal(configs.admin.vars.ADMIN_API_ENABLED,'false');

@@ -10,6 +10,25 @@ const link = { id, ...values, shortUrl: 'https://short.test/abc', slug: 'abc',
   revision: 1, createdAt: new Date(0).toISOString(), status: 'active' };
 const isFailure = kind => error => error instanceof AdminApiError && error.failure.kind === kind;
 
+test('forwards one opaque Managed OAuth token verbatim and rejects malformed credentials before transport', async () => {
+  let token = 'oauth:synthetic_+/-~=';
+  let sends = 0;
+  const api = createAdminClient({
+    origin, accessToken: async () => token,
+    async transport(request) {
+      sends++;
+      assert.equal(request.headers.get('Authorization'), 'Bearer oauth:synthetic_+/-~=');
+      return Response.json(link, {headers:{ETag:'"v1"'}});
+    },
+  });
+  assert.equal((await api.getLink(id)).id, id);
+  for (token of ['oauth:', 'other:abc', 'oauth:abc:xyz', 'a=b', 'oauth:abc, xyz', 'a\r\nX-Test: 1',
+    'oauth:'+'a'.repeat(8187), 'oauth: abc', 'a\n']) {
+    await assert.rejects(api.getLink(id), isFailure('authentication'));
+  }
+  assert.equal(sends, 1);
+});
+
 test('rejects unsafe origins, paths, malformed operations before obtaining credentials', async () => {
   let reads = 0;
   const guard = { ...defaults, accessToken: async () => { reads++; return ''; } };
