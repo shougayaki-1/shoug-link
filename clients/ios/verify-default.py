@@ -1,0 +1,36 @@
+"""Check an unsigned, unconfigured build without opening the app or Keychain."""
+import json
+import plistlib
+import sys
+from pathlib import Path
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def info(bundle):
+    data = plistlib.loads((bundle / "Info.plist").read_bytes())
+    require(not data["KeychainPrefix"], "Unexpected Keychain provisioning")
+    require(data["PublicOAuth"] and not any(data["PublicOAuth"].values()), "Unexpected OAuth configuration")
+    require(not (bundle / "embedded.mobileprovision").exists(), "Unexpected provisioning profile")
+    require(not (bundle / "_CodeSignature").exists(), "Expected an unsigned build")
+    return data
+
+
+app = Path(sys.argv[1])
+require(info(app)["CFBundleIdentifier"] == "org.shoug.link.staging", "Unexpected application ID")
+plugins = list((app / "PlugIns").glob("*.appex"))
+require(len(plugins) == 1, "Expected exactly one embedded extension")
+extension = info(plugins[0])["NSExtension"]
+require(extension["NSExtensionPointIdentifier"] == "com.apple.share-services", "Missing sharing entry point")
+require(extension["NSExtensionAttributes"]["NSExtensionActivationRule"] == {
+    "NSExtensionActivationSupportsWebURLWithMaxCount": 1
+}, "Share extension must take one web URL")
+data = json.loads((app / "Metadata.appintents" / "extract.actionsdata").read_text())
+require(set(data["actions"]) == {
+    "CopyShortLink", "CreateShortLink", "FindLinks", "GenerateQR", "GetShortLink", "OpenLinkManager"
+}, "Unexpected App Intents")
+require(all(entry["isAuthPolExplicit"] for entry in data["actions"].values()), "Missing explicit authentication policy")
+print("Unsigned default build checked. OAuth disabled, 1 Share Extension, 6 App Intents.")

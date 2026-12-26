@@ -1,0 +1,27 @@
+{
+  "name": "@shoug-link/browser-extension",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "wxt build -b chrome",
+    "build:edge": "wxt build -b edge",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node --test test/*.browser.mjs"
+  },
+  "dependencies": {
+    "@shoug-link/quick-links": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "uqr": "0.1.3"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "jsqr": "1.4.0",
+    "playwright": "1.61.1",
+    "vite": "8.4.6",
+    "wxt": "0.21.5"
+  }
+}

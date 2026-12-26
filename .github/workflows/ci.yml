@@ -29,3 +29,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm check
+      - name: Install Chromium for local browser tests
+        run: pnpm --filter @shoug-link/admin-web exec playwright install --with-deps chromium
+      - name: Exercise desktop and mobile web flows
+        run: pnpm --filter @shoug-link/admin-web test:browser
+      - name: Record build evidence for the tested checkout
+        run: pnpm build:evidence

@@ -1,0 +1,35 @@
+{
+  "name": "@shoug-link/admin-contract",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./analytics": {
+      "types": "./src/analytics.ts",
+      "default": "./dist/analytics.js"
+    },
+    "./health": {
+      "types": "./src/health.ts",
+      "default": "./dist/health.js"
+    },
+    "./links": {
+      "types": "./src/links.ts",
+      "default": "./dist/links.js"
+    },
+    "./rules": {
+      "types": "./src/rules.ts",
+      "default": "./dist/rules.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}

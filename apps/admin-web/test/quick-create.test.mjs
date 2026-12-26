@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parseDestination, parseShortUrl, requestIntent } from '../src/features/links/quick-create/model.ts';
+
+test('the pasted destination keeps its exact query and fragment after trimming', () => {
+  const link = 'https://target.test/a?order=first&order=last#part';
+  assert.equal(parseDestination(' ' + link + '\n'), link);
+  assert.equal(parseDestination('http://target.test/a'), 'http://target.test/a');
+});
+
+test('bad input is rejected before creating an operation key', () => {
+  for (const input of ['', '//target.test/', 'ftp://target.test/', 'https:///target.test/', 'https://',
+    'https://@target.test/', 'https://fixture:secret@target.test/', 'https://target.test/with space',
+    'https://target.test/a\nb', 'https://target.test\\foo', 'https://target.test/' + 'a'.repeat(4096)]) {
+    assert.equal(parseDestination(input), null, JSON.stringify(input.slice(0, 80)));
+  }
+});
+
+test('display accepts only canonical credential-free HTTPS short URLs', () => {
+  assert.equal(parseShortUrl('https://short.test/test-id'), 'https://short.test/test-id');
+  for (const input of ['https://short.test', 'https://SHORT.test/test-id', 'https://short.test.:443/test-id',
+    'https://short.test/test-id?session=fixture', 'https://short.test/test-id#private',
+    'https://short.test/test-id/', 'https://short.test/a/b', 'https://short.test/a%2Fb',
+    'https://user:example@short.test/test-id', 'https://short.test:8443/test-id',
+    'http://short.test/test-id', 'javascript:void(0)']) {
+    assert.equal(parseShortUrl(input), null, input);
+  }
+});
+
+test('retrying the same operation keeps the key and a different destination gets a new key', () => {
+  let keys = 0;
+  const nextKey = () => String(++keys);
+  const first = requestIntent('https://target.test/a', null, nextKey);
+  assert.equal(requestIntent('https://target.test/a', first, nextKey), first);
+  assert.deepEqual(requestIntent('https://target.test/b', first, nextKey), {
+    destinationUrl: 'https://target.test/b', idempotencyKey: '2',
+  });
+  assert.equal(keys, 2);
+});
+
+test('one-use choice belongs to the pending intent, including after a lost response', () => {
+  let keys = 0;
+  const nextKey = () => String(++keys);
+  const url = 'https://target.test/same';
+  const normal = requestIntent(url, null, nextKey);
+  const once = requestIntent(url, normal, nextKey, true);
+  assert.deepEqual(once, { destinationUrl: url, idempotencyKey: '2', oneUse: true });
+  assert.equal(requestIntent(url, once, nextKey, true), once);
+  assert.deepEqual(requestIntent(url, once, nextKey), { destinationUrl: url, idempotencyKey: '3' });
+});

@@ -1,0 +1,23 @@
+# 正式StagingのCore接続準備（#3・#8、2026-12-26）
+
+## マイグレーションの照合
+
+公開コミット e20da442 と 24fd733 の packages/core-db/migrations は同じ Git tree
+`1c0baea33b99dcdee2d53a4a6c3482325de50732`。0001〜0005 の差分は0件。
+リリース前に対象コミットと移行journalを照合し、適用済みの移行は再実行しない。
+実環境の受入記録は非公開で管理する。
+
+#3 の検証項目は隔離D1での同時予約、ゼロ行更新の副作用、100並行の上限、負荷・共有枠、復旧後の予約と使用数の整合。正式Coreで負荷試験や復元を行わない。
+
+## 非公開の設定生成
+
+固定依存で pnpm build 後、ローカルで照合済みの SL_STAGING_ACCOUNT_ID、SL_STAGING_CORE_ID、SL_STAGING_CORE_NAME を環境に設定して pnpm staging:prepare を実行。生成先は毎回新規の private/staging-*。admin.json と redirect.json はコミット対象外。生成処理は識別子の形式のみ検査するため、対象アカウントと既存Coreの一致は非公開の承認記録と照合する。生成物をリポジトリ外へ移動すると相対エントリが変わる。
+
+既存のローカルPoC用 Wrangler 4.63.0 で各ファイルを `wrangler deploy --dry-run --config <生成ファイル>` に渡し、合成IDで両バンドルと CORE_DB を確認。Admin APIとWeb APIは既定OFF。workers.dev・プレビューは無効。ルート、静的アセット、既存PoC、MCPへの割当は含まない。手順はここまでで停止。実配備、実Worker経由のDBアクセスは未実施。
+
+## 承認後に必要な構成
+
+1. 専用の shoug-link-admin-dev と shoug-link-redirect-dev を所有者の承認下で新規作成する。既存サービスと名前が衝突した場合は停止。作成後は各対象だけの Workers Editor を使用。既存D1へのバインドだけなら追加のD1 API権限は不要。Worker内部からはDB全体へアクセスできるため、Redirectは読取専用コードをレビューする。ドメイン接続の追加・変更には対象ゾーンの Workers Routes Write も必要。DNS・Access変更は別承認。[Workers権限](https://developers.cloudflare.com/workers/authorization/workers/) / [D1設定](https://developers.cloudflare.com/d1/get-started/)
+2. Admin は link-dev の外部 /api/v1 と内部 /internal/api で別々の本人限定Accessアプリを使用。ADMIN_ORIGIN、ACCESS_ISSUER、ACCESS_AUDIENCE、WEB_ACCESS_AUDIENCE、固定の ACCESS_OWNER_SUBJECT を照合。WEB_CSRF_SECRET は独立した32バイト乱数の小文字hexをSecretとして設定。Access経由の直接起動・署名・別audience拒否・Cookie一致・CSRF・失効を試験し、対象経路の ADMIN_API_ENABLED または WEB_API_ENABLED は個別承認下でのみ true にする。静的アセット併設では ctx.access が届かないので、同一オリジンのパス別ルーティングを先に実証する。[Accessの制約](https://developers.cloudflare.com/workers/configuration/cloudflare-access/#ctxaccess-limitations)
+3. 新規環境では別途承認の上で固定issuer・subjectに対応する有効ownerと必要な principal_permissions、検証済み s-dev のactiveかつ既定のdomainが必要。最小の作成・参照試験は links:create と links:read。編集、削除、復元、分類作成は各権限を追加。合成リンクのみでAdminから公開GET/HEAD、停止、再読込を確認。予約は恒久保持されるため試験用slugを事前決定する。
+4. #2・#29 は隔離MCPの試験記録を参照。固定subject、別audience、更新・失効、PKCEとresourceの実送信、証明書更新、隔離資源撤去を別途確認する。#8 は正式ホスト、信頼済み配備経路、監視・復旧・ロールバックと初回公開承認が残る。
