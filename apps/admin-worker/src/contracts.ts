@@ -76,7 +76,7 @@ export const openapi = {
     },delete:{operationId:'deleteLink',summary:'Logically delete a link while preserving its URL reservation',
       description:'No request body or query. Requires separate delete and read permissions.',parameters:transitionParams,responses:transitionResponses}},
     '/links/{id}/versions/{version}/restore':{post:{operationId:'restoreLinkVersion',summary:'Restore an earlier version as a new revision',
-      description:'Requires restore and read. Restores destination, title, description and status. No request body or query.',
+      description:'Requires restore and read. Restores destination, title, description, favorite and status. No request body or query.',
       parameters:[...transitionParams,{name:'version',in:'path',required:true,schema:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}}],
       responses:transitionResponses}},
     '/links/{id}/duplicate':{post:{operationId:'duplicateLink',summary:'Create a new link with a new random slug',
