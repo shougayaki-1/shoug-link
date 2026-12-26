@@ -577,3 +577,42 @@ test('history denies revoked reads and separates missing links from empty pages'
   await problem(await get(path+'/1'),403,'links_read_denied');
   assert.equal(db.prepare('SELECT count(*) n FROM link_versions').get().n,1);
 });
+
+test('admin writes immediately control public redirects on the same migrated Core database',async t=>{
+  const {default:redirect}=await import('../../redirect-worker/dist/index.js');
+  const {db,post,patch,changeState}=setup(t,{permissions:[
+    'links:create','links:read','links:update','links:delete','links:restore',
+  ]});
+  const CORE_DB={prepare(sql){
+    return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null;}};}};
+  }};
+  const created=await post({...secretFree,slug:'lifecycle'});
+  assert.equal(created.status,201);
+  const {id,shortUrl}=await created.json();
+  const check=async (status,location=null)=>{
+    for(const method of ['GET','HEAD']){
+      const response=await redirect.fetch(new Request(shortUrl+'?ignored=1',{method}),{CORE_DB});
+      assert.equal(response.status,status);
+      assert.equal(response.headers.get('Location'),location);
+      assert.match(response.headers.get('Cache-Control'),/no-store/);
+      if(method==='HEAD')assert.equal(await response.text(),'');
+    }
+  };
+  await check(302,secretFree.destinationUrl);
+  const paused=await patch(id,{status:'paused'},{'If-Match':created.headers.get('ETag')});
+  assert.equal(paused.status,200);
+  await check(410);
+  const destinationUrl='https://example.test/revised';
+  const active=await patch(id,{status:'active',destinationUrl},{
+    'If-Match':paused.headers.get('ETag'),'Idempotency-Key':'resume',
+  });
+  assert.equal(active.status,200);
+  await check(302,destinationUrl);
+  const deleted=await changeState(id,'delete',{'If-Match':active.headers.get('ETag')});
+  assert.equal(deleted.status,200);
+  await check(410);
+  await problem(await post({...secretFree,slug:'LIFECYCLE'},{'Idempotency-Key':'reuse'}),409,'slug_taken');
+  const restored=await changeState(id,'restore',{'If-Match':deleted.headers.get('ETag')});
+  assert.equal(restored.status,200);
+  await check(302,destinationUrl);
+});
