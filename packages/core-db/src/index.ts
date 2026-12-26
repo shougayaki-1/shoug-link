@@ -1,3 +1,6 @@
+import { SNAPSHOT_USAGE, USAGE_ANCHOR, USAGE_PERMITTED, usageChanges, usagePermissions, validUsageLimit,
+  type UsageChange, type UsageLimit } from './usage.js';
+export type { UsageChange, UsageLimit } from './usage.js';
 import { aliasPermissions, isPublicHostname, MAX_ALIASES, SNAPSHOT_ALIASES, type AliasChange } from './aliases.js';
 export type { AliasChange } from './aliases.js';
 
@@ -21,10 +24,11 @@ export type Scope = { actorId: string; idempotencyKey: string; requestId?: strin
 export type AdminCreateScope = Scope & { accessOwner: AccessOwner };
 type Assignment = {folderId?:string|null; tagIds?:string[]};
 export type EditLink = Assignment & { startsAt?:string|null; expiresAt?:string|null; isFavorite?: boolean; destinationUrl?: string; title?: string; description?: string | null; status?: 'active' | 'paused' };
-export type CreateLink = Assignment & { domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
+export type CreateLink = Assignment & { usageLimit?: UsageLimit; domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
 type LinkResult = { id: string; publicUrlId: string; domainId: string; slug: string; revision: number; status: 'active' | 'paused' | 'deleted'; updatedAt: number; domainHostname?: string };
+type UsageResult = LinkResult & { usageLimit: UsageLimit | null };
 type AliasResult = LinkResult & {domainHostname:string;createdAt:number;enabled:boolean;deletedAt:number|null};
-type Failure = 'classification-in-use' | 'alias-limit' | 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
+type Failure = 'classification-in-use' | 'usage-restricted' | 'usage-exhausted' | 'usage-changed' | 'alias-limit' | 'classification-taken' | 'invalid-classification' | 'invalid-input' | 'not-found' | 'ineligible' | 'slug-taken' | 'slug-exhausted' | 'stale' | 'idempotency-conflict' | 'forbidden' | 'not-editable' | 'auth-expired';
 export class CoreError extends Error {
   constructor(readonly code: Failure) { super(code); }
 }
@@ -32,6 +36,7 @@ const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
 const DAY_MS = 86_400_000;
 const adminPermissions:Readonly<Record<string,string>>={
   ...aliasPermissions,
+  ...usagePermissions,
   'admin-v1-set-tags':'links:update',
   'admin-v1-folder-update':'folders:update','admin-v1-folder-delete':'folders:delete',
   'admin-v1-tag-update':'tags:update','admin-v1-tag-delete':'tags:delete',
@@ -93,7 +98,7 @@ const CURRENT_TAGS = `(SELECT json_group_array(tag_id) FROM
 const SNAPSHOT = `json_object('destinationUrl',l.destination_url,'title',l.title,'description',l.description,'status',l.status,
  'redirectStatus',l.redirect_status,'isFavorite',l.is_favorite,'startsAt',l.starts_at,'expiresAt',l.expires_at,
  'fallbackUrl',l.fallback_url,'queryPolicy',l.query_policy,'domainId',p.domain_id,'slug',p.normalized_slug,
- 'primaryEnabled',p.enabled,'aliases',json(${SNAPSHOT_ALIASES}),'folderId',l.folder_id,'tagIds',json(COALESCE(?,${CURRENT_TAGS})))`;
+ 'primaryEnabled',p.enabled,'usageLimit',json(${SNAPSHOT_USAGE}),'aliases',json(${SNAPSHOT_ALIASES}),'folderId',l.folder_id,'tagIds',json(COALESCE(?,${CURRENT_TAGS})))`;
 
 function timestamp(value:string|null|undefined) {
   if (value==null) return value;
@@ -135,8 +140,8 @@ export class CoreLinks {
   }
   private effects(scope: Scope, op: 'create' | 'edit' | 'delete' | 'restore', link: LinkResult, versionId: string, hash: string,
     now: number, restoredFrom: number | null, idempotencyOperation: string = op, cleanupExpired=false, tags:string|null=null,
-    alias?:{action:AliasChange['action'];auditId:string;mutation:Statement}) {
-    const event = alias ? 'link.alias.'+alias.action : 'link.' + op;
+    attachment?:{event:string;auditId:string;mutation:Statement;retainUsage?:boolean}) {
+    const event = attachment?.event ?? 'link.' + op;
     const proof='accessOwner' in scope ? (scope as AdminCreateScope).accessOwner : undefined;
     // The final NOT NULL idempotency key is a transactional expiry fence. If
     // the signed assertion expires after the guarded mutation but before
@@ -156,21 +161,23 @@ export class CoreLinks {
     const tagsMatch=tags===null ? '' : ` AND (SELECT ${CURRENT_TAGS} FROM links l WHERE l.id=?)=?`;
     const effectKey=proof?`CASE WHEN ${CURRENT_DB_EXPIRY}${tagsMatch} THEN ? ELSE NULL END`:'?';
     const keyArgs=proof?[proof.expiresAtSeconds,...(tags===null?[]:[link.id,tags]),scope.idempotencyKey]:[scope.idempotencyKey];
-    // Alias writes need the new reservation in the snapshot. Use the audit ID
-    // as an earlier, per-batch anchor. If its guarded reservation is suppressed,
+    // Related writes need their new settings in the snapshot. Use the audit ID
+    // as an earlier, per-batch anchor. If its guarded mutation is suppressed,
     // the NOT NULL version ID aborts the batch, including the revision change.
-    const first=alias
-      ? this.s('UPDATE links SET revision=revision+1,updated_at=? WHERE id=? AND changes()=1',now,link.id)
+    const retain = attachment?.retainUsage
+      ? ',retained_usage_count=(SELECT used_count FROM link_usage_limits WHERE link_id=links.id)' : '';
+    const first=attachment
+      ? this.s(`UPDATE links SET revision=revision+1,updated_at=?${retain} WHERE id=? AND changes()=1`,now,link.id)
       : this.s(`INSERT INTO audit_logs(id,actor_id,action,resource_id,result,request_id,created_at)
           SELECT ?,?,?,?,'applied',?,? FROM link_versions WHERE id=?`,
           uuidV7(now),scope.actorId,event,link.id,scope.requestId??null,now,versionId);
     const version=this.s(`INSERT INTO link_versions(id,link_id,version,snapshot_json,schema_version,change_type,change_summary,actor_id,restored_from_version,created_at)
-      SELECT ${alias?'CASE WHEN changes()=1 AND l.revision=? THEN ? ELSE NULL END':'?'},l.id,l.revision,${SNAPSHOT},1,?,?,?, ?,?
+      SELECT ${attachment?'CASE WHEN changes()=1 AND l.revision=? THEN ? ELSE NULL END':'?'},l.id,l.revision,${SNAPSHOT},1,?,?,?, ?,?
       FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 WHERE l.id=?
-        AND ${alias?'EXISTS(SELECT 1 FROM audit_logs WHERE id=?)':'changes()=1'}`,
-      ...(alias?[link.revision]:[]),versionId,tags,op,event,scope.actorId,restoredFrom,now,link.id,...(alias?[alias.auditId]:[]));
+        AND ${attachment?'EXISTS(SELECT 1 FROM audit_logs WHERE id=?)':'changes()=1'}`,
+      ...(attachment?[link.revision]:[]),versionId,tags,op,event,scope.actorId,restoredFrom,now,link.id,...(attachment?[attachment.auditId]:[]));
     return [
-      ...(alias?[first,alias.mutation,version]:[version,first]),
+      ...(attachment?[first,attachment.mutation,version]:[version,first]),
       this.s(`INSERT INTO outbox_events(id,event_type,resource_id,payload_json,created_at)
         SELECT ?,?,?,json_object('schemaVersion',1,'linkId',?,'revision',?),? FROM link_versions WHERE id=?`, uuidV7(now), event, link.id, link.id, link.revision, now, versionId),
       ...(cleanupExpired ? [this.s(`DELETE FROM idempotency_keys WHERE principal_id=? AND operation=? AND key=? AND expires_at<=?
@@ -189,6 +196,80 @@ export class CoreLinks {
     if (changed !== 1 || expected.some(i => results[i]?.meta.changes !== 1)) throw new Error('Core D1 effect mismatch');
     return true;
   }
+  async changeUsageLimit(scope: AdminCreateScope, id: string, revision: number, change: UsageChange) {
+    const owner = scope.accessOwner;
+    requireCurrentOwner(owner);
+    if (!RESOURCE_ID.test(id) || !Number.isSafeInteger(revision) || revision < 1 || revision >= Number.MAX_SAFE_INTEGER ||
+      (change.action === 'put' && (!validUsageLimit(change.limit) ||
+        (change.confirmExhausted !== undefined && change.confirmExhausted !== true))) ||
+      (change.action === 'reset' && (change.confirmReset !== true ||
+        !Number.isSafeInteger(change.expectedUsedCount) || change.expectedUsedCount < 0))) {
+      throw new CoreError('invalid-input');
+    }
+    const now = Date.now();
+    const operation = 'admin-v1-usage-' + change.action;
+    const event = 'link.usage.' + change.action;
+    const requested = change.action === 'put' ? change.limit : null;
+    const confirmed = change.action === 'put' && change.confirmExhausted === true;
+    const expected = change.action === 'reset' ? change.expectedUsedCount : null;
+    const hash = await this.digest(scope, [id, revision, requested?.maxCount, requested?.requiresConfirmation, confirmed, expected]);
+    const replay = () => this.replay<UsageResult>(scope, operation, hash, now);
+    const previous = await replay();
+    if (previous) return previous;
+
+    const proof = [scope.actorId, owner.issuer, owner.subject, owner.expiresAtSeconds];
+    const read = () => this.first<{
+      id: string | null; revision: number; status: LinkResult['status']; domain_id: string;
+      normalized_slug: string; public_url_id: string; max_count: number | null; requires_confirmation: number | null;
+      used_count: number;
+    }>(`SELECT l.id,l.revision,l.status,p.domain_id,p.normalized_slug,p.id AS public_url_id,
+        u.max_count,u.requires_confirmation,COALESCE(u.used_count,l.retained_usage_count) AS used_count
+      FROM principals a LEFT JOIN links l ON l.id=?
+      LEFT JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1
+      LEFT JOIN link_usage_limits u ON u.link_id=l.id WHERE ${USAGE_PERMITTED}`, id, ...proof);
+    const classify = async (row: Awaited<ReturnType<typeof read>>): Promise<UsageResult> => {
+      const won = await replay();
+      if (won) return won;
+      if (!row) throw new CoreError('forbidden');
+      if (!row.id) throw new CoreError('not-found');
+      if (row.revision !== revision) throw new CoreError('stale');
+      if (row.status === 'deleted') throw new CoreError('not-editable');
+      if (!requested && row.max_count === null) throw new CoreError('not-found');
+      if (requested && requested.maxCount <= row.used_count && !confirmed) throw new CoreError('usage-exhausted');
+      if (expected !== null && expected !== row.used_count) throw new CoreError('usage-changed');
+      throw new CoreError('stale');
+    };
+    const row = await read();
+    if (!row?.id || row.revision !== revision || row.status === 'deleted' || !row.public_url_id ||
+      (!requested && row.max_count === null)) return classify(row);
+    const result: UsageResult = {
+      id, revision: revision + 1, status: row.status, publicUrlId: row.public_url_id,
+      domainId: row.domain_id, slug: row.normalized_slug, updatedAt: now,
+      usageLimit: change.action === 'reset'
+        ? { maxCount: row.max_count!, requiresConfirmation: row.requires_confirmation === 1 } : requested,
+    };
+    const auditId = uuidV7(now);
+    const args = requested ? [requested.maxCount, Number(requested.requiresConfirmation), now]
+      : change.action === 'reset' ? [now] : [];
+    const mutation = this.s(usageChanges[change.action], ...args, id, auditId);
+    try {
+      requireCurrentOwner(owner);
+      const changed = await this.execute([
+        this.s(USAGE_ANCHOR, auditId, scope.actorId, event, scope.requestId ?? null,
+          now, id, revision, ...proof, change.action, Number(confirmed), requested?.maxCount ?? null, expected),
+        ...this.effects(scope, 'edit', result, uuidV7(now), hash, now, null, operation, true, null,
+          { event, auditId, mutation, retainUsage: change.action === 'delete' }),
+      ], 0, [1, 2, 3, 4, 6]);
+      requireCurrentOwner(owner);
+      if (changed) return result;
+    } catch (error) {
+      const won = await replay();
+      if (won) return won;
+      throw error;
+    }
+    return classify(await read());
+  }
+
   async changeAlias(scope:AdminCreateScope,id:string,revision:number,change:AliasChange):Promise<AliasResult> {
     const owner=scope.accessOwner;
     requireCurrentOwner(owner);
@@ -260,7 +341,7 @@ export class CoreLinks {
           ${change.action==='create'?'AND '+room:''}`,
           auditId,scope.actorId,'link.alias.'+change.action,scope.requestId??null,now,id,revision,
           before.status,before.destination_url,...proof,result.domainId,result.domainHostname,Number(enabled),host),
-        ...this.effects(scope,'edit',result,uuidV7(now),hash,now,null,operation,true,null,{action:change.action,auditId,mutation}),
+        ...this.effects(scope,'edit',result,uuidV7(now),hash,now,null,operation,true,null,{event:'link.alias.'+change.action,auditId,mutation}),
       ],0,[1,2,3,4,6]);
       requireCurrentOwner(owner);
       if (changed) return result;
@@ -451,8 +532,9 @@ export class CoreLinks {
     const replay = await this.replay(scope,'admin-v1-duplicate',hash,Date.now());
     if (replay) return replay;
     const owner = scope.accessOwner;
-    const row = await this.first<{domainId:string;destinationUrl:string;title:string;description:string|null;revision:number;status:string}>(
-      `SELECT p.domain_id AS domainId,l.destination_url AS destinationUrl,l.title,l.description,l.revision,l.status
+    const row = await this.first<{domainId:string;destinationUrl:string;title:string;description:string|null;revision:number;status:string;limited:number}>(
+      `SELECT p.domain_id AS domainId,l.destination_url AS destinationUrl,l.title,l.description,l.revision,l.status,
+        EXISTS(SELECT 1 FROM link_usage_limits u WHERE u.link_id=l.id) AS limited
        FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1
        JOIN principals a ON a.id=? AND a.enabled=1 AND a.type='owner' AND a.external_issuer=? AND a.external_subject=?
        WHERE l.id=? AND ${CURRENT_DB_EXPIRY} AND EXISTS(SELECT 1 FROM principal_permissions g
@@ -460,6 +542,8 @@ export class CoreLinks {
     if (!row) throw new CoreError('not-found');
     if (row.revision!==revision) throw new CoreError('stale');
     if (row.status==='deleted') throw new CoreError('not-editable');
+    // Copying only the destination would publish an unrestricted copy.
+    if (row.limited) throw new CoreError('usage-restricted');
     return this.reserve(scope,{domainId:row.domainId,destinationUrl:row.destinationUrl,title:row.title,
       description:row.description??undefined},{id,revision});
   }
@@ -474,7 +558,9 @@ export class CoreLinks {
     const assignment=assignmentValues(incoming);
     // A new link has no relations. An explicit [] has the same intent as omission.
     const initialTags=assignment.tags==='[]' ? null : assignment.tags;
-    const needsRead=!!assignment.folderId || initialTags!==null;
+    const initialLimit = incoming.usageLimit;
+    if (initialLimit !== undefined && !validUsageLimit(initialLimit)) throw new CoreError('invalid-input');
+    const needsRead=!!assignment.folderId || initialTags!==null || !!initialLimit;
     if (!proof && needsRead) throw new CoreError('forbidden');
     const operation = source ? 'admin-v1-duplicate' : proof ? 'admin-v1-create' : 'create';
     if(proof)requireCurrentOwner(proof);
@@ -482,7 +568,8 @@ export class CoreLinks {
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:create')
       ${needsRead ? "AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')" : ''}` : '';
     const sourceGuard = source ? `AND EXISTS(SELECT 1 FROM links src JOIN public_urls p ON p.link_id=src.id
-      WHERE src.id=? AND src.revision=? AND src.status<>'deleted' AND p.is_primary=1 AND p.enabled=1 AND p.domain_id=d.id)
+      WHERE src.id=? AND src.revision=? AND src.status<>'deleted'
+        AND NOT EXISTS(SELECT 1 FROM link_usage_limits WHERE link_id=src.id) AND p.is_primary=1 AND p.enabled=1 AND p.domain_id=d.id)
       AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')` : '';
     const accessValues = proof ? [proof.issuer,proof.subject,proof.expiresAtSeconds] : [];
     const url = normalizeDestination(incoming.destinationUrl);
@@ -492,6 +579,7 @@ export class CoreLinks {
     const customSlug = incoming.slug === undefined ? null : normalizeSlug(incoming.slug);
     const intent = [incoming.domainId,url,title,description,customSlug];
     if (needsRead) intent.push('classification',assignment.folderId??null,assignment.tags??'[]');
+    if (initialLimit) intent.push('usage-limit', String(initialLimit.maxCount), String(initialLimit.requiresConfirmation));
     const hash = await this.digest(scope, source ? [source.id,source.revision] : intent);
     const replay = await this.replay(scope, operation, hash, now, needsRead);
     if (replay) return replay;
@@ -518,10 +606,17 @@ export class CoreLinks {
             AND (? IS NOT NULL OR d.is_default=1) AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?) ${accessCondition} ${sourceGuard}
             AND ${VALID_ASSIGNMENT}`,
           link.id, url, title, description, now, now, assignment.folderId??null, scope.actorId, domain.id, domain.hostname, incoming.domainId ?? null, destinationHost, ...accessValues,...(source?[source.id,source.revision]:[]),...assignment.guard),
+          // A restricted link must never exist publicly without its limit.
+          // The non-null reservation ID rolls back a suppressed counter insert.
+          ...(initialLimit ? [this.s(`INSERT INTO link_usage_limits(link_id,max_count,requires_confirmation,updated_at)
+            SELECT ?,?,?,? WHERE changes()=1`, link.id, initialLimit.maxCount, Number(initialLimit.requiresConfirmation), now)] : []),
           this.s(`INSERT INTO public_urls(id,link_id,domain_id,normalized_slug,is_primary,enabled,created_at)
-            SELECT ?,?,?,?,1,1,? WHERE changes()=1`,link.publicUrlId,link.id,link.domainId,slug,now),
+            SELECT CASE WHEN changes()=1 THEN ? ELSE NULL END,?,?,?,1,1,? FROM links WHERE id=?`,
+            link.publicUrlId,link.id,link.domainId,slug,now,link.id),
           ...this.effects(scope, 'create', link, uuidV7(now), hash, now, null, operation, !!proof, initialTags),
-        ], proof?0:1, proof?[1,2,3,4,initialTags===null?6:8]:[2,3,4,5,6]);
+        ], proof?0:1, proof
+          ? initialLimit ? [1,2,3,4,5,initialTags===null?7:9] : [1,2,3,4,initialTags===null?6:8]
+          : [2,3,4,5,6]);
         if(proof)requireCurrentOwner(proof);
         if (!changed) {
           if (proof && !await this.first(`SELECT 1 FROM principals a WHERE a.id=? AND a.enabled=1 ${accessCondition}`,

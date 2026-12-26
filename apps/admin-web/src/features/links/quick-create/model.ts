@@ -1,6 +1,6 @@
 // This is a UI adapter contract, not an HTTP wire schema. Production must
 // supply a verified same-origin Admin adapter after SL-006 is implemented.
-export type CreateInput = Readonly<{ destinationUrl: string; idempotencyKey: string }>;
+export type CreateInput = Readonly<{ destinationUrl: string; idempotencyKey: string; oneUse?: true }>;
 
 // A rejected response describes this call. It cannot settle an earlier
 // ambiguous attempt unless the adapter returns its confirmed created result.
@@ -42,9 +42,10 @@ export function requestIntent(
   destinationUrl: string,
   prior: CreateInput | null,
   nextKey: () => string,
+  oneUse = false,
 ): CreateInput {
-  if (prior?.destinationUrl === destinationUrl) return prior;
-  return { destinationUrl, idempotencyKey: nextKey() };
+  if (prior?.destinationUrl === destinationUrl && !!prior.oneUse === oneUse) return prior;
+  return { destinationUrl, idempotencyKey: nextKey(), ...(oneUse && { oneUse: true }) };
 }
 
 export const createErrors = {

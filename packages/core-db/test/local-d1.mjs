@@ -86,5 +86,26 @@ try {
   await remove();
   assert.deepEqual(await remove(),{id:tagId});
   assert.equal((await s("SELECT COUNT(*) n FROM audit_logs WHERE action IN ('folder.update','folder.delete','tag.delete')").first()).n,2);
-  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement','alias replay, status and tombstone','guarded catalog update and delete']}));
+  const once = { maxCount: 1, requiresConfirmation: true };
+  const limited = await repo.create(scope('protected'), { ...input, slug: 'once', usageLimit: once });
+  const set = { action: 'put', limit: once };
+  await s('UPDATE link_usage_limits SET used_count=1 WHERE link_id=?', limited.id).run();
+  const removeLimit = () => repo.changeUsageLimit(scope('remove'), limited.id, 1, { action: 'delete' });
+  const [released, again] = await Promise.all([removeLimit(), removeLimit()]);
+  assert.deepEqual(released, again);
+  assert.equal((await s('SELECT retained_usage_count FROM links WHERE id=?', limited.id).first()).retained_usage_count, 1);
+  await assert.rejects(repo.changeUsageLimit(scope('lower'), limited.id, 2, set), { code: 'usage-exhausted' });
+  const reapplied = await repo.changeUsageLimit(scope('restore-limit'), limited.id, 2, { ...set, confirmExhausted: true });
+  assert.equal(reapplied.revision, 3);
+  const usage = async () => (await s('SELECT used_count FROM link_usage_limits WHERE link_id=?', limited.id).first()).used_count;
+  assert.equal(await usage(), 1);
+  const reset = { action: 'reset', confirmReset: true, expectedUsedCount: 1 };
+  await assert.rejects(repo.changeUsageLimit(scope('stale-count'), limited.id, 3, { ...reset, expectedUsedCount: 0 }),
+    { code: 'usage-changed' });
+  const receipt = await repo.changeUsageLimit(scope('reset'), limited.id, 3, reset);
+  assert.equal(receipt.revision, 4);
+  assert.equal(await usage(), 0);
+  assert.deepEqual(JSON.parse((await s('SELECT snapshot_json FROM link_versions WHERE link_id=? AND version=4', limited.id).first())
+    .snapshot_json).usageLimit, once);
+  console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement','alias replay, status and tombstone','guarded catalog update and delete','atomic create, usage retention, reset and replay']}));
 } finally { await mf.dispose(); }

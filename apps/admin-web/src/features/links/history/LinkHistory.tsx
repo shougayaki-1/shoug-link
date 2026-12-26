@@ -10,7 +10,7 @@ import {
 
 const actions = { create: '作成', edit: '編集', delete: '削除', restore: '復元' };
 const fields = {
-  folderId:'フォルダ',tagIds:'タグ',
+  usageLimit:'利用上限',folderId:'フォルダ',tagIds:'タグ',
   startsAt:'開始日時',expiresAt:'終了日時',destinationUrl: 'リンク先URL', title: 'タイトル', description: '説明',
   status: '公開状態', domainId: 'ドメインID', slug: '短縮パス', isFavorite: 'お気に入り',
 };
@@ -24,6 +24,8 @@ function display(field: VersionChange['field'], value: VersionChange['before'], 
   if (Array.isArray(value)) return value.length
     ? value.map(id=>choices?.tags.find(tag=>tag.id===id)?.name ?? id).join('、') : '未設定';
   if (field==='folderId' && value) return choices?.folders.find(f=>f.id===value)?.name ?? String(value);
+  if (value && typeof value === 'object') return value.maxCount + ' 回' + (value.requiresConfirmation ? '（確認あり）' : '（確認なし）');
+  if (field === 'usageLimit' && value === null) return '無制限';
   if (typeof value === 'boolean') return value ? '登録済み' : '未登録';
   if (field === 'status') {
     if (value === 'active') return '公開中';
@@ -136,7 +138,9 @@ function Difference({ linkId, before, after, restore }: { linkId: string; before
     <Typography role="status" sx={{ fontWeight: 700 }}>
       {changes.length ? '変更された項目 ' + changes.length + ' 件' : '比較対象の設定に違いはありません。'}
     </Typography>
-    {restore && canRestore && after===restore.current && before<after && changes.length>0 &&
+    {changes.some(change => change.field === 'usageLimit') &&
+      <Typography variant="body2">履歴を復元しても、現在の利用上限と使用済み回数は変わりません。</Typography>}
+    {restore && canRestore && after===restore.current && before<after && changes.some(change => change.field !== 'usageLimit') &&
       <Button variant="outlined" onClick={()=>restore.onRestore(before)}>第{before}版に戻す</Button>}
     {classification && <Typography variant="body2">分類は現在の名称で表示します。名称を取得できない場合はIDを表示します。</Typography>}
     {changes.map(({ field, before: left, after: right }) => (
