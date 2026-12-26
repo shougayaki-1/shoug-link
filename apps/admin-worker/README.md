@@ -15,3 +15,7 @@
 残作業: TypeScript SDK、Cookie＋CSRF内部ルートとUIの接続、全一覧フィルタと詳細構成の拡張。リクエスト制限・実D1・隔離Access経路はリリース前に別途確認します。これは#6の完了ではありません。
 
 一次資料: [Access JWTの検証](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)、[D1のbatch](https://developers.cloudflare.com/d1/worker-api/d1-database/)、[Honoルートのテスト](https://hono.dev/docs/guides/testing)。
+
+### 変更履歴の参照（#10）
+
+外部APIの `GET /api/v1/links/:id/versions` は論理削除後も `links:read` で参照可能です。版番号の降順に変更種別、記録日時、復元元の版を返します。既定50件、limit 1〜200、次ページは同一リンクで nextCursor を cursor に渡します。個別の `GET /api/v1/links/:id/versions/:version` だけが snapshot を含み、V1の宛先、タイトル、説明、状態、ドメインID、slug に限定します。未知のスキーマ版は503。現在版の更新用ETagは履歴から取得できません。差分UI・過去版への復元・複製は別途実装します。
