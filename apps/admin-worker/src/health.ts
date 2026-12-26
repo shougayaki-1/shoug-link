@@ -1,5 +1,5 @@
 import type { Context, Hono } from 'hono';
-import { uuidV7 } from '@shoug-link/core-db';
+import { NO_CAPTURE_RESTRICTIONS, uuidV7 } from '@shoug-link/core-db';
 import { linkId, pageQuery } from '@shoug-link/admin-contract/links';
 import { checkReceipt, checksPage, healthPage, healthQuery, healthSummary } from '@shoug-link/admin-contract/health';
 import type { AdminD1, ApiContext } from './index.js';
@@ -20,7 +20,7 @@ type ReceiptRow={id:string|null;request_hash:string|null;response_json:string|nu
 type API=Context<{Variables:ApiContext}>;
 const now="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
 const permission="EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='health:check')";
-const eligible=`l.status='active' AND (l.starts_at IS NULL OR l.starts_at<=${now}) AND (l.expires_at IS NULL OR l.expires_at>${now})`;
+const eligible=`${NO_CAPTURE_RESTRICTIONS} AND l.status='active' AND (l.starts_at IS NULL OR l.starts_at<=${now}) AND (l.expires_at IS NULL OR l.expires_at>${now})`;
 const limited=`(SELECT count(*) FROM audit_logs WHERE actor_id=a.id AND action='health.check'
   AND created_at>${now}-60000)>=10`;
 const operation='admin-v1-health-check';
@@ -141,10 +141,10 @@ export function registerHealth(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:
     const result=await s(`WITH admitted AS (${admitted}), page AS (
       SELECT l.id AS linkId,p.normalized_slug AS slug,d.hostname AS domain,COALESCE(h.status,'unchecked') AS status,
         h.status_code AS statusCode,h.checked_at AS checkedAt,COALESCE(h.consecutive_failures,0) AS consecutiveFailures,
-        ${eligible} AS eligible,EXISTS(SELECT 1 FROM jobs j WHERE j.type='health' AND j.status IN ('queued','running')
+        ${eligible} AS eligible,${NO_CAPTURE_RESTRICTIONS} AND EXISTS(SELECT 1 FROM jobs j WHERE j.type='health' AND j.status IN ('queued','running')
           AND json_extract(j.payload_json,'$.linkId')=l.id AND json_extract(j.payload_json,'$.revision')=l.revision) AS pending
       FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 JOIN domains d ON d.id=p.domain_id
-      LEFT JOIN link_health h ON h.link_id=l.id AND h.target_key='primary' AND EXISTS(
+      LEFT JOIN link_health h ON h.link_id=l.id AND h.target_key='primary' AND ${NO_CAPTURE_RESTRICTIONS} AND EXISTS(
         SELECT 1 FROM link_versions v WHERE v.link_id=l.id AND v.version=h.source_revision
           AND json_extract(v.snapshot_json,'$.destinationUrl')=l.destination_url)
       WHERE l.status<>'deleted' AND EXISTS(SELECT 1 FROM admitted) AND ${id ? 'l.id=?' : 'l.id>?'}
