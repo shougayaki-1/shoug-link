@@ -1,3 +1,4 @@
+import { TextImport } from './features/links/TextImport.tsx';
 import { useState } from 'react';
 import { LinkList } from './features/links/list/LinkList.tsx';
 import type { ListLinks } from './features/links/list/model.ts';
@@ -80,7 +81,10 @@ export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
         display: 'grid', gap: 3, alignItems: 'start',
         gridTemplateColumns: listLinks ? { xs: 'minmax(0, 1fr)', md: 'minmax(0, 2fr) minmax(0, 3fr)' } : 'minmax(0, 1fr)',
       }}>
-        <QuickCreate createLink={create} writeClipboard={writeClipboard} />
+        <Box sx={{minWidth:0}}>
+          <QuickCreate createLink={create} writeClipboard={writeClipboard} />
+          {createLink && <TextImport createLink={createLink} onChange={()=>setGeneration(value=>value+1)} />}
+        </Box>
         {listLinks && <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard} />}
       </Container>
     </ThemeProvider>

@@ -236,6 +236,16 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     assert.notEqual(content.items[0].shortUrl,short);
     await search();
     await page.getByText('現在のページを保存（2件）').waitFor();
+    await page.getByText('URLをまとめて登録',{exact:true}).click();
+    await page.getByLabel('登録するURL').fill('https://one.test\nhttps://ONE.test/\ninvalid\nhttps://two.test/');
+    await page.getByText('登録内容を確認',{exact:true}).click();
+    await page.getByText(/2行目・入力内で重複/).waitFor();
+    await page.getByText(/3行目・無効/).waitFor();
+    const count=()=>db.prepare('SELECT count(*) n FROM links').get().n;
+    const prior=count();
+    await page.getByRole('button',{name:'2件を公開登録'}).click();
+    await page.getByText(/処理が完了しました/).waitFor();
+    assert.equal(count(),prior+2);
     assert.deepEqual(unexpected,[]);
     await context.close();
   }

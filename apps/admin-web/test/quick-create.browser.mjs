@@ -233,6 +233,21 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     assert.equal(keys[0],keys[1]);
   });
 
+  await t.test('text import reuses ambiguous keys and skips completed rows',async sub=>{
+    const page=await pageFor(sub,{viewport:{width:320,height:800}},'interleaved');
+    await page.getByText('URLをまとめて登録',{exact:true}).click();
+    await page.getByLabel('登録するURL').fill('https://one.test/\nhttps://two.test/');
+    await page.getByText('登録内容を確認',{exact:true}).click();
+    await page.getByText('2件を公開登録',{exact:true}).click();
+    for (let i=0;i<2;i++) await page.getByRole('button',{name:'残りを再試行'}).click();
+    await page.getByText(/処理が完了しました/).waitFor();
+    const calls=await page.evaluate(()=>window.quickCreateFixture.calls);
+    assert.equal(calls.length,4);
+    assert.deepEqual(calls[0],calls[1]);
+    assert.deepEqual(calls[0],calls[2]);
+    assert.notEqual(calls[0].idempotencyKey,calls[3].idempotencyKey);
+  });
+
   await t.test('offline input stays in memory until explicit online submission', async sub => {
     const page = await pageFor(sub, devices['iPhone 13']);
     const input = page.getByRole('textbox', { name: 'リンク先URL' });
