@@ -23,3 +23,21 @@ const paused = await api.updateLink(current.id, { status: 'paused' }, {
 ## ローカル検証
 
 Node 24.12.0 / pnpm 10.34.10 の `pnpm check`。合成鍵の署名を検証する Hono とインメモリー SQLite で作成・再送・取得・更新・検索・古い版の拒否・削除・復元を確認。SDK 単体では認証更新の共有・失敗、異常応答、入力拒否も確認します。実 Access、OAuth 更新、リモート D1 は未検証で、公開ルートは有効にしません。
+
+## 変更履歴と比較（#10）
+
+`listLinkVersions(id, { limit, cursor })` は新しい版から順にメタデータだけを返します。続きは同じリンクの `nextCursor` を渡してください。比較する版の設定は個別に読み込みます。
+
+```ts
+import { compareLinkVersions } from '@shoug-link/admin-sdk';
+
+const [before, after] = await Promise.all([
+  api.getLinkVersion(id, previousVersion),
+  api.getLinkVersion(id, selectedVersion),
+]);
+const changes = compareLinkVersions(before, after);
+```
+
+比較は引数の順に `{ field, before, after }` を返し、値が同じ項目を省きます。別のリンクの版同士は拒否します。比較対象は宛先、タイトル、説明、状態、ドメイン ID、slug です。パスワード、消費回数、分析値は比較しません。URL を含む差分は未信頼の機密データとして扱い、ログや永続キャッシュには保存しないでください。比較自体は読み取り専用です。論理削除の復元と任意の過去版への復元は別操作です。
+
+合成署名と SQLite による往復試験で 4 版を 2 ページに分け、作成時と復元後の差分を検証します。詳細応答の版違い、別リンク、未知フィールド、説明の null と空文字、存在しない版は回帰試験の対象です。

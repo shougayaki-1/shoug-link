@@ -618,7 +618,7 @@ test('admin writes immediately control public redirects on the same migrated Cor
 });
 
 test('SDK round trip through signed Access assertion, Hono, and Core transactions', async t => {
-  const { createAdminClient } = await import('@shoug-link/admin-sdk');
+  const { createAdminClient, compareLinkVersions } = await import('@shoug-link/admin-sdk');
   const { app } = setup(t, { permissions: ['links:read', 'links:create', 'links:update', 'links:delete', 'links:restore'] });
   const api = createAdminClient({
     origin: config.origin,
@@ -646,4 +646,17 @@ test('SDK round trip through signed Access assertion, Hono, and Core transaction
   assert.equal(restored.status, 'paused');
   assert.equal(restored.shortUrl, created.shortUrl);
   assert.equal(restored.revision, 4);
+
+  const recent = await api.listLinkVersions(id, { limit: 2 });
+  assert.deepEqual(recent.items.map(v => v.version), [4, 3]);
+  const older = await api.listLinkVersions(id, { cursor: recent.nextCursor });
+  assert.deepEqual(older.items.map(v => v.version), [2, 1]);
+  assert.equal(older.nextCursor, null);
+  const original = await api.getLinkVersion(id, 1);
+  const current = await api.getLinkVersion(id, 4);
+  assert.deepEqual(compareLinkVersions(original, current), [
+    { field: 'title', before: '', after: changed.title },
+    { field: 'status', before: 'active', after: 'paused' },
+  ]);
+  await assert.rejects(api.getLinkVersion(id, 5), e => e.failure.status === 404);
 });

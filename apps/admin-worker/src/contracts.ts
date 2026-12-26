@@ -1,19 +1,11 @@
 import { z } from 'zod';
-import { mutationSnapshot, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
-export { linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
+import { historyPage, historyDetail, linkId, createInput, updateInput, link, detailedLink, linkPage } from '@shoug-link/admin-contract/links';
+export { versionSummary, linkId, createInput, updateInput, listInput, mutationSnapshot } from '@shoug-link/admin-contract/links';
 
 const problem = z.strictObject({
   type:z.string(), title:z.string(), status:z.number().int(), code:z.string(), detail:z.string(), requestId:z.uuid(),
 });
 
-export const versionSummary = z.strictObject({
-  version:z.number().int().positive(),
-  changeType:z.enum(['create','edit','delete','restore']),
-  createdAt:z.iso.datetime(),
-  restoredFromVersion:z.number().int().positive().nullable(),
-});
-const historyPage = z.strictObject({items:versionSummary.array().max(200),nextCursor:z.string().nullable()});
-const historyDetail = versionSummary.extend({snapshot:mutationSnapshot});
 const json = (schema: z.ZodType) => ({'application/json':{schema:z.toJSONSchema(schema, {target:'draft-2020-12'})}});
 const failure = (description: string) => ({description, content:{'application/problem+json':{
   schema:z.toJSONSchema(problem, {target:'draft-2020-12'}),

@@ -103,3 +103,49 @@ test('failed concurrent refresh rejects both requests and subsequent login can r
   valid = true;
   assert.deepEqual(await api.listLinks(), { items: [], nextCursor: null });
 });
+
+const summary = { version: 1, changeType: 'create', createdAt: link.createdAt, restoredFromVersion: null };
+const snapshot = { ...values, title: '', description: null, domainId: id, slug: 'abc', status: 'active' };
+
+test('version paths and filters reject invalid input before credential access', async () => {
+  let reads = 0;
+  const api = createAdminClient({ ...defaults, accessToken: async () => { reads++; return ''; } });
+  for (const version of [0, -1, 1.5, '1/restore', Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(api.getLinkVersion(id, version), isFailure('invalid-input'));
+  }
+  await assert.rejects(api.getLinkVersion('../', 1), isFailure('invalid-input'));
+  for (const query of [{ limit: 0 }, { limit: 201 }, { cursor: '' }, { q: 'private' }]) {
+    await assert.rejects(api.listLinkVersions(id, query), isFailure('invalid-input'));
+  }
+  assert.equal(reads, 0);
+});
+
+test('timeline refuses snapshots, non-descending versions and invalid continuation', async () => {
+  for (const page of [
+    { items: [{ ...summary, snapshot }], nextCursor: null },
+    { items: [summary, summary], nextCursor: null },
+    { items: [summary, { ...summary, version: 2 }], nextCursor: null },
+    { items: [summary], nextCursor: 'same' },
+    { items: [], nextCursor: 'more' },
+  ]) {
+    const api = createAdminClient({ ...defaults, transport: async () => Response.json(page) });
+    await assert.rejects(api.listLinkVersions(id, { cursor: 'same' }), isFailure('invalid-response'));
+  }
+});
+
+test('snapshot rejects wrong version and invalid URLs; secret fields never reach comparison', async () => {
+  const { compareLinkVersions } = await import('../dist/index.js');
+  const api = createAdminClient({ ...defaults, transport: async () =>
+    Response.json({ ...summary, snapshot: { ...snapshot, passwordHash: 'synthetic', usedCount: 3 } }) });
+  await assert.rejects(api.getLinkVersion(id, 2), isFailure('invalid-response'));
+  const before = await api.getLinkVersion(id, 1);
+  assert.deepEqual(before, { linkId: id, ...summary, snapshot });
+  const malformed = createAdminClient({ ...defaults, transport: async () =>
+    Response.json({ ...summary, snapshot: { ...snapshot, destinationUrl: 'javascript:void(0)' } }) });
+  await assert.rejects(malformed.getLinkVersion(id, 1), isFailure('invalid-response'));
+  const after = { ...before, version: 2, snapshot: { ...snapshot, description: '', usedCount: 9, analytics: {} } };
+  assert.deepEqual(compareLinkVersions(before, after), [{ field: 'description', before: null, after: '' }]);
+  assert.deepEqual(compareLinkVersions(after, before), [{ field: 'description', before: '', after: null }]);
+  assert.deepEqual(compareLinkVersions(before, before), []);
+  assert.throws(() => compareLinkVersions(before, { ...after, linkId: id.slice(0, -1) + '2' }), TypeError);
+});

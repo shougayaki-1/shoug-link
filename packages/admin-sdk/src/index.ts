@@ -1,11 +1,16 @@
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
 import {
   type CreateLink, type UpdateLink, type ListQuery, type LinkBody, type DetailedLinkBody, type LinkPage,
+  type LinkVersion, type LinkVersionPage, historyQuery, historyPage, historyDetail, versionSummary,
   createInput, updateInput, listInput, linkId, link, detailedLink, linkPage,
 } from '@shoug-link/admin-contract/links';
 
+export {
+  compareLinkVersions, type LinkVersion, type LinkVersionSummary, type LinkVersionPage, type VersionChange,
+} from '@shoug-link/admin-contract/links';
 export type { CreateLink, UpdateLink, LinkPage };
 export type ListLinks = Omit<ListQuery, 'limit'> & { limit?: number };
+export type ListLinkVersions = Pick<ListLinks, 'limit' | 'cursor'>;
 export type Link = LinkBody & { etag: string };
 export type DetailedLink = DetailedLinkBody & { etag: string };
 export type Write = { idempotencyKey: string; ifMatch: string };
@@ -171,6 +176,34 @@ export function createAdminClient(options: AdminOptions) {
   }
 
   return {
+    async listLinkVersions(id: string, filters: ListLinkVersions = {}): Promise<LinkVersionPage> {
+      const path = itemPath(id) + '/versions';
+      const query = historyQuery.safeParse({ ...filters,
+        limit: filters.limit === undefined ? undefined : String(filters.limit) });
+      input(query.success);
+      const params = new URLSearchParams();
+      if (query.data.limit) params.set('limit', query.data.limit);
+      if (query.data.cursor) params.set('cursor', query.data.cursor);
+      const { data } = await send({ method: 'GET', path: path + (params.size ? '?' + params : '') });
+      const result = historyPage.safeParse(data);
+      if (!result.success) throw invalid();
+      const { items, nextCursor } = result.data;
+      if (items.length > Number(query.data.limit ?? 50) ||
+          items.some((item, index) => index > 0 && item.version >= items[index - 1]!.version) ||
+          (nextCursor !== null && (!items.length || nextCursor === query.data.cursor ||
+            !historyQuery.shape.cursor.safeParse(nextCursor).success))) throw invalid();
+      return result.data;
+    },
+    async getLinkVersion(id: string, version: number): Promise<LinkVersion> {
+      input(versionSummary.shape.version.safeParse(version).success);
+      const path = itemPath(id) + '/versions/' + version;
+      const { data } = await send({ method: 'GET', path });
+      const result = historyDetail.safeParse(data);
+      if (!result.success || result.data.version !== version || !webUrl(result.data.snapshot.destinationUrl)) {
+        throw invalid();
+      }
+      return { linkId: id, ...result.data };
+    },
     async listLinks(filters: ListLinks = {}): Promise<LinkPage> {
       const query = listInput.safeParse({ ...filters,
         limit: filters.limit === undefined ? undefined : String(filters.limit) });

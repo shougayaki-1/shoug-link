@@ -37,3 +37,41 @@ export type ListQuery = z.input<typeof listInput>;
 export type LinkBody = z.output<typeof link>;
 export type DetailedLinkBody = z.output<typeof detailedLink>;
 export type LinkPage = z.output<typeof linkPage>;
+
+export const versionSummary = z.strictObject({
+  version:z.number().int().positive(),
+  changeType:z.enum(['create','edit','delete','restore']),
+  createdAt:z.iso.datetime(),
+  restoredFromVersion:z.number().int().positive().nullable(),
+});
+export const historyPage = z.strictObject({items:versionSummary.array().max(200),nextCursor:z.string().nullable()});
+export const historyDetail = versionSummary.extend({snapshot:mutationSnapshot});
+export const historyQuery = listInput.pick({limit: true, cursor: true});
+export type LinkVersionSummary = z.output<typeof versionSummary>;
+export type LinkVersionPage = z.output<typeof historyPage>;
+// The API identifies the resource in the path, not in each historical snapshot.
+export type LinkVersion = z.output<typeof historyDetail> & { linkId: string };
+type Snapshot = LinkVersion['snapshot'];
+export type VersionChange = {
+  field: keyof Snapshot;
+  before: Snapshot[keyof Snapshot];
+  after: Snapshot[keyof Snapshot];
+};
+
+const comparisonFields = [
+  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug',
+] as const satisfies readonly (keyof Snapshot)[];
+
+/** Compare the visible settings in the requested direction, independent of timeline order. */
+export function compareLinkVersions(before: LinkVersion, after: LinkVersion): VersionChange[] {
+  if (!linkId.safeParse(before.linkId).success || before.linkId !== after.linkId) {
+    throw new TypeError('Versions must belong to the same link');
+  }
+  const changes: VersionChange[] = [];
+  for (const field of comparisonFields) {
+    const previous = before.snapshot[field];
+    const next = after.snapshot[field];
+    if (previous !== next) changes.push({ field, before: previous, after: next });
+  }
+  return changes;
+}
