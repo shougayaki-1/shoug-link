@@ -158,6 +158,15 @@ test('staged migrations preserve existing identity, URL reservation and history 
   });
   assert.deepEqual(db.prepare('SELECT * FROM link_tags').all(), []);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  for (const file of readdirSync(migrationRoot).sort().filter(name => name > '0005_classification.sql')) {
+    applyMigration(db, file);
+  }
+  const withRetention = savedState(db);
+  assert.deepEqual({ ...withRetention, link: { ...withRetention.link } }, {
+    ...upgraded, link: { ...upgraded.link, retained_usage_count: 0 },
+  });
+  assert.deepEqual(db.prepare('SELECT * FROM link_usage_limits').all(), []);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   const scope = actor('restore-after-upgrade', 'upgrade-owner');
   const restored = await links.transition(scope, 'restore', linkId, 2);
   assert.deepEqual(

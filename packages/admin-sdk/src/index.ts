@@ -1,6 +1,7 @@
 import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
 import {
+  resetUsageInput, setUsageInput, usageReceipt, usageView, type ResetUsageInput, type SetUsageInput,
   aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput, type CreateAlias, type UpdateAlias,
   createFolderInput, createTagInput, folder, tag,
   folderPage, tagPage, pageQuery, type CreateLink, type UpdateLink, type ListQuery, type LinkBody, type DetailedLinkBody, type LinkPage,
@@ -10,6 +11,7 @@ import {
 
 export {
   type CreateAlias, type UpdateAlias, type LinkAlias, type PublicDomain,
+  type SetUsageInput, type ResetUsageInput, type UsageView, type UsageReceipt,
   compareLinkVersions, type LinkVersion, type LinkVersionSummary, type LinkVersionPage, type VersionChange,
 } from '@shoug-link/admin-contract/links';
 export type { CreateLink, UpdateLink, LinkPage };
@@ -244,7 +246,31 @@ export function createAdminClient(options: AdminOptions) {
     return result.data;
   }
 
+  async function usageChange(id: string, method: 'PUT' | 'DELETE' | 'POST', write: Write, values?: SetUsageInput | ResetUsageInput) {
+    const body = method === 'PUT' ? setUsageInput.safeParse(values)
+      : method === 'POST' ? resetUsageInput.safeParse(values) : null;
+    input(!body || body.success);
+    const path = itemPath(id) + '/usage-limit' + (method === 'POST' ? '/reset' : '');
+    const { data, etag } = await send({ method, path, key: write?.idempotencyKey, ifMatch: write?.ifMatch, body: body?.data });
+    const result = usageReceipt.safeParse(data);
+    if (!result.success || result.data.linkId !== id || etag !== `"sl-${id}-v${result.data.revision}"` ||
+      write.ifMatch !== `"sl-${id}-v${result.data.revision - 1}"` ||
+      (method === 'DELETE') !== (result.data.usageLimit === null) ||
+      (body?.success && 'maxCount' in body.data && (result.data.usageLimit?.maxCount !== body.data.maxCount ||
+        result.data.usageLimit?.requiresConfirmation !== body.data.requiresConfirmation))) throw invalid();
+    return { ...result.data, etag };
+  }
+
   return {
+    async getUsageLimit(id: string) {
+      const { data, etag } = await send({ method: 'GET', path: itemPath(id) + '/usage-limit' });
+      const result = usageView.safeParse(data);
+      if (!result.success || result.data.linkId !== id || etag !== `"sl-${id}-v${result.data.revision}"`) throw invalid();
+      return { ...result.data, etag };
+    },
+    setUsageLimit: (id: string, values: SetUsageInput, write: Write) => usageChange(id, 'PUT', write, values),
+    deleteUsageLimit: (id: string, write: Write) => usageChange(id, 'DELETE', write),
+    resetUsageLimit: (id: string, values: ResetUsageInput, write: Write) => usageChange(id, 'POST', write, values),
     async listDomains(filters:ListLinkVersions={}) {
       const {data}=await send({resource:'domains',method:'GET',path:pagePath(filters)});
       const result=domainPage.safeParse(data);
@@ -358,7 +384,9 @@ export function createAdminClient(options: AdminOptions) {
     async createLink(values: CreateLink, idempotencyKey: string) {
       const body = createInput.safeParse(values);
       input(body.success && webUrl(body.data.destinationUrl));
-      return single({ method: 'POST', path: '', key: idempotencyKey, body: body.data });
+      const result = await single({ method: 'POST', path: '', key: idempotencyKey, body: body.data });
+      if (JSON.stringify(result.usageLimit) !== JSON.stringify(body.data.usageLimit)) throw invalid();
+      return result;
     },
     async updateLink(id: string, values: UpdateLink, write: Write) {
       const body = updateInput.safeParse(values);

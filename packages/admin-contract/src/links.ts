@@ -1,6 +1,20 @@
 import { z } from 'zod';
 
 export const linkId = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+const limitFields = { maxCount: z.number().int().positive(), requiresConfirmation: z.boolean() };
+const validConfirmation = (value: { maxCount: number; requiresConfirmation: boolean }) =>
+  value.maxCount > 1 || value.requiresConfirmation;
+export const usageLimit = z.strictObject(limitFields).refine(validConfirmation);
+export const setUsageInput = z.strictObject({ ...limitFields, confirmExhausted: z.literal(true).optional() })
+  .refine(validConfirmation);
+export const resetUsageInput = z.strictObject({ confirmReset: z.literal(true), expectedUsedCount: z.number().int().nonnegative() });
+export const usageReceipt = z.strictObject({ linkId, revision: z.number().int().positive(), usageLimit: usageLimit.nullable() });
+export const usageView = usageReceipt.extend({ usedCount: z.number().int().nonnegative() });
+export type SetUsageInput = z.input<typeof setUsageInput>;
+export type ResetUsageInput = z.input<typeof resetUsageInput>;
+export type UsageView = z.output<typeof usageView>;
+export type UsageReceipt = z.output<typeof usageReceipt>;
+
 const tagSet = linkId.array().max(50).refine(ids=>new Set(ids).size===ids.length);
 export const replaceTagsInput = z.strictObject({tagIds:tagSet});
 const assignment = {
@@ -8,6 +22,7 @@ const assignment = {
   tagIds:tagSet.optional(),
 };
 export const createInput = z.strictObject({
+  usageLimit: usageLimit.optional(),
   ...assignment,
   destinationUrl:z.string().min(1).max(4096),
   domainId:linkId.optional(),
@@ -40,9 +55,10 @@ export const listInput = z.strictObject({
   status:z.enum(['active','paused','deleted']).optional(),domainId:linkId.optional(),
   cursor:z.string().min(1).max(140).optional(),
 });
-export const mutationSnapshot = z.object({...assignment,...period,isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
+export const mutationSnapshot = z.object({usageLimit: usageLimit.nullable().optional(),...assignment,...period,isFavorite:z.boolean().optional(),destinationUrl:z.url(),status:z.enum(['active','paused','deleted']),
   title:z.string(),description:z.string().nullable(),domainId:linkId,slug:z.string()});
 export const link = z.strictObject({
+  usageLimit: usageLimit.optional(),
   ...assignment,
   id:linkId, shortUrl:z.url(), slug:z.string(), destinationUrl:z.url(),
   status:z.enum(['active','paused','deleted']), revision:z.number().int().positive(),
@@ -81,7 +97,7 @@ export type VersionChange = {
 };
 
 const comparisonFields = [
-  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug', 'isFavorite', 'startsAt', 'expiresAt', 'folderId', 'tagIds',
+  'destinationUrl', 'title', 'description', 'status', 'domainId', 'slug', 'isFavorite', 'startsAt', 'expiresAt', 'folderId', 'tagIds', 'usageLimit',
 ] as const satisfies readonly (keyof Snapshot)[];
 
 /** Compare the visible settings in the requested direction, independent of timeline order. */
@@ -93,6 +109,7 @@ export function compareLinkVersions(before: LinkVersion, after: LinkVersion): Ve
   for (const field of comparisonFields) {
     const previous = before.snapshot[field];
     const next = after.snapshot[field];
+    if (field === 'usageLimit' && (previous === undefined || next === undefined || JSON.stringify(previous) === JSON.stringify(next))) continue;
     // Old snapshots omitted classification. Never show a missing field as a removal.
     if ((field==='folderId'||field==='tagIds') && (previous===undefined || next===undefined)) continue;
     if (Array.isArray(previous) && Array.isArray(next) &&

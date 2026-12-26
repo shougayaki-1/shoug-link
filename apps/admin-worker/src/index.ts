@@ -1,3 +1,4 @@
+import { registerUsageRoutes } from './usage.js';
 import { registerAliasRoutes } from './aliases.js';
 
 import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
@@ -21,7 +22,8 @@ const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
-export type ApiContext = { requestId: string; owner: AccessOwner };
+export type ApiContext = { strictLimitsEnabled?: boolean; requestId: string; owner: AccessOwner };
+type AdminConfig = AccessConfig & { strictLimitsEnabled?: boolean };
 type OwnerAction = `${'folders'|'tags'}:${'create'|'update'|'delete'}` | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
 export type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
@@ -53,7 +55,7 @@ function linkBody(row: LinkRow) {
   return {id,slug,destinationUrl,status:linkStatus,revision,shortUrl:`https://${row.hostname}/${slug}`,createdAt:new Date(row.created_at).toISOString()};
 }
 const etag=(id:string,revision:number)=>`"sl-${id}-v${revision}"`;
-type Assignment = {folderId?:string|null;tagIds?:string[]};
+type Assignment = {usageLimit?: { maxCount: number; requiresConfirmation: boolean }; folderId?:string|null;tagIds?:string[]};
 type Settings = {title:string;description:string|null;isFavorite:boolean;startsAt:string|null;expiresAt:string|null};
 function linkResponse(row:LinkRow,status:200|201,metadata?:Assignment | (Settings & Assignment),base=API) {
   return Response.json({...linkBody(row),...metadata}, {status,headers:{...safeHeaders,ETag:etag(row.id,row.revision),
@@ -141,15 +143,16 @@ async function createLink(c:Context<{Variables:ApiContext}>,db:AdminD1,core:Core
     if (!IDEMPOTENCY_KEY.test(idempotencyKey)) return problem(requestId,'invalid','idempotency_key_required');
     const input = createInput.safeParse(await readBody(c.req.raw));
     if (!input.success) return problem(requestId,'input','invalid_link');
-    const {folderId=null,tagIds=[]}=input.data;
-    if ((folderId || tagIds.length) && (await principal(accessOwner,'links:read'))?.id!==actor.id) {
+    const {folderId=null,tagIds=[],usageLimit}=input.data;
+    if (usageLimit && !c.get('strictLimitsEnabled')) return problem(requestId,'unavailable','usage_limits_unavailable');
+    if ((folderId || tagIds.length || usageLimit) && (await principal(accessOwner,'links:read'))?.id!==actor.id) {
       return problem(requestId,'forbidden','links_create_denied');
     }
     const destination = normalizeDestination(input.data.destinationUrl);
     const receipt = await core.create({actorId:actor.id,idempotencyKey,accessOwner,requestId},input.data);
     if (!receipt.domainHostname) throw new Error('Admin creation receipt has no canonical domain');
     return linkResponse({id:receipt.id,slug:receipt.slug,hostname:receipt.domainHostname,destination_url:destination,
-      status:receipt.status,revision:receipt.revision,created_at:receipt.updatedAt},201,{folderId,tagIds:[...tagIds].sort()},base);
+      status:receipt.status,revision:receipt.revision,created_at:receipt.updatedAt},201,{folderId,tagIds:[...tagIds].sort(),usageLimit},base);
 }
 
 function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
@@ -158,12 +161,16 @@ function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
     if (error instanceof CoreError) {
       switch (error.code) {
         case 'auth-expired':return problem(requestId,'auth','access_required');
+        case 'usage-changed':return problem(requestId,'conflict','usage_count_changed');
+        case 'usage-exhausted':return problem(requestId,'conflict','confirm_exhausted');
+        case 'usage-restricted':return problem(requestId,'conflict','usage_limit_restricted');
         case 'alias-limit':return problem(requestId,'conflict','alias_limit');
         case 'classification-in-use':return problem(requestId,'conflict','classification_in_use');
         case 'classification-taken':return problem(requestId,'conflict','classification_name_taken');
         case 'invalid-classification':return problem(requestId,'input','invalid_classification');
         case 'forbidden':
           if (/\/(folders|tags)\/[^/]+$/.test(c.req.path)) return problem(requestId,'forbidden','classification_denied');
+          if (c.req.path.includes('/usage-limit')) return problem(requestId,'forbidden','usage_limit_denied');
           if (c.req.path.includes('/aliases')) return problem(requestId,'forbidden','alias_change_denied');
           if (c.req.path.endsWith('/folders')) return problem(requestId,'forbidden','folders_create_denied');
           if (c.req.method==='POST' && c.req.path.endsWith('/tags')) return problem(requestId,'forbidden','tags_create_denied');
@@ -348,7 +355,7 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   });
 }
 
-export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey, analytics?: AnalyticsD1) {
+export function createInternalAdminApi(config: AdminConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey, analytics?: AnalyticsD1) {
   const app = new Hono<{Variables:ApiContext}>();
   app.use('/internal/api/*',async (c,next)=>{
     const requestId = crypto.randomUUID();
@@ -369,6 +376,7 @@ export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret
       return problem(requestId,'forbidden','csrf_required');
     }
     c.set('owner',owner);
+    c.set('strictLimitsEnabled',config.strictLimitsEnabled === true);
     await next();
     if (!accessOwnerCurrent(owner)) {
       c.res=undefined;
@@ -379,6 +387,7 @@ export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret
     const token = await issueToken(secret,c.req.header('cf-access-jwt-assertion')!,c.get('owner').expiresAtSeconds);
     return Response.json({token},{headers:safeHeaders});
   });
+  registerUsageRoutes(app,db,'/internal/api',aliasHelpers,config.strictLimitsEnabled === true);
   registerLinks(app,db,'/internal/api');
   registerAnalytics(app,db,'/internal/api',analytics,{problem,safeHeaders,principalFilter});
   app.onError(handleError);
@@ -386,7 +395,7 @@ export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret
   return app;
 }
 
-export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey, analytics?: AnalyticsD1) {
+export function createExternalAdminApi(config: AdminConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey, analytics?: AnalyticsD1) {
   const app = new Hono<{Variables:ApiContext}>();
   app.use(`${API}/*`, async (c,next) => {
     const requestId = crypto.randomUUID();
@@ -411,6 +420,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     } catch { return problem(requestId,'unavailable','access_verification_unavailable'); }
     if (!owner||!accessOwnerCurrent(owner)) return problem(requestId,'auth','access_required');
     c.set('owner',owner);
+    c.set('strictLimitsEnabled',config.strictLimitsEnabled === true);
     await next();
     // No settings or mutation receipt leaves the Worker after the verified
     // assertion's exact expiry, including asynchronous body/DB reads.
@@ -422,6 +432,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     }
   });
 
+  registerUsageRoutes(app,db,API,aliasHelpers,config.strictLimitsEnabled === true);
   registerLinks(app,db,API);
   registerAnalytics(app,db,API,analytics,{problem,safeHeaders,principalFilter});
   app.onError(handleError);
@@ -587,7 +598,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
   app.post(`${base}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 }
 
-type WorkerEnv = { ANALYTICS_API_ENABLED?:string; ANALYTICS_DB?:AnalyticsD1; WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
+type WorkerEnv = { STRICT_LIMITS_ENABLED?:string; ANALYTICS_API_ENABLED?:string; ANALYTICS_DB?:AnalyticsD1; WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;
   ACCESS_ISSUER?: string; ACCESS_AUDIENCE?: string; ACCESS_OWNER_SUBJECT?: string };
 type WorkerContext = { access?: { aud?: string } };
 export default {
@@ -601,7 +612,7 @@ export default {
       }
       if (ctx?.access?.aud !== env.WEB_ACCESS_AUDIENCE) return problem(crypto.randomUUID(),'auth','access_required');
       return createInternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.WEB_ACCESS_AUDIENCE,
-        ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB,env.WEB_CSRF_SECRET,undefined,analytics).fetch(request);
+        ownerSubject:env.ACCESS_OWNER_SUBJECT,strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true'},env.CORE_DB,env.WEB_CSRF_SECRET,undefined,analytics).fetch(request);
     }
     if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
       !env.ACCESS_AUDIENCE || !env.ACCESS_OWNER_SUBJECT) {
@@ -613,6 +624,6 @@ export default {
       return problem(crypto.randomUUID(),'auth','access_required');
     }
     return createExternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.ACCESS_AUDIENCE,
-      ownerSubject:env.ACCESS_OWNER_SUBJECT},env.CORE_DB,undefined,analytics).fetch(request);
+      ownerSubject:env.ACCESS_OWNER_SUBJECT,strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true'},env.CORE_DB,undefined,analytics).fetch(request);
   },
 };

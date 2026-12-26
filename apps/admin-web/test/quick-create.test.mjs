@@ -37,3 +37,14 @@ test('retrying the same operation keeps the key and a different destination gets
   });
   assert.equal(keys, 2);
 });
+
+test('one-use choice belongs to the pending intent, including after a lost response', () => {
+  let keys = 0;
+  const nextKey = () => String(++keys);
+  const url = 'https://target.test/same';
+  const normal = requestIntent(url, null, nextKey);
+  const once = requestIntent(url, normal, nextKey, true);
+  assert.deepEqual(once, { destinationUrl: url, idempotencyKey: '2', oneUse: true });
+  assert.equal(requestIntent(url, once, nextKey, true), once);
+  assert.deepEqual(requestIntent(url, once, nextKey), { destinationUrl: url, idempotencyKey: '3' });
+});
