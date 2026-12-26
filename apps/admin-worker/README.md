@@ -27,3 +27,5 @@
 上記の内部ルート未接続という記述のうち、クイック作成のみローカル実装。Webビルドの VITE_WEB_API_ENABLED と Worker の WEB_API_ENABLED は既定OFF。Web専用の WEB_ACCESS_AUDIENCE は外部 ACCESS_AUDIENCE と異なる必要があります。WEB_CSRF_SECRET は独立した32バイト乱数の小文字16進表現を想定。配備・権限・秘密設定は未実施。
 
 GET /internal/api/csrf と POST /internal/api/links は同一オリジンのブラウザーから X-Shoug-Web: 1 を要求します。前者で認証セッションに束縛した最長5分の署名付きトークンを発行。後者は Origin と X-CSRF-Token も検証し、既存の作成権限・冪等処理を共有します。セッション更新時は再取得が必要。Cookieと署名済みアサーションが一致しない場合は拒否します。#2 で [Access Cookie](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/) の転送・一致と [Workers の Access コンテキスト](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) が同時に成立することを確認するまで有効化しません。成立しない場合は構成の再検討が必要です。
+
+Web内部経路は作成に加えて、一覧・単件・版一覧・版詳細の GET と、編集・論理削除・復元を追加。認証後に外部APIと同じ認可・版条件・冪等処理を使用します。Web側は全更新に CSRF と Origin を要求し、クエリは一覧・版一覧のみ許可します。API有効化の条件と既定OFFは変更しません。

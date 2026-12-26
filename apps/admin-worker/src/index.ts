@@ -149,82 +149,9 @@ function handleError(error:Error,c:Context<{Variables:ApiContext}>) {
     return problem(requestId,'internal','unexpected_failure');
 }
 
-export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey) {
-  const app = new Hono<{Variables:ApiContext}>();
-  const core = new CoreLinks(db);
-  app.use('/internal/api/*',async (c,next)=>{
-    const requestId = crypto.randomUUID();
-    c.set('requestId',requestId);
-    if (!validAccessConfig(config) || !/^[0-9a-f]{64}$/.test(secret)) {
-      return problem(requestId,'unavailable','access_not_configured');
-    }
-    const request = c.req.raw;
-    const url = new URL(request.url);
-    if (url.origin !== config.origin || url.search) return problem(requestId,'missing','not_found');
-    const assertion = webAssertion(request,config.origin);
-    if (!assertion) return problem(requestId,'forbidden','web_session_required');
-    const owner = await verifyOwnerAssertion(assertion,config,getKey ?? accessKeys(config.issuer));
-    if (!owner || !accessOwnerCurrent(owner)) return problem(requestId,'auth','access_required');
-    if (request.method !== 'GET' && !await validToken(secret,assertion,request.headers.get('x-csrf-token'))) {
-      return problem(requestId,'forbidden','csrf_required');
-    }
-    c.set('owner',owner);
-    await next();
-    if (!accessOwnerCurrent(owner)) {
-      c.res=undefined;
-      c.res=problem(requestId,'auth','access_required');
-    }
-  });
-  app.get('/internal/api/csrf',async c=>{
-    const token = await issueToken(secret,c.req.header('cf-access-jwt-assertion')!,c.get('owner').expiresAtSeconds);
-    return Response.json({token},{headers:safeHeaders});
-  });
-  app.post('/internal/api/links',c=>createLink(c,db,core,'/internal/api'));
-  app.onError(handleError);
-  app.notFound(c=>problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
-  return app;
-}
-
-export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey) {
-  const app = new Hono<{Variables:ApiContext}>();
-  const core = new CoreLinks(db);
-  app.use(`${API}/*`, async (c,next) => {
-    const requestId = crypto.randomUUID();
-    c.set('requestId',requestId);
-    if (!validAccessConfig(config)) return problem(requestId,'unavailable','access_not_configured');
-    const request = c.req.raw;
-    if (new URL(request.url).origin !== config.origin) return problem(requestId,'missing','not_found');
-    // This public contract is OAuth Bearer only; cookie + CSRF belongs to /internal/api (not wired here).
-    if (request.headers.has('cookie') || request.headers.has('cf-access-client-id') ||
-      request.headers.has('cf-access-client-secret') || request.headers.get('sec-fetch-site') === 'cross-site' ||
-      (request.headers.has('origin') && request.headers.get('origin') !== config.origin)) {
-      return problem(requestId,'forbidden','external_client_only');
-    }
-    const bearer = request.headers.get('authorization') ?? '';
-    const assertion = request.headers.get('cf-access-jwt-assertion');
-    if (!/^Bearer [A-Za-z0-9._~+/=-]{1,8192}$/i.test(bearer) || !assertion) {
-      return problem(requestId,'auth','access_required');
-    }
-    let owner: AccessOwner | null;
-    try {
-      owner = await verifyOwnerAssertion(assertion,config,getVerificationKey ?? accessKeys(config.issuer));
-    } catch { return problem(requestId,'unavailable','access_verification_unavailable'); }
-    if (!owner||!accessOwnerCurrent(owner)) return problem(requestId,'auth','access_required');
-    c.set('owner',owner);
-    await next();
-    // No settings or mutation receipt leaves the Worker after the verified
-    // assertion's exact expiry, including asynchronous body/DB reads.
-    if(!accessOwnerCurrent(owner)){
-      // Hono merges existing response headers on replacement by default.
-      // Discard the prior response completely, including resource ETag/Location.
-      c.res=undefined;
-      c.res=problem(requestId,'auth','access_required');
-    }
-  });
-
+function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) {
   const principal = principalFor(db);
-
-  app.get(`${API}/links`, async c => {
+  app.get(`${base}/links`, async c => {
     const requestId=c.get('requestId'),owner=c.get('owner');
     const url=new URL(c.req.raw.url);
     const params:Record<string,string> = Object.create(null);
@@ -273,7 +200,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     return Response.json({items:page,nextCursor},{headers:safeHeaders});
   });
 
-  app.get(`${API}/links/:id`, async c => {
+  app.get(`${base}/links/:id`, async c => {
     const requestId = c.get('requestId');
     const owner = c.get('owner');
     if (!await principal(owner,'links:read')) return problem(requestId,'forbidden','links_read_denied');
@@ -286,7 +213,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     return row ? linkResponse(row,200) : problem(requestId,'missing','not_found');
   });
 
-  app.get(`${API}/links/:id/versions`, async c => {
+  app.get(`${base}/links/:id/versions`, async c => {
     const requestId = c.get('requestId');
     const owner = c.get('owner');
     const id = c.req.param('id');
@@ -323,7 +250,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     return Response.json({items,nextCursor},{headers:safeHeaders});
   });
 
-  app.get(`${API}/links/:id/versions/:version`, async c => {
+  app.get(`${base}/links/:id/versions/:version`, async c => {
     const requestId = c.get('requestId');
     const owner = c.get('owner');
     const {id,version} = c.req.param();
@@ -341,8 +268,93 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     const snapshot = mutationSnapshot.parse(JSON.parse(row.snapshot_json));
     return Response.json({...versionBody(row),snapshot},{headers:safeHeaders});
   });
+}
 
-  app.post(`${API}/links`,c=>createLink(c,db,core,API));
+export function createInternalAdminApi(config: AccessConfig, db: AdminD1, secret: string, getKey?: JWTVerifyGetKey) {
+  const app = new Hono<{Variables:ApiContext}>();
+  app.use('/internal/api/*',async (c,next)=>{
+    const requestId = crypto.randomUUID();
+    c.set('requestId',requestId);
+    if (!validAccessConfig(config) || !/^[0-9a-f]{64}$/.test(secret)) {
+      return problem(requestId,'unavailable','access_not_configured');
+    }
+    const request = c.req.raw;
+    const url = new URL(request.url);
+    const filterable = request.method === 'GET' &&
+      /^\/internal\/api\/links(?:\/[a-f0-9-]{36}\/versions)?$/.test(url.pathname);
+    if (url.origin !== config.origin || (url.search && !filterable)) return problem(requestId,'missing','not_found');
+    const assertion = webAssertion(request,config.origin);
+    if (!assertion) return problem(requestId,'forbidden','web_session_required');
+    const owner = await verifyOwnerAssertion(assertion,config,getKey ?? accessKeys(config.issuer));
+    if (!owner || !accessOwnerCurrent(owner)) return problem(requestId,'auth','access_required');
+    if (request.method !== 'GET' && !await validToken(secret,assertion,request.headers.get('x-csrf-token'))) {
+      return problem(requestId,'forbidden','csrf_required');
+    }
+    c.set('owner',owner);
+    await next();
+    if (!accessOwnerCurrent(owner)) {
+      c.res=undefined;
+      c.res=problem(requestId,'auth','access_required');
+    }
+  });
+  app.get('/internal/api/csrf',async c=>{
+    const token = await issueToken(secret,c.req.header('cf-access-jwt-assertion')!,c.get('owner').expiresAtSeconds);
+    return Response.json({token},{headers:safeHeaders});
+  });
+  registerLinks(app,db,'/internal/api');
+  app.onError(handleError);
+  app.notFound(c=>problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
+  return app;
+}
+
+export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVerificationKey?: JWTVerifyGetKey) {
+  const app = new Hono<{Variables:ApiContext}>();
+  app.use(`${API}/*`, async (c,next) => {
+    const requestId = crypto.randomUUID();
+    c.set('requestId',requestId);
+    if (!validAccessConfig(config)) return problem(requestId,'unavailable','access_not_configured');
+    const request = c.req.raw;
+    if (new URL(request.url).origin !== config.origin) return problem(requestId,'missing','not_found');
+    // This public contract is OAuth Bearer only; cookie + CSRF belongs to /internal/api.
+    if (request.headers.has('cookie') || request.headers.has('cf-access-client-id') ||
+      request.headers.has('cf-access-client-secret') || request.headers.get('sec-fetch-site') === 'cross-site' ||
+      (request.headers.has('origin') && request.headers.get('origin') !== config.origin)) {
+      return problem(requestId,'forbidden','external_client_only');
+    }
+    const bearer = request.headers.get('authorization') ?? '';
+    const assertion = request.headers.get('cf-access-jwt-assertion');
+    if (!/^Bearer [A-Za-z0-9._~+/=-]{1,8192}$/i.test(bearer) || !assertion) {
+      return problem(requestId,'auth','access_required');
+    }
+    let owner: AccessOwner | null;
+    try {
+      owner = await verifyOwnerAssertion(assertion,config,getVerificationKey ?? accessKeys(config.issuer));
+    } catch { return problem(requestId,'unavailable','access_verification_unavailable'); }
+    if (!owner||!accessOwnerCurrent(owner)) return problem(requestId,'auth','access_required');
+    c.set('owner',owner);
+    await next();
+    // No settings or mutation receipt leaves the Worker after the verified
+    // assertion's exact expiry, including asynchronous body/DB reads.
+    if(!accessOwnerCurrent(owner)){
+      // Hono merges existing response headers on replacement by default.
+      // Discard the prior response completely, including resource ETag/Location.
+      c.res=undefined;
+      c.res=problem(requestId,'auth','access_required');
+    }
+  });
+
+  registerLinks(app,db,API);
+  app.onError(handleError);
+  app.notFound(c => problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
+  return app;
+}
+
+function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) {
+  const core = new CoreLinks(db);
+  const principal = principalFor(db);
+
+  registerReads(app,db,base);
+  app.post(`${base}/links`,c=>createLink(c,db,core,base));
 
   // A mutation receipt points to an immutable version, not the possibly
   // changed current row. Both operation and independent read authority must
@@ -363,7 +375,7 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
       status:receipt.status,revision:receipt.revision,created_at:row.created_at},200,{title:snapshot.data.title,description:snapshot.data.description});
   };
 
-  app.patch(`${API}/links/:id`,async c=>{
+  app.patch(`${base}/links/:id`,async c=>{
     const requestId=c.get('requestId'),owner=c.get('owner');
     const actor=await principal(owner,'links:update');
     // An edit returns the original configuration receipt. Update permission
@@ -399,12 +411,8 @@ export function createExternalAdminApi(config: AccessConfig, db: AdminD1, getVer
     const receipt=await core.adminTransition({actorId:actor.id,idempotencyKey,accessOwner:owner,requestId},op,id.data,revision);
     return mutationResponse(requestId,owner,actor.id,action,op,receipt);
   };
-  app.delete(`${API}/links/:id`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'delete'));
-  app.post(`${API}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
-
-  app.onError(handleError);
-  app.notFound(c => problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
-  return app;
+  app.delete(`${base}/links/:id`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'delete'));
+  app.post(`${base}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 }
 
 type WorkerEnv = { WEB_API_ENABLED?:string; WEB_ACCESS_AUDIENCE?:string; WEB_CSRF_SECRET?:string; CORE_DB?: AdminD1; ADMIN_API_ENABLED?: string; ADMIN_ORIGIN?: string;

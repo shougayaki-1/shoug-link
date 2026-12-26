@@ -633,6 +633,20 @@ test('web creation requires same-origin, a dedicated signed session and a sessio
   assert.equal(first.headers.get('Location'),'/internal/api/links/'+link.id);
   assert.deepEqual(await (await create()).json(),link);
   assert.deepEqual(effects(db),[1,1,1,1,1,1]);
+  const read = path => api.request(base+'/links'+path,{headers});
+  const page = await read('?q=example&limit=1');
+  assert.equal(page.headers.get('Cache-Control'),'no-store');
+  assert.deepEqual((await page.json()).items.map(item=>item.id),[link.id]);
+  assert.equal((await read('?q=a&q=b')).status,400);
+  assert.equal((await read('/'+link.id)).status,200);
+  assert.equal((await read('/'+link.id+'/versions?limit=1')).status,200);
+  assert.equal((await read('/'+link.id+'/versions/1')).status,200);
+  assert.equal((await api.request(base+'/links',{headers:{...headers,Authorization:'Bearer synthetic'}})).status,403);
+  assert.equal((await api.request(base+'/links',{headers:{...headers,'Sec-Fetch-Site':'cross-site'}})).status,403);
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
+  for (const path of ['', '/'+link.id, '/'+link.id+'/versions','/'+link.id+'/versions/1']) {
+    await problem(await read(path),403,'links_read_denied');
+  }
   db.exec("DELETE FROM principal_permissions WHERE permission='links:create'");
   await problem(await create(),403,'links_create_denied');
   const env={WEB_API_ENABLED:'true',CORE_DB:binding,ADMIN_ORIGIN:web.origin,ACCESS_ISSUER:web.issuer,
@@ -642,4 +656,31 @@ test('web creation requires same-origin, a dedicated signed session and a sessio
   assert.equal((await worker.fetch(request,env,{access:{aud:config.audience}})).status,401);
   assert.equal((await worker.fetch(request,{...env,WEB_API_ENABLED:'false'})).status,503);
   assert.equal((await worker.fetch(request,{...env,ACCESS_AUDIENCE:web.audience})).status,503);
+});
+
+test('web link changes require CSRF, current revision and separate permissions',async t=>{
+  const {binding,post,db}=setup(t,{permissions:['links:read','links:create','links:update','links:delete','links:restore']});
+  const created=await post();
+  const {id}=await created.json();
+  const web={...config,audience:'b'.repeat(64)};
+  const jwt=await signed({audience:web.audience});
+  const api=createInternalAdminApi(web,binding,crypto.randomUUID().replaceAll('-','').repeat(2),getKey);
+  const base=config.origin+'/internal/api';
+  const headers={'Sec-Fetch-Site':'same-origin','X-Shoug-Web':'1',Origin:web.origin,
+    'Cf-Access-Jwt-Assertion':jwt,Cookie:'CF_Authorization='+jwt};
+  const {token}=await (await api.request(base+'/csrf',{headers})).json();
+  let tag=created.headers.get('ETag');
+  for(const [method,expected] of [['PATCH','paused'],['DELETE','deleted'],['POST','paused']]){
+    const url=base+'/links/'+id+(method==='POST'?'/restore':'');
+    const write=extra=>api.request(url,{method,headers:{...headers,'X-CSRF-Token':token,
+      'If-Match':tag,'Idempotency-Key':'web-'+method,'Content-Type':'application/json',...extra},
+      body:method==='PATCH'?JSON.stringify({status:'paused'}):undefined});
+    await problem(await write({'X-CSRF-Token':''}),403,'csrf_required');
+    await problem(await write({'If-Match':'*'}),412,'revision_mismatch');
+    const response=await write();
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).status,expected);
+    tag=response.headers.get('ETag');
+  }
+  assert.deepEqual(effects(db),[1,1,4,4,4,4]);
 });

@@ -16,7 +16,7 @@ async function signingKey(secret: string) {
   return crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
 }
 function message(assertion: string, until: number) {
-  return encoder.encode(JSON.stringify(['web-create-v1',assertion,until]));
+  return encoder.encode(JSON.stringify(['web-links-v1',assertion,until]));
 }
 export async function issueToken(secret: string, assertion: string, expires: number) {
   const until = Math.min(Math.floor(Date.now()/1000)+300,expires);
