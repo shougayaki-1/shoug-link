@@ -90,7 +90,38 @@ test('Staging proof verifies signature and fixed owner in each Access channel wi
   ]) await check(web, 401, { headers });
   for (const headers of [
     { authorization: null }, { authorization: 'Basic synthetic' }, { cookie: 'CF_Authorization=' + external.jwt },
+    { authorization: 'Bearer other:synthetic' }, { authorization: 'Bearer oauth:' },
+    { authorization: 'Bearer oauth:synthetic, Basic synthetic' },
   ]) await check(external, 401, { headers });
+  const headers = {authorization:'Bearer oauth:synthetic_opaque-token'};
+  await check(external, 204, { headers });
+  await check(external, 401, { headers, jwt: web.jwt });
+  await check(external, 401, { headers, context: {} });
+});
+
+test('top-level identity receipt proves the signed Web session without enabling the API or showing identity', async t => {
+  fakeCertificates(t);
+  async function visit(headers = {}, changes = {}, aud = webAudience) {
+    const request = new Request(origin+'/identity-check', {headers:{
+      'sec-fetch-mode':'navigate', 'sec-fetch-dest':'document',
+      cookie:'CF_Authorization='+web.jwt, 'cf-access-jwt-assertion':web.jwt, ...headers,
+    }});
+    return worker.fetch(request, {...env, ...changes, get CORE_DB(){assert.fail('unexpected DB access');}},
+      {access:{aud}});
+  }
+  const response = await visit();
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.equal(await response.text(),'Stagingの本人確認が完了しました。管理機能はまだ無効です。');
+  assert.equal((await visit({'sec-fetch-mode':'cors'})).status,403);
+  assert.equal((await visit({'sec-fetch-dest':'iframe'})).status,403);
+  assert.equal((await visit({cookie:'CF_Authorization=wrong'})).status,401);
+  assert.equal((await visit({authorization:'Bearer oauth:synthetic'})).status,401);
+  assert.equal((await visit({}, {}, external.aud)).status,401);
+  assert.equal((await visit({}, {WEB_API_ENABLED:'true'})).status,404);
+  assert.equal((await visit({}, {STAGING_IDENTITY_CHECK_ENABLED:undefined})).status,404);
+  const jwt = await signed({audience:webAudience,subject:'different-owner'});
+  assert.equal((await visit({cookie:'CF_Authorization='+jwt,'cf-access-jwt-assertion':jwt})).status,401);
 });
 
 test('Staging proof returns an empty no-store failure if the trusted key service is unavailable', async t => {

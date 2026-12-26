@@ -10,6 +10,10 @@
     "./links": {
       "types": "./src/links.ts",
       "default": "./dist/links.js"
+    },
+    "./no-eval": {
+      "types": "./src/no-eval.ts",
+      "default": "./dist/no-eval.js"
     }
   },
   "scripts": {

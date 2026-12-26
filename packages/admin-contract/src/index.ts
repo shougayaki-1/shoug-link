@@ -13,6 +13,14 @@ export type AdminError =
 
 const PROBLEM_MEDIA_TYPE = 'application/problem+json';
 
+// Cloudflare Managed OAuth also issues opaque "oauth:" tokens. This checks
+// only that a single token is safe to put on the wire. Access establishes
+// identity and the Worker independently verifies its signed assertion.
+export function isAccessBearerToken(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 8192 &&
+    /^(?:oauth:)?[A-Za-z0-9._~+/-]+=*$/.test(value);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

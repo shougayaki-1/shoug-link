@@ -31,3 +31,17 @@ Stagingの管理Workerには、本人確認済みの非公開記録と署名済�
 - どちらも応答本文は空で `Cache-Control: no-store`。試験記録は条件別の成否のみを残し、資格情報、Cookie、アサーション、主体を共有しない。両経路の照合後は専用変数を無効に戻す。通常APIの承認、DB内の認可、CSRF、OAuth更新・失効は独立して確認する。
 
 ローカルでは `apps/admin-worker/test/identity-check.test.mjs` でWorker入口から合成鍵とローカルのJWKS応答を使い、成功、設定・経路・資格情報の不一致、署名鍵取得失敗、DBバインディングへの非アクセスを確認。実Access経由のCookie転送と `ctx.access` 到達は未検証。
+
+ブラウザーのアドレス欄からは同条件の `GET /identity-check` を使う。最上位のドキュメント遷移、Web用の署名、本人識別子、Cookie、Accessの照合に成功したときだけ、固定の確認文を表示する。通常APIは無効のままでDBには接続しない。本人情報を返さず、スクリプトも実行しない。
+
+外部クライアントとWorkerは[Managed OAuthのトークン形式](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/#token-format)にある `oauth:` 接頭辞を扱う。クライアントは資格情報を分解しない。APIルートの401に含まれるメタデータURLを検証し、要求先と同じオリジンの保護リソース情報、固定の認可サーバー、PKCE S256を照合する。リクエストごとにメタデータのパスが異なり得るため、リソースの基点で検証する。
+
+## 認証を維持した管理画面の配信
+
+通常のビルド後に `VITE_WEB_API_ENABLED=true pnpm --filter @shoug-link/admin-web run build`、続いて `node apps/admin-worker/scripts/embed-web.mjs` を実行すると、Webの配信を含む `apps/admin-worker/dist/direct-entry.js` ができる。初期設定のAPI専用入口は変わらない。採用時は生成した非公開Admin設定の `main` だけを `../../apps/admin-worker/dist/direct-entry.js` に変更し、Wranglerのドライランで検査する。Webをビルドし直すたびに再生成する。出力の追加・差し替え・シンボリックリンクは検査対象。
+
+Workerが同一オリジンでHTML・スクリプト・アイコンを直接返す。各ファイルにWeb用AccessとDBの有効な `links:read` が必要。管理画面は保存禁止とし、Service Workerの登録を拒否する。WebとWorkerの起動時にZodの動的コンパイルを無効化し、CSPのスクリプト制限を保つ。合成鍵・ローカルHTTPS・SQLiteによるChromium試験は、1280pxと320pxでCookie、CSRF、CSP、作成、GET・HEADの転送と停止後の410、権限失効後のHTML拒否を検査する。物理端末や実Accessの認証は別試験。
+
+## 初期登録の整合性
+
+`prepareStagingSeed` は確認済みの主体と既定ドメインに対するバインド済み文を組み立てる。配備や実行は行わない。承認対象・本人の署名・ホストのTLSを別途検証してから、全件を1回のD1バッチに渡す。移行履歴、全テーブルの空状態、権限3件と登録後の完全一致をバッチ内で検査する。再実行、既存データ、移行履歴のずれ、部分書き込みは失敗として扱い、結果不明時は読み戻しだけで確認する。別のDBや本番には適用しない。

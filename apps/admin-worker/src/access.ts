@@ -1,5 +1,6 @@
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
+import { isAccessBearerToken } from '@shoug-link/admin-contract';
 import { accessOwnerCurrent } from '@shoug-link/core-db';
 import type { AccessOwner } from '@shoug-link/core-db';
 
@@ -16,7 +17,9 @@ export function externalAssertion(request: Request, origin: string):
   }
   const bearer = headers.get('authorization') ?? '';
   const assertion = headers.get('cf-access-jwt-assertion');
-  if (!/^Bearer [A-Za-z0-9._~+/=-]{1,8192}$/i.test(bearer) || !assertion) return { error: 'access_required' };
+  if (!/^Bearer /i.test(bearer) || !isAccessBearerToken(bearer.slice(7)) || !assertion) {
+    return { error: 'access_required' };
+  }
   return { assertion };
 }
 

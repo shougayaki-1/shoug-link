@@ -1,5 +1,6 @@
+import '@shoug-link/admin-contract/no-eval';
 import { createFolderInput, createTagInput, folder, tag, folderPage, tagPage, pageQuery } from '@shoug-link/admin-contract/links';
-import { issueToken, validToken, webAssertion } from './web-session.js';
+import { issueToken, matchingWebCookie, validToken, webAssertion } from './web-session.js';
 import { Hono, type Context } from 'hono';
 import type { JWTVerifyGetKey } from 'jose';
 import { CoreError, CoreLinks, normalizeDestination, accessOwnerCurrent } from '@shoug-link/core-db';
@@ -506,6 +507,7 @@ type WorkerContext = { access?: { aud?: string } };
 const stagingOrigin = 'https://link-dev.shoug.org';
 const webCheck = '/internal/api/identity-check';
 const externalCheck = API + '/identity-check';
+export const stagingDocument = '/identity-check';
 
 // This endpoint establishes only the preconfigured owner's identity. It never
 // issues credentials, grants permissions, registers an owner or enters the DB router.
@@ -524,14 +526,25 @@ async function identityCheck(request: Request, url: URL, env: WorkerEnv, ctx?: W
   const externalConfig = { origin: stagingOrigin, issuer, ownerSubject, audience: externalAudience };
   const webConfig = { ...externalConfig, audience: webAudience };
   if (!validAccessConfig(externalConfig) || !validAccessConfig(webConfig)) return empty(503);
-  const web = url.pathname === webCheck;
-  const config = web ? webConfig : externalConfig;
+  const document = url.pathname === stagingDocument;
+  const config = url.pathname === externalCheck ? externalConfig : webConfig;
   if (ctx?.access?.aud !== config.audience) return empty(401);
-  const admission = web ? { assertion: webAssertion(request, stagingOrigin) } : externalAssertion(request, stagingOrigin);
+  // A top-level navigation cannot set the Web API's custom header. Keep this
+  // static receipt separate from the API checks and never return any claims.
+  if (document && (request.headers.get('sec-fetch-mode') !== 'navigate' ||
+      request.headers.get('sec-fetch-dest') !== 'document' ||
+      (request.headers.has('origin') && request.headers.get('origin') !== stagingOrigin))) return empty(403);
+  const admission = document ? {assertion:matchingWebCookie(request)}
+    : url.pathname === webCheck ? {assertion:webAssertion(request, stagingOrigin)} : externalAssertion(request, stagingOrigin);
   if ('error' in admission || !admission.assertion) return empty(401);
   try {
     const owner = await verifyOwnerAssertion(admission.assertion, config, accessKeys(issuer));
-    return empty(owner && accessOwnerCurrent(owner) ? 204 : 401);
+    if (!owner || !accessOwnerCurrent(owner)) return empty(401);
+    if (!document) return empty(204);
+    return new Response('Stagingの本人確認が完了しました。管理機能はまだ無効です。', {
+      headers:{...safeHeaders, 'Content-Type':'text/plain; charset=utf-8',
+        'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"},
+    });
   } catch {
     return empty(503);
   }
@@ -540,7 +553,7 @@ async function identityCheck(request: Request, url: URL, env: WorkerEnv, ctx?: W
 export default {
   fetch(request: Request, env: WorkerEnv, ctx?: WorkerContext): Response | Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === webCheck || url.pathname === externalCheck) return identityCheck(request, url, env, ctx);
+    if ([webCheck, externalCheck, stagingDocument].includes(url.pathname)) return identityCheck(request, url, env, ctx);
     if (url.pathname.startsWith('/internal/api/')) {
       if (env.WEB_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
           !env.ACCESS_OWNER_SUBJECT || !env.WEB_CSRF_SECRET || !env.WEB_ACCESS_AUDIENCE ||

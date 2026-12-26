@@ -1,7 +1,7 @@
 import { accessOwnerCurrent } from '@shoug-link/core-db';
 import type { JWTVerifyGetKey } from 'jose';
 import { accessKeys, validAccessConfig, verifyOwnerAssertion } from './access.js';
-import api from './index.js';
+import api, { stagingDocument } from './index.js';
 import { matchingWebCookie } from './web-session.js';
 
 type Asset = { contentType: string; text: string } | { contentType: 'image/png'; base64: string };
@@ -28,7 +28,7 @@ export function createDirectWorker(assets: ReadonlyMap<string, Asset>, getKey?: 
   return {
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
-      if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/internal/api/')) {
+      if (url.pathname === stagingDocument || url.pathname.startsWith('/api/') || url.pathname.startsWith('/internal/api/')) {
         return api.fetch(request, env, ctx);
       }
       if (env.WEB_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||

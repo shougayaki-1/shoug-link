@@ -106,7 +106,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     page.setDefaultTimeout(5000);
     await page.exposeFunction('reportCspViolation', directive => unexpected.push('CSP '+directive));
     await page.addInitScript(() => {
-      document.addEventListener('securitypolicyviolation', event => window.reportCspViolation(event.effectiveDirective));
+      document.addEventListener('securitypolicyviolation', event => window.reportCspViolation(
+        [event.effectiveDirective, event.blockedURI.split(':')[0], event.lineNumber, event.columnNumber].join(' ')));
     });
     const home = await page.goto(web.origin);
     assert.equal(home.status(), 200);
