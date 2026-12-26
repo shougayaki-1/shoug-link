@@ -133,6 +133,25 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await confirm('復元');
     await page.getByText('条件に合うリンクがありません。').waitFor();
     assert.deepEqual({...db.prepare('SELECT status,revision FROM links').get()},{status:'paused',revision:5});
+    await page.getByRole('combobox',{name:'状態'}).selectOption('paused');
+    await page.getByRole('button',{name:'検索',exact:true}).click();
+    await row.getByRole('button',{name:'履歴'}).click();
+    await dialog.getByRole('combobox',{name:'比較元'}).selectOption('1');
+    await dialog.getByRole('button',{name:'第1版に戻す'}).click();
+    const versionResponse = page.waitForResponse(r=>r.url().endsWith('/versions/1/restore'));
+    await dialog.getByRole('button',{name:'過去の版に戻す'}).click();
+    assert.equal((await versionResponse).status(),200);
+    await dialog.waitFor({state:'hidden'});
+    await row.waitFor({state:'detached'});
+    assert.equal((await redirect.fetch(new Request(short),{CORE_DB:binding})).status,302);
+    await page.getByRole('combobox',{name:'状態'}).selectOption('active');
+    await page.getByRole('button',{name:'検索',exact:true}).click();
+    await row.getByRole('button',{name:'複製',exact:true}).click();
+    await dialog.getByRole('button',{name:'複製',exact:true}).click();
+    await dialog.getByText(/新しい短縮URL　https:/).waitFor();
+    await dialog.getByRole('button',{name:'閉じる'}).click();
+    await page.getByRole('listitem').filter({hasText:'short.test/'}).nth(1).waitFor();
+    assert.equal(db.prepare('SELECT count(*) n FROM public_urls').get().n,2);
     assert.deepEqual(unexpected,[]);
     await context.close();
   }

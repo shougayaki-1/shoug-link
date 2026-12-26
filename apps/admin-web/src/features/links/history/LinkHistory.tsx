@@ -94,7 +94,10 @@ export function ConflictPreview({ linkId, revision }: { linkId: string; revision
   </Box>;
 }
 
-function Difference({ linkId, before, after }: { linkId: string; before: number; after: number }) {
+type RestorePreview = { current: number; onRestore: (version:number) => void };
+
+function Difference({ linkId, before, after, restore }: { linkId: string; before: number; after: number; restore?:RestorePreview }) {
+  const [canRestore, setCanRestore] = useState(false);
   const [changes, setChanges] = useState<VersionChange[]>();
   const [error, setError] = useState<string>();
   const [attempt, retry] = useState(0);
@@ -102,7 +105,10 @@ function Difference({ linkId, before, after }: { linkId: string; before: number;
     const controller = new AbortController();
     Promise.all([versionAt(linkId, before, controller.signal), versionAt(linkId, after, controller.signal)])
       .then(([left, right]) => {
-        if (!controller.signal.aborted) setChanges(compareLinkVersions(left, right));
+        if (!controller.signal.aborted) {
+          setChanges(compareLinkVersions(left, right));
+          setCanRestore(left.snapshot.status !== 'deleted' && right.snapshot.status !== 'deleted');
+        }
       })
       .catch(reason => {
         if (!controller.signal.aborted) setError(errorText(reason));
@@ -118,6 +124,8 @@ function Difference({ linkId, before, after }: { linkId: string; before: number;
     <Typography role="status" sx={{ fontWeight: 700 }}>
       {changes.length ? '変更された項目 ' + changes.length + ' 件' : '比較対象の設定に違いはありません。'}
     </Typography>
+    {restore && canRestore && after===restore.current && before<after && changes.length>0 &&
+      <Button variant="outlined" onClick={()=>restore.onRestore(before)}>第{before}版に戻す</Button>}
     {changes.map(({ field, before: left, after: right }) => (
       <Box key={field} sx={{ borderTop: 1, borderColor: 'divider', pt: 1.5 }}>
         <Typography component="h4" sx={{ fontWeight: 700 }}>{fields[field]}</Typography>
@@ -138,7 +146,7 @@ function Difference({ linkId, before, after }: { linkId: string; before: number;
   </>;
 }
 
-function Timeline({ linkId }: { linkId: string }) {
+function Timeline({ linkId, restore }: { linkId: string; restore?:RestorePreview }) {
   const heading = useId();
   const [items, setItems] = useState<LinkVersionSummary[]>([]);
   const [continuation, setContinuation] = useState<{ cursor: string; upper: number }>();
@@ -210,11 +218,11 @@ function Timeline({ linkId }: { linkId: string }) {
       {next && <Button disabled={loading} sx={{ justifySelf: 'start', minHeight: 48 }}
         onClick={() => { setLoading(true); setContinuation({ cursor: next, upper: items.at(-1)!.version }); }}>以前の履歴を読み込む</Button>}
       {before && after && (before === after ? <Typography role="status">異なる版を選んでください。</Typography>
-        : <Difference key={before + ':' + after} linkId={linkId} before={before} after={after} />)}
+        : <Difference key={before + ':' + after} linkId={linkId} before={before} after={after} restore={restore} />)}
     </>}
   </Box>;
 }
 
-export function LinkHistory({ linkId }: { linkId: string }) {
-  return <Timeline key={linkId} linkId={linkId} />;
+export function LinkHistory({ linkId, restore }: { linkId: string; restore?:RestorePreview }) {
+  return <Timeline key={linkId} linkId={linkId} restore={restore} />;
 }
