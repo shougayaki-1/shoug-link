@@ -89,9 +89,20 @@ test('offline embedding rejects extra files, symlinks and stale script reference
   t.after(() => rmSync(root, {recursive:true, force:true}));
   mkdirSync(join(root, 'assets'));
   for (const name of ['link.svg','link-180.png','link-192.png','link-512.png','uqr-LICENSE.txt',
-    'app.webmanifest','assets/index-abc.js']) writeFileSync(join(root, name), 'example');
+    'app.webmanifest','jsqr-LICENSE.txt','assets/jsQR-def.js']) writeFileSync(join(root, name), 'example');
+  const script = join(root, 'assets/index-abc.js');
+  writeFileSync(script, 'import("./jsQR-def.js")');
   writeFileSync(join(root,'index.html'), page);
-  assert.equal(readWebAssets(root).size, 8);
+  const assets = readWebAssets(root);
+  assert.equal(assets.size, 10);
+  assert.match(assets.get('/assets/jsQR-def.js').contentType, /^text\/javascript/);
+  writeFileSync(script, 'import("./jsQR-stale.js")');
+  assert.throws(() => readWebAssets(root), /do not match/);
+  writeFileSync(script, 'import("./jsQR-def.js")');
+  const extra = join(root,'assets/jsQR-extra.js');
+  writeFileSync(extra, 'example');
+  assert.throws(() => readWebAssets(root), /Unexpected Web output/);
+  rmSync(extra);
   writeFileSync(join(root,'.env'), 'synthetic');
   assert.throws(() => readWebAssets(root), /Unexpected Web output/);
   rmSync(join(root,'.env'));

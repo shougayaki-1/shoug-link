@@ -139,6 +139,16 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const short = await page.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue();
     assert.match(short,/^https:\/\/short\.test\/[a-z0-9]{6}$/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM links').get().n,1);
+    // The decoder is a separate lazy chunk. It must pass the same signed
+    // Web admission and script CSP as the main module, without a CDN.
+    const decoder = page.waitForResponse(r => /\/assets\/jsQR-[\w-]+\.js$/.test(r.url()));
+    await page.getByRole('button',{name:'QRコードを表示'}).click();
+    const chunk = await decoder;
+    assert.equal(chunk.status(),200);
+    assert.match(chunk.headers()['cache-control'],/no-store/);
+    await page.getByText(/短縮URLとの一致を確認/).waitFor();
+    assert.ok(await page.getByRole('button',{name:'PNGで保存'}).isEnabled());
+    await page.getByRole('button',{name:'QRコードを閉じる'}).click();
     for (const method of ['GET','HEAD']) {
       const response = await redirect.fetch(new Request(short+'?drop=1',{method}),{CORE_DB:binding});
       assert.equal(response.status,302);

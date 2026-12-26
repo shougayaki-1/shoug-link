@@ -20,6 +20,7 @@ const types = new Map([
   ['link-192.png', 'image/png'],
   ['link-512.png', 'image/png'],
   ['uqr-LICENSE.txt', 'text/plain; charset=utf-8'],
+  ['jsqr-LICENSE.txt', 'text/plain; charset=utf-8'],
 ]);
 
 export function readWebAssets(root) {
@@ -28,14 +29,16 @@ export function readWebAssets(root) {
   }
   const names = readdirSync(root);
   const chunks = readdirSync(join(root, 'assets'));
+  const entry = chunks.find(name => /^index-[a-zA-Z0-9_-]+\.js$/.test(name));
+  const decoder = chunks.find(name => /^jsQR-[a-zA-Z0-9_-]+\.js$/.test(name));
   if (names.length !== types.size + 1 || names.some(name => name !== 'assets' && !types.has(name)) ||
-      chunks.length !== 1 || !/^index-[a-zA-Z0-9_-]+\.js$/.test(chunks[0])) {
+      chunks.length !== 2 || !entry || !decoder) {
     throw new Error('Unexpected Web output. Review the assets before embedding.');
   }
-  const script = 'assets/' + chunks[0];
+  const scripts = [entry, decoder].map(name => ['assets/' + name, 'text/javascript; charset=utf-8']);
   const entries = new Map();
   let size = 0;
-  for (const [name, contentType] of [...types, [script, 'text/javascript; charset=utf-8']]) {
+  for (const [name, contentType] of [...types, ...scripts]) {
     const path = join(root, name);
     const stat = lstatSync(path);
     size += stat.size;
@@ -46,7 +49,8 @@ export function readWebAssets(root) {
       : {text:new TextDecoder('utf-8', {fatal:true}).decode(bytes)};
     entries.set('/'+name, {contentType, ...body});
   }
-  if (!entries.get('/index.html').text.includes('src="/' + script + '"')) {
+  if (!entries.get('/index.html').text.includes('src="/assets/' + entry + '"') ||
+      !entries.get('/assets/' + entry).text.includes('./' + decoder)) {
     throw new Error('Web entry and compiled script do not match');
   }
   return entries;
