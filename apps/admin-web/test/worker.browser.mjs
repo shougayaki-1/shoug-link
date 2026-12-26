@@ -1,3 +1,4 @@
+import { exerciseAliases } from './alias-flow.mjs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { execFileSync } from 'node:child_process';
@@ -294,6 +295,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await page.getByLabel('分類名').fill('閲覧用');
     await page.getByRole('button',{name:'タグを作成'}).click();
     await page.getByRole('checkbox',{name:'閲覧用'}).waitFor();
+    await exerciseAliases({page,db,patch,binding,width,loseReply:()=>{losePauseResponse=true;}});
     assert.deepEqual(unexpected,[]);
     await context.close();
   }
