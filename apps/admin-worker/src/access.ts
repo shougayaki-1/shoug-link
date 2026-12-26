@@ -1,9 +1,27 @@
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
+import { isAccessBearerToken } from '@shoug-link/admin-contract';
 import { accessOwnerCurrent } from '@shoug-link/core-db';
 import type { AccessOwner } from '@shoug-link/core-db';
 
 export type AccessConfig = { issuer: string; audience: string; origin: string; ownerSubject: string };
+
+// Access admits the opaque Bearer token. Reject credentials for other channels
+// before verifying the signed assertion, including on the Staging identity check.
+export function externalAssertion(request: Request, origin: string):
+  { assertion: string } | { error: 'external_client_only' | 'access_required' } {
+  const headers = request.headers;
+  if (headers.has('cookie') || headers.has('cf-access-client-id') || headers.has('cf-access-client-secret') ||
+      headers.get('sec-fetch-site') === 'cross-site' || (headers.has('origin') && headers.get('origin') !== origin)) {
+    return { error: 'external_client_only' };
+  }
+  const bearer = headers.get('authorization') ?? '';
+  const assertion = headers.get('cf-access-jwt-assertion');
+  if (!/^Bearer /i.test(bearer) || !isAccessBearerToken(bearer.slice(7)) || !assertion) {
+    return { error: 'access_required' };
+  }
+  return { assertion };
+}
 
 export function validAccessConfig(config: AccessConfig): boolean {
   if (!/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/.test(config.issuer) ||

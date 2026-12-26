@@ -1,4 +1,6 @@
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:https';
 import { execFileSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
@@ -9,14 +11,28 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
 import { setup, config, getKey, signed } from '../../admin-worker/test/fixture.mjs';
-import { createInternalAdminApi } from '../../admin-worker/dist/index.js';
+import { createDirectWorker } from '../../admin-worker/dist/direct-assets.js';
+import { readWebAssets } from '../../admin-worker/scripts/embed-web.mjs';
 import redirect from '../../redirect-worker/dist/index.js';
 
 test('isolated web build → signed session → SQLite → public redirect', async t => {
   const root = fileURLToPath(new URL('../',import.meta.url));
-  const result = await build({root, logLevel:'error', build:{write:false},
+  const outDir = await mkdtemp(join(tmpdir(), 'shoug-web-browser-'));
+  t.after(() => rm(outDir, {recursive:true, force:true}));
+  await build({root, logLevel:'error', build:{outDir, emptyOutDir:false},
     define:{'import.meta.env.VITE_WEB_API_ENABLED':'"true"'}});
-  const files = new Map(result.output.map(file=>['/'+file.fileName,file]));
+  const app = createDirectWorker(readWebAssets(outDir));
+  // Keep the production key resolver and its cache. Only the synthetic issuer
+  // can supply keys, and no Worker-side fetch can reach the network.
+  const blockedFetches = [];
+  const jwks = t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url !== config.issuer+'/cdn-cgi/access/certs' || request.method !== 'GET') {
+      blockedFetches.push(request.method);
+      throw new Error('Unexpected Worker fetch');
+    }
+    return Response.json(getKey.jwks());
+  });
   // Use a disposable certificate pinned only in this isolated browser.
   const pem = execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
     '-subj','/CN=admin.test','-keyout','-','-out','-'],{stdio:['ignore','pipe','ignore']});
@@ -29,9 +45,16 @@ test('isolated web build → signed session → SQLite → public redirect', asy
       'links:read','links:create','links:update','links:delete','links:restore','folders:create','tags:create',
     ]});
     const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
-    const app = createInternalAdminApi(web,binding,secret,getKey);
+    const env = {
+      CORE_DB:binding, ADMIN_ORIGIN:web.origin, ACCESS_ISSUER:web.issuer,
+      ACCESS_OWNER_SUBJECT:web.ownerSubject, ACCESS_AUDIENCE:config.audience,
+      WEB_API_ENABLED:'true', WEB_ACCESS_AUDIENCE:web.audience, WEB_CSRF_SECRET:secret,
+    };
+    const ctx = {access:{aud:web.audience}};
     let losePauseResponse=false;
+    let loseHistoryResponse=false;
     const statuses = [];
+    const documents = [];
     const unexpected = [];
     // Route interception precedes Chromium's Fetch Metadata headers. Use a
     // real loopback TLS listener so no browser security headers are forged.
@@ -40,16 +63,24 @@ test('isolated web build → signed session → SQLite → public redirect', asy
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
         const headers = {...req.headers,'cf-access-jwt-assertion':jwt};
-        const response = await app.request(web.origin+req.url,{method:req.method,headers,
+        const request = new Request(web.origin+req.url,{method:req.method,headers,
           body:chunks.length ? Buffer.concat(chunks) : undefined});
-        statuses.push(response.status);
+        const response = await app.fetch(request, env, ctx);
+        const url = new URL(request.url);
+        if (url.pathname.startsWith('/internal/api/')) statuses.push(response.status);
+        if (url.pathname === '/') documents.push(response.status);
+        if (loseHistoryResponse && url.pathname.endsWith('/versions') && url.search === '?limit=1') {
+          loseHistoryResponse=false;
+          res.writeHead(503).end();
+          return;
+        }
         if (losePauseResponse && req.method==='PATCH' && response.status===200) {
           losePauseResponse=false;
           res.writeHead(503).end();
           return;
         }
         res.writeHead(response.status,Object.fromEntries(response.headers));
-        res.end(await response.text());
+        res.end(Buffer.from(await response.arrayBuffer()));
       } catch {
         res.writeHead(500).end();
       }
@@ -69,15 +100,25 @@ test('isolated web build → signed session → SQLite → public redirect', asy
         unexpected.push(url.origin);
         return route.abort();
       }
-      if (url.pathname.startsWith('/internal/api/')) return route.continue();
-      const file = files.get(url.pathname === '/' ? '/index.html' : url.pathname);
-      if (!file) return route.fulfill({status:404});
-      return route.fulfill({body:file.code ?? file.source,
-        contentType:file.fileName.endsWith('.html')?'text/html':file.fileName.endsWith('.css')?'text/css':'text/javascript'});
+      return route.continue();
     });
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
-    await page.goto(web.origin);
+    await page.exposeFunction('reportCspViolation', directive => unexpected.push('CSP '+directive));
+    await page.addInitScript(() => {
+      document.addEventListener('securitypolicyviolation', event => window.reportCspViolation(
+        [event.effectiveDirective, event.blockedURI.split(':')[0], event.lineNumber, event.columnNumber].join(' ')));
+    });
+    const home = await page.goto(web.origin);
+    assert.equal(home.status(), 200);
+    assert.match(home.headers()['content-security-policy'], /script-src 'self'/);
+    assert.match(home.headers()['cache-control'], /no-store/);
+    assert.deepEqual(await page.evaluate(async () => {
+      const icon = new Image();
+      icon.src = '/link-192.png';
+      await icon.decode();
+      return [icon.naturalWidth, icon.naturalHeight];
+    }), [192,192]);
     await page.getByText("まだリンクがありません。").waitFor();
     const destination = 'https://destination.test/article?keep=1#part';
     await page.getByRole('textbox',{name:'リンク先URL'}).fill(destination);
@@ -89,9 +130,13 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const short = await page.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue();
     assert.match(short,/^https:\/\/short\.test\/[a-z0-9]{6}$/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM links').get().n,1);
-    const response = await redirect.fetch(new Request(short+'?drop=1'),{CORE_DB:binding});
-    assert.equal(response.status,302);
-    assert.equal(response.headers.get('Location'),destination);
+    for (const method of ['GET','HEAD']) {
+      const response = await redirect.fetch(new Request(short+'?drop=1',{method}),{CORE_DB:binding});
+      assert.equal(response.status,302);
+      assert.equal(response.headers.get('Location'),destination);
+      assert.equal(response.headers.get('Cache-Control'),'no-store');
+      assert.equal(response.body,null);
+    }
     const dialog = page.getByRole('dialog');
     const edit = () => row.getByRole('button',{name:'編集',exact:true}).click();
     const save = () => dialog.getByRole('button',{name:'保存'}).click();
@@ -100,7 +145,12 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await dialog.locator('select').selectOption('paused');
     await save();
     await row.getByText('試験用',{exact:true}).waitFor();
-    assert.equal((await redirect.fetch(new Request(short),{CORE_DB:binding})).status,410);
+    for (const method of ['GET','HEAD']) {
+      const stopped = await redirect.fetch(new Request(short,{method}),{CORE_DB:binding});
+      assert.equal(stopped.status,410);
+      assert.equal(stopped.headers.get('Location'),null);
+      if (method === 'HEAD') assert.equal(stopped.body,null);
+    }
     await row.getByRole('button',{name:'履歴'}).click();
     await dialog.getByText('変更された項目 2 件').waitFor();
     await dialog.getByText('試験用',{exact:true}).waitFor();
@@ -110,9 +160,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const {id} = db.prepare('SELECT id FROM links').get();
     const race = await patch(id,{title:'別の変更'},{'If-Match':'"sl-'+id+'-v2"'});
     assert.equal(race.status,200);
-    if (width === 320) {
-      await page.route('**/versions?limit=1', route => route.fulfill({status:503}), {times:1});
-    }
+    loseHistoryResponse = width === 320;
     await dialog.getByRole('textbox',{name:'タイトル'}).fill('古い編集');
     await save();
     await dialog.getByText(/別の変更があるため/).waitFor();
@@ -294,7 +342,16 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await page.getByLabel('分類名').fill('閲覧用');
     await page.getByRole('button',{name:'タグを作成'}).click();
     await page.getByRole('checkbox',{name:'閲覧用'}).waitFor();
+    db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
+    const priorDocuments = documents.length;
+    // Chromium may show its own error document for a bodyless HTTP denial.
+    await page.reload({waitUntil:'commit'}).catch(error => {
+      if (!error.message.includes('net::ERR_HTTP_RESPONSE_CODE_FAILURE')) throw error;
+    });
+    assert.deepEqual(documents.slice(priorDocuments), [403]);
     assert.deepEqual(unexpected,[]);
     await context.close();
   }
+  assert.ok(jwks.mock.callCount() > 0);
+  assert.deepEqual(blockedFetches, []);
 });

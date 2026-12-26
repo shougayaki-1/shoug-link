@@ -1,4 +1,4 @@
-import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
+import { decodeAdminError, isAccessBearerToken, type AdminError } from '@shoug-link/admin-contract';
 import {
   createFolderInput, createTagInput, folder, tag,
   folderPage, tagPage, pageQuery, type CreateLink, type UpdateLink, type ListQuery, type LinkBody, type DetailedLinkBody, type LinkPage,
@@ -118,7 +118,7 @@ export function createAdminClient(options: AdminOptions) {
           token = await accessToken();
         } while (generation !== started || refreshing);
 
-        if (typeof token !== 'string' || !/^[A-Za-z0-9._~+/=-]{1,8192}$/.test(token)) throw Error();
+        if (!isAccessBearerToken(token)) throw Error();
         headers.set('Authorization', 'Bearer ' + token);
       } catch {
         throw new AdminApiError({ kind: 'authentication' });

@@ -1,14 +1,19 @@
-// Require the Access app cookie itself to match the verified assertion. Do not
-// accept a service token, a second cookie of the same name, or a Bearer client.
-export function webAssertion(request: Request, origin: string): string | null {
+// Document and subresource requests cannot send the custom API header.
+// Both must present exactly the verified application cookie, never Bearer or service credentials.
+export function matchingWebCookie(request: Request): string | null {
   const h = request.headers;
-  if (h.has('authorization') || h.has('cf-access-client-id') || h.has('cf-access-client-secret') ||
-      h.get('sec-fetch-site') !== 'same-origin' || h.get('x-shoug-web') !== '1' ||
-      ((request.method !== 'GET' || h.has('origin')) && h.get('origin') !== origin)) return null;
+  if (h.has('authorization') || h.has('cf-access-client-id') || h.has('cf-access-client-secret')) return null;
   const assertion = h.get('cf-access-jwt-assertion');
   const cookies = (h.get('cookie') ?? '').split(';').map(value => value.trim())
     .filter(value => /^CF_Authorization\s*=/.test(value));
   return assertion && cookies.length === 1 && cookies[0] === 'CF_Authorization='+assertion ? assertion : null;
+}
+
+export function webAssertion(request: Request, origin: string): string | null {
+  const h = request.headers;
+  if (h.get('sec-fetch-site') !== 'same-origin' || h.get('x-shoug-web') !== '1' ||
+      ((request.method !== 'GET' || h.has('origin')) && h.get('origin') !== origin)) return null;
+  return matchingWebCookie(request);
 }
 
 const encoder = new TextEncoder();
