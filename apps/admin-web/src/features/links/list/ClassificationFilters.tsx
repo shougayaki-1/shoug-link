@@ -1,3 +1,4 @@
+import { CatalogEditor } from './CatalogEditor.tsx';
 import { useRef, useState } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -88,6 +89,7 @@ export function ClassificationFilters({draft,onChange}:{draft:ListQuery;onChange
           </Button>
           <Button disabled={busy||!name.trim()} onClick={()=>create('tags')}>タグを作成</Button>
         </Box>
+        <CatalogEditor choices={choices} refresh={notice=>{setMessage(notice);invalidate();}} />
         {missing && <Box role="alert">指定した分類が見つかりません。条件を解除してください。</Box>}
       </>}
       {message && <Box role="status" sx={{overflowWrap:'anywhere'}}>{message}</Box>}

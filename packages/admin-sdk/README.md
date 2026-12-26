@@ -60,3 +60,7 @@ const changes = compareLinkVersions(before, after);
 | 別名の永久停止 | `deleteLinkAlias(id,aliasId,write)` |
 
 成功時は `{linkId, revision, alias, etag}` が返ります。親リンクの設定編集と別名の変更は版を共有します。次の変更には更新後の `etag` を使ってください。削除後もそのドメインで同じ短縮名は再利用できません。
+
+### 分類の編集・削除
+
+`getFolder(id)` または `getTag(id)` で個別の設定と `etag` を読み、`updateFolder(id, {name, parentId}, write)`、`updateTag(id, {name, color}, write)` に変更した項目だけを渡す。削除は `deleteFolder(id, write)` または `deleteTag(id, write)`。write は `{ifMatch: item.etag, idempotencyKey}`。結果は `{id}`。同じ操作の再送だけ同じキーと版を使い、412 では内容を再取得する。

@@ -1,3 +1,4 @@
+import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
 import { decodeAdminError, type AdminError } from '@shoug-link/admin-contract';
 import {
   aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput, type CreateAlias, type UpdateAlias,
@@ -12,6 +13,8 @@ export {
   compareLinkVersions, type LinkVersion, type LinkVersionSummary, type LinkVersionPage, type VersionChange,
 } from '@shoug-link/admin-contract/links';
 export type { CreateLink, UpdateLink, LinkPage };
+export type UpdateFolder = ReturnType<typeof updateFolderInput.parse>;
+export type UpdateTag = ReturnType<typeof updateTagInput.parse>;
 export type CreateFolder = ReturnType<typeof createFolderInput.parse>;
 export type CreateTag = ReturnType<typeof createTagInput.parse>;
 export type ListLinks = Omit<ListQuery, 'limit' | 'favorite'> & { limit?: number; favorite?: boolean };
@@ -233,6 +236,14 @@ export function createAdminClient(options: AdminOptions) {
     return {...result.data,etag};
   }
 
+  async function changeClassification(resource:'folders'|'tags',id:string,write:Write,body?:object) {
+    const {data}=await send({resource,method:body?'PATCH':'DELETE',path:itemPath(id),
+      key:write.idempotencyKey,ifMatch:write.ifMatch,body});
+    const result=classificationReceipt.safeParse(data);
+    if (!result.success || result.data.id!==id) throw invalid();
+    return result.data;
+  }
+
   return {
     async listDomains(filters:ListLinkVersions={}) {
       const {data}=await send({resource:'domains',method:'GET',path:pagePath(filters)});
@@ -250,6 +261,30 @@ export function createAdminClient(options: AdminOptions) {
     createLinkAlias:(id:string,values:CreateAlias,write:Write)=>aliasChange(id,'POST',write,undefined,values),
     updateLinkAlias:(id:string,aliasId:string,values:UpdateAlias,write:Write)=>aliasChange(id,'PATCH',write,aliasId,values),
     deleteLinkAlias:(id:string,aliasId:string,write:Write)=>aliasChange(id,'DELETE',write,aliasId),
+    async getFolder(id:string) {
+      const {data,etag}=await send({resource:'folders',method:'GET',path:itemPath(id)});
+      const result=folder.safeParse(data);
+      if (!result.success || result.data.id!==id || result.data.parentId===id || !etag || !strongTag.test(etag)) throw invalid();
+      return {...result.data,etag};
+    },
+    async getTag(id:string) {
+      const {data,etag}=await send({resource:'tags',method:'GET',path:itemPath(id)});
+      const result=tag.safeParse(data);
+      if (!result.success || result.data.id!==id || !etag || !strongTag.test(etag)) throw invalid();
+      return {...result.data,etag};
+    },
+    async updateFolder(id:string,values:UpdateFolder,write:Write) {
+      const body=updateFolderInput.safeParse(values);
+      input(body.success && body.data.parentId!==id);
+      return changeClassification('folders',id,write,body.data);
+    },
+    async updateTag(id:string,values:UpdateTag,write:Write) {
+      const body=updateTagInput.safeParse(values);
+      input(body.success);
+      return changeClassification('tags',id,write,body.data);
+    },
+    deleteFolder:(id:string,write:Write)=>changeClassification('folders',id,write),
+    deleteTag:(id:string,write:Write)=>changeClassification('tags',id,write),
     async createFolder(values: CreateFolder, idempotencyKey: string) {
       const body = createFolderInput.safeParse(values);
       input(body.success);

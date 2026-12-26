@@ -51,3 +51,10 @@ Web内部経路は作成に加えて、一覧・単件・版一覧・版詳細�
 - `POST /links` と `PATCH /links/:id` で `folderId` と `tagIds` を任意に指定できます。編集時に省いた項目は保持、`null` でフォルダ解除、`[]` でタグ全解除です。
 - `PUT /links/:id/tags` は `{"tagIds":[]}` の形でタグだけを入れ替えます。割当は既存のUUIDv7を重複なしで最大50件。絞り込みは従来どおり最大10件です。タグの指定順は冪等性に影響しません。
 - リンク一覧・単件は分類IDを返します。履歴復元は版に記録された分類だけを戻し、分類を記録していなかった版では現在の分類を保持します。[検証記録](../../docs/verification/sl009-link-assignment.md)
+
+### 分類の管理（#9）
+
+`GET /folders/:id` と `GET /tags/:id` は `links:read` が必要。個別表現と強い ETag を返す。
+同じパスの PATCH は `folders:update` または `tags:update`、DELETE は `folders:delete` または `tags:delete` を読み取り権限に加えて要求する。権限を自動付与しない。どちらも個別取得時の If-Match と Idempotency-Key が必須。
+
+PATCH は名前と、フォルダの parentId またはタグの color の一部を指定できる。parentId の null は最上位、color の null は色なし。無変更、循環、親の不存在は422。DELETE は本文なしで、子フォルダやリンク（ゴミ箱も含む）がある分類を409で拒否する。成功は200で対象の id のみを返す。続けて操作する前に再取得する。Web の同等操作は /internal/api 配下で既存のオリジン・セッション・CSRF 検証を適用する。
