@@ -72,4 +72,12 @@ try {
   assert.equal((await s("SELECT count(*) n FROM outbox_events WHERE event_type='link.unhealthy'").first()).n,1);
   assert.equal((await s("SELECT status FROM links").first()).status,'active');
   console.log('Local D1 health passed: competing dispatch and claim, retry, history, single alert, active publication.');
+  await s("INSERT INTO link_usage_limits VALUES (?,1,0,1,1)",item.id).run();
+  await s("UPDATE link_health SET checked_at=1").run();
+  assert.equal((await dispatchHealth(db,queue,budget)).staged,0);
+  const masked=await readMetadata(db,item.id);
+  assert.equal(masked.title,'Manual');
+  assert.equal(masked.siteName,null);
+  assert.equal((await s("SELECT used_count FROM link_usage_limits").first()).used_count,0);
+  console.log('Local D1 restrictions passed: no periodic check, automatic metadata hidden, no consumption.');
 } finally {await mf.dispose();}

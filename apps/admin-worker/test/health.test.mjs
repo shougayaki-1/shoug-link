@@ -166,3 +166,26 @@ test('internal check requires signed matching cookie, same-origin headers and fr
   assert.equal((await app.request(path+'/checks?limit=1',{headers})).status,200);
   assert.deepEqual(counts(f.db),[1,1,1]);
 });
+
+test('initial one-use and counted targets reject manual admission independently of the feature setting',async t=>{
+  const f=setup(t,{permissions,config:{...enabled,strictLimitsEnabled:true}});
+  for (const maxCount of [1,5]) {
+    const created=await f.post({destinationUrl:'https://catalog.example.org/hidden',
+      usageLimit:{maxCount,requiresConfirmation:maxCount===1}},{'Idempotency-Key':'protected'+maxCount});
+    assert.equal(created.status,201);
+    const {id}=await created.json();
+    const view=await (await f.get('/links/'+id+'/health')).json();
+    assert.equal(view.canCheck,false);
+    assert.equal(view.pending,false);
+    const disabled=setup(t,{permissions,config:enabled});
+    const one=await create(disabled,'one');
+    disabled.db.prepare('INSERT INTO link_usage_limits VALUES (?, ?, 0, 1, 1)').run(one.id,maxCount);
+    assert.equal((await check(disabled,one.id)).status,409);
+    const receipt=await check(f,id);
+    assert.equal(receipt.status,409);
+    assert.equal((await receipt.json()).code,'health_ineligible');
+    assert.deepEqual(counts(f.db),[0,0,0]);
+    assert.deepEqual(counts(disabled.db),[0,0,0]);
+    assert.equal(f.db.prepare('SELECT used_count FROM link_usage_limits WHERE link_id=?').get(id).used_count,0);
+  }
+});
