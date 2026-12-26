@@ -30,6 +30,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     ]});
     const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     const app = createInternalAdminApi(web,binding,secret,getKey);
+    let losePauseResponse=false;
     const statuses = [];
     const unexpected = [];
     // Route interception precedes Chromium's Fetch Metadata headers. Use a
@@ -42,6 +43,11 @@ test('isolated web build → signed session → SQLite → public redirect', asy
         const response = await app.request(web.origin+req.url,{method:req.method,headers,
           body:chunks.length ? Buffer.concat(chunks) : undefined});
         statuses.push(response.status);
+        if (losePauseResponse && req.method==='PATCH' && response.status===200) {
+          losePauseResponse=false;
+          res.writeHead(503).end();
+          return;
+        }
         res.writeHead(response.status,Object.fromEntries(response.headers));
         res.end(await response.text());
       } catch {
@@ -236,6 +242,22 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     assert.notEqual(content.items[0].shortUrl,short);
     await search();
     await page.getByText('現在のページを保存（2件）').waitFor();
+    await page.getByRole('checkbox',{name:'このページをすべて選択'}).check();
+    await page.getByRole('button',{name:/選択した公開設定のリンクを停止/}).click();
+    const current=db.prepare('SELECT revision FROM links WHERE id=?').get(id);
+    const concurrent=await patch(id,{title:'並行編集'},{'If-Match':'"sl-'+id+'-v'+current.revision+'"','Idempotency-Key':'bulk-race'});
+    assert.equal(concurrent.status,200);
+    losePauseResponse=true;
+    await dialog.getByRole('button',{name:'停止する'}).click();
+    await dialog.getByText(/結果未確認/).waitFor();
+    const firstRevision=db.prepare('SELECT revision FROM links WHERE id<>?').get(id).revision;
+    await dialog.getByRole('button',{name:'未確認・未実行分を再試行'}).click();
+    await dialog.getByText(/変更あり・再取得が必要/).waitFor();
+    await dialog.getByText('停止済み 1 / 2 件').waitFor();
+    await dialog.getByRole('button',{name:'一覧を再取得'}).click();
+    assert.equal(db.prepare('SELECT status FROM links WHERE id=?').get(id).status,'active');
+    assert.equal(db.prepare('SELECT status FROM links WHERE id<>?').get(id).status,'paused');
+    assert.equal(db.prepare('SELECT revision FROM links WHERE id<>?').get(id).revision,firstRevision);
     await page.getByText('URLをまとめて登録',{exact:true}).click();
     await page.getByLabel('登録するURL').fill('https://one.test\nhttps://ONE.test/\ninvalid\nhttps://two.test/');
     await page.getByText('登録内容を確認',{exact:true}).click();
