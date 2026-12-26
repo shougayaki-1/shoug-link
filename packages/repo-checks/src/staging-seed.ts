@@ -1,4 +1,4 @@
-// Offline only. Independently verify the target, migration journal (0001–0015),
+// Offline only. Independently verify the target, migration journal (0001–0016),
 // Access identity and hostname before preparing a seed. Never log bound values.
 type VerifiedSeed = {
   ownerId: string;
@@ -41,6 +41,7 @@ const requiredMigrations = [
   '0013_mcp_operation_logs.sql',
   '0014_webhooks.sql',
   '0015_metadata_releases.sql',
+  '0016_link_list_order.sql',
 ];
 const untouched = [
   `(SELECT json_group_array(name) FROM (SELECT name FROM d1_migrations ORDER BY id))

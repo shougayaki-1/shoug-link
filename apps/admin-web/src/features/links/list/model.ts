@@ -1,7 +1,8 @@
-import { listInput } from '@shoug-link/admin-contract/links';
+import { linkSort, listInput, type ListQuery as ApiListQuery } from '@shoug-link/admin-contract/links';
 
 export type Status = 'active' | 'paused' | 'deleted';
-export type ListQuery = { folderId?:string; tagIds?:string; favorite?: 'true'; q?: string; cursor?: string; limit?: number; status?: Status };
+export type ListQuery = { folderId?:string; tagIds?:string; favorite?: 'true'; q?: string; cursor?: string;
+  limit?: number; status?: Status; sort?: ApiListQuery['sort'] };
 export type ListItem = {
   folderId?: string|null;
   tagIds?: string[];
@@ -28,10 +29,16 @@ export function validSearch(value: string) {
   return value.length <= 256 && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
+export function sortFilter(value: string | null) {
+  const sort = linkSort.safeParse(value);
+  return sort.success && sort.data !== 'newest' ? sort.data : undefined;
+}
+
 export function fromLocation(): ListQuery {
   const params = new URLSearchParams(location.search);
   const q = params.get('q')?.trim();
   const status = params.get('status');
+  const sort = sortFilter(params.get('sort'));
   const classification = listInput.pick({folderId:true,tagIds:true}).safeParse({
     folderId:params.get('folderId')??undefined,tagIds:params.get('tagIds')??undefined,
   });
@@ -40,10 +47,11 @@ export function fromLocation(): ListQuery {
     ...(params.get('favorite') === 'true' && { favorite: 'true' as const }),
     ...(q && validSearch(q) && { q }),
     ...(isStatus(status) && { status }),
+    ...(sort && {sort}),
   };
 }
 
-export function saveFilters({ q, status, favorite, folderId, tagIds }: ListQuery) {
+export function saveFilters({ q, status, favorite, folderId, tagIds, sort }: ListQuery) {
   const url = new URL(location.href);
   // Keep pasted URLs and query strings out of navigation history.
   if (q && !/[:/?#@=&%]/.test(q)) url.searchParams.set('q', q);
@@ -56,6 +64,8 @@ export function saveFilters({ q, status, favorite, folderId, tagIds }: ListQuery
   else url.searchParams.delete('favorite');
   if (status) url.searchParams.set('status', status);
   else url.searchParams.delete('status');
+  if (sort && sort !== 'newest') url.searchParams.set('sort', sort);
+  else url.searchParams.delete('sort');
   if (url.href !== location.href) history.pushState(null, '', url);
 }
 

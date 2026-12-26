@@ -336,7 +336,25 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     assert.equal(await page.getByRole('listitem').filter({hasText:'short.test/'}).count(),1);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.getByRole('button',{name:'分類を解除'}).click();
+    const sort=page.getByRole('combobox',{name:'並び順',exact:true});
+    const term=page.getByRole('searchbox',{name:'リンクを検索'});
+    await term.fill(width===320?'確認済み':'行2');
+    await sort.selectOption('updated');
     await search();
+    await page.getByText('1ページ目・1件（更新が新しい順）',{exact:true}).waitFor();
+    await page.reload();
+    await original.waitFor();
+    assert.equal(await sort.inputValue(),'updated');
+    assert.equal(await term.inputValue(),width===320?'確認済み':'行2');
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await term.fill('');
+    await sort.selectOption('oldest');
+    await search();
+    await page.getByText('1ページ目・2件（古い順）',{exact:true}).waitFor();
+    await page.getByRole('listitem').first().getByText(short,{exact:true}).waitFor();
+    await sort.selectOption('newest');
+    await search();
+    await page.waitForURL(url=>!url.searchParams.has('sort')&&!url.searchParams.has('q'));
     await page.getByRole('listitem').filter({hasText:'short.test/'}).nth(1).waitFor();
     await page.getByRole('checkbox',{name:'このページをすべて選択'}).check();
     await page.getByText('選択したリンクを保存（2件）').waitFor();
@@ -439,6 +457,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
       assert.equal(db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(destination).n,1);
     }
     assert.equal(count(),prior+4);
+    // The sort persistence check reloaded without classification filters.
+    await page.getByRole('button',{name:'フォルダ・タグ',exact:true}).click();
     await page.getByText('分類を作成',{exact:true}).click();
     await page.getByLabel('分類名').fill('参考文献');
     await page.getByRole('button',{name:'最上位にフォルダを作成'}).click();

@@ -1,4 +1,4 @@
-import { setPasswordInput, passwordStatus } from '@shoug-link/admin-contract/links';
+import { linkSort, setPasswordInput, passwordStatus } from '@shoug-link/admin-contract/links';
 import { resetUsageInput, setUsageInput, usageReceipt, usageView } from '@shoug-link/admin-contract/links';
 import {rulesInput,rulesView,simulationInput,simulationResult} from '@shoug-link/admin-contract/rules';
 import { aliasPage, aliasReceipt, createAliasInput, domainPage, updateAliasInput } from '@shoug-link/admin-contract/links';
@@ -213,13 +213,17 @@ export const openapi = {
       responses:{'200':{description:'Version with settings',content:json(historyDetail)},...authFailures,
         '404':failure('Version not found')},
     }},
-    '/links':{get:{operationId:'listLinks',summary:'List authorized short links (newest creation first)',
+    '/links':{get:{operationId:'listLinks',summary:'List authorized short links (newest creation by default)',
       parameters:[{name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+        {name:'sort',in:'query',schema:{...z.toJSONSchema(linkSort),default:'newest'},
+          description:'Creation time descending or ascending, or most recently updated. Ties use the link ID in the same direction.'},
         {name:'folderId',in:'query',schema:z.toJSONSchema(linkId)},
         {name:'tagIds',in:'query',style:'form',explode:false,description:'Require all selected tags',
           schema:{type:'array',minItems:1,maxItems:10,uniqueItems:true,items:z.toJSONSchema(linkId)}},
         {name:'favorite',in:'query',schema:{type:'boolean'}},
-        {name:'q',in:'query',schema:{type:'string',minLength:1,maxLength:256}},{name:'status',in:'query',schema:{type:'string',enum:['active','paused','deleted']}},
+        {name:'q',in:'query',schema:{type:'string',minLength:1,maxLength:256},
+          description:'Literal substring of title, primary slug, destination, memo or assigned tag name.'},
+        {name:'status',in:'query',schema:{type:'string',enum:['active','paused','deleted']}},
         {name:'domainId',in:'query',schema:z.toJSONSchema(linkId)},{name:'cursor',in:'query',schema:{type:'string',maxLength:140},description:'Opaque continuation for the same filters'}],
       responses:{'200':{description:'Bounded page',content:json(linkPage)},...authFailures,'400':failure('Invalid filter or cursor')},
     },post:{operationId:'createLink',summary:'Create a short link',

@@ -18,11 +18,12 @@ import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import { fromLocation, isStatus, listError, saveFilters, validSearch,
+import { fromLocation, isStatus, listError, saveFilters, sortFilter, validSearch,
   type ListItem, type ListLinks, type ListPage, type ListQuery } from './model.ts';
 
 type Clipboard = (text: string) => Promise<void>;
 const labels = { active: '公開中', paused: '停止中', deleted: '削除済み' };
+const orders = { newest: '新しい順', oldest: '古い順', updated: '更新が新しい順' };
 
 function PublicationStatus({item}:{item:ListItem}) {
   const [now, setNow] = useState(Date.now);
@@ -184,6 +185,7 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
           ...(draft.folderId && {folderId:draft.folderId}),
           ...(draft.tagIds && {tagIds:draft.tagIds}),
           ...(draft.status && { status: draft.status }),
+          ...(draft.sort && { sort: draft.sort }),
           ...(draft.favorite && { favorite: draft.favorite }),
         };
         saveFilters(next);
@@ -191,7 +193,7 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
       }} sx={{ display: 'grid', gap: 1.5, alignItems: 'start',
         gridTemplateColumns: { xs: '1fr auto', sm: '1fr auto auto' } }}>
         <TextField type="search" label="リンクを検索" autoComplete="off" value={draft.q ?? ''}
-          helperText={invalid ? '制御文字を除き256文字以内で入力してください。' : 'タイトル・短縮名・転送先'}
+          helperText={invalid ? '制御文字を除き256文字以内で入力してください。' : 'タイトル・短縮名・転送先・説明・タグ名'}
           error={invalid} sx={{ gridColumn: { xs: '1 / -1', sm: 'auto' }, minWidth: 0 }}
           onChange={event => setDraft({ ...draft, q: event.target.value })} />
         <Box component="select" aria-label="状態" value={draft.status ?? ''}
@@ -205,9 +207,17 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
           {Object.entries(labels).map(([status, label]) => <option key={status} value={status}>{status === 'active' ? '公開設定（期間外含む）' : label}</option>)}
         </Box>
         <Button type="submit" variant="contained" sx={{ mt: 0.5 }}>検索</Button>
-        <FormControlLabel label="お気に入りのみ" sx={{ gridColumn: '1 / -1', minHeight: 48, m: 0 }}
-          control={<Checkbox checked={draft.favorite === 'true'} onChange={event =>
-            setDraft({ ...draft, favorite: event.target.checked ? 'true' : undefined })} />} />
+        <Box sx={{ gridColumn:'1 / -1', display:'flex', gap:1, flexWrap:'wrap', alignItems:'center' }}>
+          <Box component="select" aria-label="並び順" value={draft.sort ?? 'newest'}
+            onChange={event=>setDraft({...draft,sort:sortFilter(event.target.value)})}
+            sx={{height:48,px:1,minWidth:0,flex:'1 1 150px',font:'inherit',border:1,borderRadius:1,
+              bgcolor:'background.paper',color:'text.primary',borderColor:'divider'}}>
+            {Object.entries(orders).map(([sort,label])=><option key={sort} value={sort}>{label}</option>)}
+          </Box>
+          <FormControlLabel label="お気に入りのみ" sx={{minHeight:48,m:0}}
+            control={<Checkbox checked={draft.favorite === 'true'} onChange={event =>
+              setDraft({ ...draft, favorite: event.target.checked ? 'true' : undefined })} />} />
+        </Box>
         {import.meta.env.VITE_WEB_API_ENABLED==='true' &&
           <ClassificationFilters draft={draft} onChange={setDraft} />}
       </Box>
@@ -218,7 +228,7 @@ export function LinkList({ generation, listLinks, writeClipboard }: Props) {
       ) : !page ? <Typography role="status" sx={{ mt: 2 }}>読み込み中…</Typography> : (
         <>
           <Typography role="status" variant="body2" color="text.secondary" sx={{ mt: 2 }}>
-            {page.items.length ? `${cursors.length + 1}ページ目・${page.items.length}件（新しい順）`
+            {page.items.length ? `${cursors.length + 1}ページ目・${page.items.length}件（${orders[filters.sort ?? 'newest']}）`
               : filters.q || filters.status || filters.favorite || filters.folderId || filters.tagIds || cursors.length ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}
           </Typography>
           <PageRows items={page.items} writeClipboard={writeClipboard} reload={()=>setFilters({...filters})} />

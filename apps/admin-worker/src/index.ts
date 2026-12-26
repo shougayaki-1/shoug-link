@@ -258,10 +258,16 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     }
     const parsed=listInput.safeParse(params);
     if(!parsed.success)return problem(requestId,'invalid','invalid_list_query');
-    const {q,status,domainId,cursor,favorite}=parsed.data;
+    const {q,status,domainId,cursor,favorite,sort='newest'}=parsed.data;
     const favoriteValue = favorite === undefined ? null : Number(favorite === 'true');
     const limit=Number(parsed.data.limit??50);
     const filterValues = [q??null, status??null, domainId??null];
+    // Preserve existing newest-first cursors. Only fixed SQL fragments are
+    // selected here. The request never supplies an identifier or direction.
+    if (sort!=='newest') filterValues.push('sort',sort);
+    const timestamp=sort==='updated'?'updated_at':'created_at';
+    const direction=sort==='oldest'?'ASC':'DESC';
+    const after=sort==='oldest'?'>':'<';
     if (favorite !== undefined) filterValues.push(favorite);
     const {folderId,tagIds}=parsed.data;
     const tags=tagIds?.split(',').sort() ?? [];
@@ -271,34 +277,41 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
       ...tags.map(()=>'AND l.id IN (SELECT link_id FROM link_tags WHERE tag_id=?)'),
     ].join(' ');
     const fingerprint = await filterFingerprint(filterValues);
-    let afterAt:number|null=null,afterId:string|null=null;
+    const position:(number|string)[]=[];
     if(cursor!==undefined){
       const match=/^(0|[1-9][0-9]{0,14})\.([a-f0-9-]{36})\.([a-f0-9]{64})$/.exec(cursor);
-      if(!match||!linkId.safeParse(match[2]).success||match[3]!==fingerprint||!Number.isSafeInteger(Number(match[1]))) {
+      if(!match?.[2]||!linkId.safeParse(match[2]).success||match[3]!==fingerprint||!Number.isSafeInteger(Number(match[1]))) {
         return problem(requestId,'invalid','invalid_cursor');
       }
-      afterAt=Number(match[1]);afterId=match[2]??null;
+      position.push(Number(match[1]),match[2]);
     }
     // One guarded read: an authorized empty page is one sentinel row; a
     // missing current owner/permission is zero rows, never an empty success.
+    // On SQLite, CROSS JOIN keeps the ordered links stream ahead of primary
+    // URL lookups. Otherwise a small page sorts every reservation first.
     const result=await db.prepare(`WITH admitted AS(SELECT a.id FROM principals a WHERE ${principalFilter}),
-      page AS (SELECT l.id,${assignmentFields},p.normalized_slug AS slug,d.hostname,l.destination_url,l.title,l.description,l.is_favorite,l.starts_at,l.expires_at,l.status,l.revision,l.created_at
-        FROM links l JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 JOIN domains d ON d.id=p.domain_id
+      page AS (SELECT l.id,${assignmentFields},p.normalized_slug AS slug,d.hostname,l.destination_url,l.title,l.description,l.is_favorite,l.starts_at,l.expires_at,l.status,l.revision,l.created_at,l.${timestamp} AS sort_at
+        FROM links l CROSS JOIN public_urls p ON p.link_id=l.id AND p.is_primary=1 JOIN domains d ON d.id=p.domain_id
         WHERE EXISTS(SELECT 1 FROM admitted) AND ((? IS NULL AND l.status<>'deleted') OR l.status=?)
           AND (? IS NULL OR d.id=?) AND (? IS NULL OR l.is_favorite=?)
           ${classification}
           AND (? IS NULL OR instr(lower(l.title),lower(?))>0 OR
-            instr(lower(p.normalized_slug),lower(?))>0 OR instr(lower(l.destination_url),lower(?))>0)
-          AND (? IS NULL OR l.created_at<? OR (l.created_at=? AND l.id<?))
-        ORDER BY l.created_at DESC,l.id DESC LIMIT ?)
-      SELECT page.* FROM admitted LEFT JOIN page ON 1=1 ORDER BY page.created_at DESC,page.id DESC`)
+            instr(lower(p.normalized_slug),lower(?))>0 OR instr(lower(l.destination_url),lower(?))>0 OR
+            instr(lower(l.description),lower(?))>0 OR l.id IN (
+              SELECT link_id FROM link_tags WHERE tag_id IN (SELECT id FROM tags WHERE instr(lower(name),lower(?))>0)))
+          ${position.length?`AND (l.${timestamp},l.id) ${after} (?,?)`:''}
+        ORDER BY l.${timestamp} ${direction},l.id ${direction} LIMIT ?)
+      SELECT page.* FROM admitted LEFT JOIN page ON 1=1 ORDER BY page.sort_at ${direction},page.id ${direction}`)
       .bind(owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read',status??null,status??null,domainId??null,domainId??null,
-        favoriteValue,favoriteValue,...(folderId?[folderId]:[]),...tags,q??null,q??null,q??null,q??null,afterAt,afterAt,afterAt,afterId,limit+1).all<ListRow|{id:null}>();
+        favoriteValue,favoriteValue,...(folderId?[folderId]:[]),...tags,
+        q??null,q??null,q??null,q??null,q??null,q??null,...position,limit+1)
+      .all<(ListRow & {sort_at:number})|{id:null}>();
     if(!result.success||!Array.isArray(result.results)||result.results.length>limit+1)throw new Error('Invalid list result');
     if(!result.results.length)return problem(requestId,'forbidden','links_read_denied');
     if(result.results.length===1&&result.results[0]?.id===null)return Response.json({items:[],nextCursor:null},{headers:safeHeaders});
     const authorizedRows=result.results.map(row=>{
       if(row.id===null||![0,1].includes(row.is_favorite)||!linkId.safeParse(row.id).success||!Number.isSafeInteger(row.created_at)||
+        !Number.isSafeInteger(row.sort_at)||row.sort_at<0||row.sort_at>253402300799999||
         !Number.isSafeInteger(row.revision)||row.revision<1||typeof row.title!=='string'||
         (row.description!==null&&typeof row.description!=='string'))throw new Error('Invalid list row');
       return {...linkBody(row),...assignment(row),title:row.title,description:row.description,isFavorite:row.is_favorite===1,
@@ -307,7 +320,7 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     });
     const page=authorizedRows.slice(0,limit);
     const last=result.results[limit-1];
-    const nextCursor=result.results.length>limit&&last?.id!==null&&last!==undefined?`${last.created_at}.${last.id}.${fingerprint}`:null;
+    const nextCursor=result.results.length>limit&&last?.id!==null&&last!==undefined?`${last.sort_at}.${last.id}.${fingerprint}`:null;
     return Response.json({items:page,nextCursor},{headers:safeHeaders});
   });
 

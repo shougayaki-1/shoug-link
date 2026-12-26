@@ -105,11 +105,12 @@ test('missing, reordered, renamed or extra migrations fail closed before seed', 
   for (const change of [
     'DROP TABLE d1_migrations',
     'DELETE FROM d1_migrations WHERE id=3',
-    'UPDATE d1_migrations SET id=16 WHERE id=1',
+    'UPDATE d1_migrations SET id=17 WHERE id=1',
     'DELETE FROM d1_migrations WHERE id=14',
     'DELETE FROM d1_migrations WHERE id=15',
+    'DELETE FROM d1_migrations WHERE id=16',
     "UPDATE d1_migrations SET name='0003_unknown.sql' WHERE id=3",
-    "INSERT INTO d1_migrations(name) VALUES ('0016_future.sql')",
+    "INSERT INTO d1_migrations(name) VALUES ('0017_future.sql')",
   ]) {
     const {db, apply, counts} = open(t);
     db.exec(change);

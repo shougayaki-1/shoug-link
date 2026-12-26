@@ -192,6 +192,59 @@ test('authorized bounded list, exact filters, stable same-timestamp continuation
   assert.deepEqual(effects(db),before);
 });
 
+test('memo and tag searches combine with filters, and continuation is bound to the chosen order',async t=>{
+  const {app,db,post,get}=setup(t);
+  const {createAdminClient}=await import('@shoug-link/admin-sdk');
+  const api=createAdminClient({origin:config.origin,accessToken:async()=>'synthetic.token',transport(request){
+    request.headers.set('cf-access-jwt-assertion',assertion);
+    return app.fetch(request);
+  }});
+  db.prepare("INSERT INTO tags VALUES (?,'Review 共有','review 共有',NULL,1)").run(primary);
+  const ids=[];
+  for (let i=0;i<4;i++) {
+    const response=await post({destinationUrl:'https://target.test/'+i,slug:'item-'+i,
+      description:i%2===0?'読書メモ 100%_':'',tagIds:i>0?[primary]:[]},{'Idempotency-Key':'search-'+i});
+    assert.equal(response.status,201);
+    const {id}=await response.json();
+    ids.push(id);
+    db.prepare('UPDATE links SET created_at=?,updated_at=?,is_favorite=? WHERE id=?')
+      .run(i<2?10:20,i%2?40:50,Number(i===2),id);
+  }
+  const before=effects(db);
+  const matches=async filters=>(await api.listLinks(filters)).items.map(row=>row.id).sort();
+  assert.deepEqual(await matches({q:'読書メモ'}),[ids[0],ids[2]].sort());
+  assert.deepEqual(await matches({q:'%_'}),[ids[0],ids[2]].sort());
+  assert.deepEqual(await matches({q:'REVIEW 共有'}),ids.slice(1).sort());
+  assert.deepEqual(await matches({q:'共有',tagIds:primary,favorite:true}),[ids[2]]);
+  assert.deepEqual(await matches({q:'存在しない'}),[]);
+  const group=(a,b)=>[ids[a],ids[b]].sort();
+  const oldest=[...group(0,1),...group(2,3)];
+  const updated=[...group(0,2).reverse(),...group(1,3).reverse()];
+  for(const [sort,expected] of [['oldest',oldest],['newest',oldest.toReversed()],['updated',updated]]) {
+    const seen=[];
+    let cursor;
+    do {
+      const page=await api.listLinks({sort,limit:1,cursor});
+      assert.equal(page.items.length,1);
+      seen.push(page.items[0].id);
+      assert.ok(seen.length<=ids.length);
+      cursor=page.nextCursor;
+      if (seen.length===1) {
+        const other=sort==='newest'?'oldest':'newest';
+        await problem(await get('/links?sort='+other+'&cursor='+cursor),400,'invalid_cursor');
+      }
+    } while (cursor);
+    assert.deepEqual(seen,expected);
+  }
+  assert.equal((await api.listLinks({limit:1})).nextCursor,(await api.listLinks({limit:1,sort:'newest'})).nextCursor);
+  for (const query of ['sort=oldest&sort=updated','sort=updated%20desc']) {
+    await problem(await get('/links?'+query),400,'invalid_list_query');
+  }
+  assert.deepEqual(effects(db),before);
+  db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
+  await problem(await get('/links?q=Review&sort=updated'),403,'links_read_denied');
+});
+
 test('favorite edits preserve revision, replay, history and filtered continuation semantics', async t => {
   const { app, db, post, patch, get } = setup(t, { permissions: ['links:create', 'links:read', 'links:update'] });
   const { createAdminClient } = await import('@shoug-link/admin-sdk');

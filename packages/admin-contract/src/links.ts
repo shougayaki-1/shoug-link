@@ -55,7 +55,9 @@ export const updateInput = z.strictObject({
   description:z.string().max(4096).nullable().optional(),
   status:z.enum(['active','paused']).optional(),
 }).refine(input=>Object.keys(input).length>0);
+export const linkSort = z.enum(['newest','oldest','updated']);
 export const listInput = z.strictObject({
+  sort:linkSort.optional(),
   folderId:linkId.optional(),
   tagIds:z.string().max(369).refine(value=>{
     const ids=value.split(',');
