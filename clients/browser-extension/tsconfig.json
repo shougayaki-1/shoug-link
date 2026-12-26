@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext", "moduleResolution": "Bundler", "jsx": "react-jsx",
+    "types": ["node", "vite/client"], "skipLibCheck": true
+  },
+  "include": ["entrypoints", "lib", "wxt.config.ts"]
+}
