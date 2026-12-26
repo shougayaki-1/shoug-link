@@ -9,6 +9,7 @@ const entry=process.argv[2];
 if (!entry?.startsWith('/')) throw Error('Expected absolute local Miniflare entry');
 const {Miniflare,Response}=await import(pathToFileURL(entry));
 const root=new URL('../',import.meta.url);
+const withWeb=process.argv[3]==='--with-web';
 const aud='c'.repeat(64),issuer='https://synthetic.cloudflareaccess.com';
 const bindings={
   MCP_ENABLED:'true',MCP_CREATE_ENABLED:'true',MCP_ORIGIN:'https://tools.test',MCP_ACCESS_AUDIENCE:aud,
@@ -35,6 +36,22 @@ function isolated(name) {
   };
 }
 const mcp=await readFile(new URL('mcp.js',root),'utf8');
+const admin=await readFile(new URL(withWeb?'direct.js':'admin.js',root),'utf8');
+// A local service binding does not receive the edge-only Access context.
+// Model just the Web audience for the synthetic Admin host. Both handlers
+// must still verify real signatures independently against the fixture JWKS.
+const adminModules=withWeb ? {
+  bindings:{...bindings,WEB_API_ENABLED:'true',WEB_CSRF_SECRET:'d'.repeat(64)},
+  modules:[
+    {type:'ESModule',path:'web-edge.js',contents:`import web from './direct.js';
+      export { McpAdmin } from './direct.js';
+      export default {fetch(request,env) {
+        if(new URL(request.url).origin!==env.ADMIN_ORIGIN) throw Error('unexpected test URL');
+        return web.fetch(request,env,{access:{aud:env.WEB_ACCESS_AUDIENCE}});
+      }};`},
+    {type:'ESModule',path:'direct.js',contents:admin},
+  ],
+} : {modules:true,script:admin};
 const mf=new Miniflare({
   host:'127.0.0.1',port:0,cf:false,d1Persist:false,
   workers:[
@@ -55,7 +72,7 @@ const mf=new Miniflare({
       ],
     },
     {
-      ...isolated('admin'),modules:true,script:await readFile(new URL('admin.js',root),'utf8'),
+      ...isolated('admin'),...adminModules,
       d1Databases:{CORE_DB:'00000000-0000-4000-8000-000000000001'},
     },
   ],
@@ -74,6 +91,20 @@ try {
     statement("INSERT INTO principal_permissions VALUES ('p','links:read',123),('p','links:create',123)"),
   ]);
   const worker=await mf.getWorker('tools');
+  const web=await mf.getWorker('admin');
+  const document=(audience,path='/')=>{
+    const jwt=assertion(audience);
+    return web.fetch(bindings.ADMIN_ORIGIN+path,{headers:{'cf-access-jwt-assertion':jwt,cookie:'CF_Authorization='+jwt}});
+  };
+  if (withWeb) {
+    assert.equal((await document(aud)).status,401);
+    assert.equal((await document(bindings.ACCESS_AUDIENCE)).status,401);
+    assert.equal((await document(bindings.WEB_ACCESS_AUDIENCE,'/mcp')).status,404);
+    const page=await document(bindings.WEB_ACCESS_AUDIENCE);
+    assert.equal(page.status,200);
+    assert.match(page.headers.get('cache-control'),/no-store/);
+    assert.match(await page.text(),/src="\/assets\/index-[\w-]+\.js"/);
+  }
   const call=(name,args,audience=aud)=>worker.fetch(bindings.MCP_ORIGIN+'/mcp',{
     method:'POST',headers:{host:'tools.test','content-type':'application/json',accept:'application/json, text/event-stream',
       authorization:'Bearer oauth:synthetic.token','cf-access-jwt-assertion':assertion(audience)},
@@ -103,9 +134,11 @@ try {
   assert.doesNotMatch(JSON.stringify([first,read,qr]),/destination.test|private=value/);
   await statement("DELETE FROM principal_permissions WHERE permission='links:read'").run();
   assert.equal((await invoke('get_link',args)).isError,true);
+  if (withWeb) assert.equal((await document(bindings.WEB_ACCESS_AUDIENCE)).status,403);
   assert.deepEqual(lookedUp,new Set(['tools','admin']));
   assert.deepEqual(await statement(`SELECT (SELECT count(*) FROM links) links,(SELECT count(*) FROM link_versions) versions,
     (SELECT count(*) FROM outbox_events) events,(SELECT count(*) FROM mcp_operation_logs) operations`).first(),
   {links:1,versions:1,events:1,operations:5});
   console.log('Local workerd RPC: independent JWKS, create/replay, read, QR, revocation and D1 effects passed');
+  if (withWeb) console.log('Embedded Web and named RPC coexist with distinct audiences and live permissions');
 } finally {await mf.dispose();}

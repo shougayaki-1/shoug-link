@@ -104,4 +104,20 @@ try {
   assert.equal((await verifyWebhook(secret,new Headers(packets[0].headers),Buffer.from(packets[0].body))).event,'link.created');
   assert.equal((await s("SELECT status FROM webhook_deliveries").first()).status,'delivered');
   console.log('Local D1 webhook passed: concurrent staging, delivery, signature verification, terminal status.');
+  await db.batch([
+    s("UPDATE principals SET external_issuer='issuer',external_subject='subject' WHERE id='owner'"),
+    s("INSERT INTO principal_permissions VALUES ('owner','links:update',1)"),
+  ]);
+  const owner={actorId:'owner',idempotencyKey:'release',
+    accessOwner:{issuer:'issuer',subject:'subject',expiresAtSeconds:Math.floor(Date.now()/1000)+300}};
+  const release=await repo.changeUsageLimit(owner,item.id,item.revision,{action:'delete'});
+  const refresh=[];
+  const pending={async send(notice){refresh.push(notice);}};
+  await Promise.all([dispatchMetadata(db,pending),dispatchMetadata(db,pending)]);
+  assert.equal(refresh.length,1);
+  const capture=await jobs.target(await jobs.claim(refresh[0].jobId));
+  assert.equal(capture.payload.revision,release.revision);
+  assert.equal(await jobs.complete(capture,fields),true);
+  assert.equal((await readMetadata(db,item.id)).siteName,fields.siteName);
+  console.log('Local D1 restriction release passed: one fresh metadata job, current revision only.');
 } finally {await mf.dispose();}

@@ -17,6 +17,12 @@ MCP 用の Worker は専用 Access application に置き、POST /mcp のみを�
 - ローカル workerd の独立2 Worker と一時 D1 で名前付き RPC を実行。ネットワークはループバックに限定し、合成エッジが Host と Access コンテキストを提供。各 Worker の JWKS 要求をローカルで合成公開鍵に応答させ、それ以外は拒否。誤った audience を拒否し、作成・再送・読み取り・QR・権限撤回の5件を記録。リンク・履歴・outbox は各1件。テスト専用のエッジは配備物に含めない。
 - 再現には pnpm build 後、信頼済みローカルの esbuild 0.28.2 で apps/mcp-worker/dist/index.js と apps/admin-worker/dist/worker.js を個別に ESM へバンドルする。フラグは `--bundle --minify --format=esm --platform=browser --conditions=workerd,worker,browser --target=es2022 --external:cloudflare:workers`。隔離した一時ディレクトリの直下に mcp.js、admin.js、packages/core-db/migrations のコピーを migrations/ として配置。apps/mcp-worker/test/local-rpc.mjs を test/ に置き、外部通信・ホームへのアクセスを遮断して `node test/local-rpc.mjs <既設Miniflareの絶対パス>` を実行。配備やクラウド接続は不要。
 - Codex CLI 0.172.0 で mcp add の --url と mcp login のヘルプを確認。実アカウントへの登録、Managed OAuth の discovery・同意・更新、エッジでのヘッダー転送、実サービスでの実行、無料枠 CPU 計測は未実施。#2 と #29 の承認済み検証が先。テスト結果から本番提供可とは判断しない。
+
+## Web 同梱版との共存
+
+`node apps/admin-worker/scripts/embed-web.mjs` の生成物にも同じ名前付き `McpAdmin` を含める。バインディング設定と利用許可は別途必要で、HTTP から RPC を直接呼び出す経路は設けない。前記の手順で `apps/admin-worker/dist/direct-entry.js` も一時ディレクトリの `direct.js` にバンドルし、`node test/local-rpc.mjs <既設Miniflareの絶対パス> --with-web` を追加実行する。
+
+ローカルでは Web の署名済み本人で HTML を取得でき、API または MCP 用の署名では 401、Web の `/mcp` では 404 になった。読取権限を撤回すると Web は 403、RPC も失敗した。実 Access の入場判定はこの試験に含まない。Web・API・MCP の audience は個別に必要で、設定値の重複を HTTP の各入口でも拒否する。
 - 復旧時は作成、シミュレーション、MCP の順に停止できる。即時停止は両 Worker の MCP_ENABLED を解除。既存の履歴・予約・監査を保持し、DB の巻き戻しは行わない。
 
 [Cloudflare Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/)、

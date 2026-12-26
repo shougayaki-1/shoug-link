@@ -7,7 +7,8 @@ import { gzipSync } from 'node:zlib';
 //   node apps/admin-worker/scripts/embed-web.mjs
 // Reads the existing Web build verbatim, including its VITE_WEB_API_ENABLED choice.
 // The optional dist/direct-entry.js runs the API and Web shell as a single Worker
-// without a Static Assets binding. The normal dist/index.js is still API-only.
+// and retains the private named RPC entry. Neither RPC bindings nor HTTP routes
+// are created here. The normal dist/index.js is still API-only.
 // Regenerate after each Web build. No deployment or Worker variables are changed.
 //
 // A local review budget for the generated module, excluding Worker code and dependencies.
@@ -62,6 +63,7 @@ if (import.meta.main) {
   rmSync(output, {force:true});
   const assets = readWebAssets(fileURLToPath(new URL('../../admin-web/dist/', import.meta.url)));
   const source = "import { createDirectWorker } from './direct-assets.js';\n" +
+    "export { McpAdmin } from './worker.js';\n" +
     'export default createDirectWorker(new Map(' + JSON.stringify([...assets]) + '));\n';
   const bytes = Buffer.byteLength(source);
   if (bytes > budget) throw new Error('Generated Web module exceeds the local review budget');

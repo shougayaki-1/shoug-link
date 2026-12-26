@@ -115,6 +115,9 @@ try {
   const [one,two]=await Promise.all([setRules(),setRules()]);
   assert.deepEqual(one,two);
   assert.equal(one.revision,9);
+  await assert.rejects(repo.changeUsageLimit(scope('limit-on-rules'),x.id,9,set),{code:'rules-restricted'});
+  await assert.rejects(repo.replaceRules(scope('rules-on-limit'),limited.id,4,[rule]),{code:'rules-restricted'});
+  assert.equal(await usage(),0);
   const snapshot=async version=>JSON.parse((await s('SELECT snapshot_json FROM link_versions WHERE link_id=? AND version=?',x.id,version).first()).snapshot_json);
   const stored=(await snapshot(9)).rules;
   assert.deepEqual(stored.map(({id,...rest})=>rest),[rule,{...rule,name:'無効',enabled:false}]
@@ -126,21 +129,27 @@ try {
   assert.deepEqual((await snapshot(11)).rules,[]);
   assert.equal((await s('SELECT count(*) n FROM redirect_rules').first()).n,0);
   const enrollment = { password: crypto.randomUUID(), intentSecret: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex') };
-  const enroll = () => repo.create(scope('create-locked'),
-    { ...input, slug: 'locked', usageLimit: once, folderId, tagIds: [tagId] }, enrollment);
-  await assert.rejects(enroll(), { code: 'forbidden' });
-  await s("INSERT INTO principal_permissions VALUES ('fake-owner','links:password',123)").run();
+  // Catalog deletion above must remain effective even when protection is
+  // requested in the same batch. Use a fresh live tag for the success path.
+  const enrollWithTag = id => repo.create(scope('create-locked'),
+    { ...input, slug: 'locked', usageLimit: once, folderId, tagIds: [id] }, enrollment);
+  await assert.rejects(enrollWithTag(tagId), { code: 'forbidden' });
+  await s("INSERT INTO principal_permissions VALUES ('fake-owner','links:password',123),('fake-owner','tags:create',123)").run();
+  await assert.rejects(enrollWithTag(tagId), { code: 'invalid-classification' });
+  assert.equal(await s("SELECT id FROM public_urls WHERE normalized_slug='locked'").first(), null);
+  const {id:activeTag}=await repo.createClassification(scope('new-tag'),{resource:'tags',name:'Active tag'});
+  const enroll=()=>enrollWithTag(activeTag);
   const locked = await enroll();
   assert.deepEqual(await enroll(), locked);
   const inspect = () => s(`SELECT l.revision,c.credential_revision,u.used_count,t.tag_id FROM links l
     JOIN link_usage_limits u ON u.link_id=l.id JOIN link_tags t ON t.link_id=l.id
     LEFT JOIN link_credentials c ON c.link_id=l.id WHERE l.id=?`, locked.id).first();
-  assert.deepEqual(await inspect(), { revision: 1, credential_revision: 1, used_count: 0, tag_id: tagId });
+  assert.deepEqual(await inspect(), { revision: 1, credential_revision: 1, used_count: 0, tag_id: activeTag });
   const replacement = { ...enrollment, password: crypto.randomUUID() };
   const rotate = () => repo.changePassword(scope('rotate'), locked.id, 1, replacement);
   const [rotated, replay] = await Promise.all([rotate(), rotate()]);
   assert.deepEqual(rotated, replay);
-  assert.deepEqual(await inspect(), { revision: 2, credential_revision: 2, used_count: 0, tag_id: tagId });
+  assert.deepEqual(await inspect(), { revision: 2, credential_revision: 2, used_count: 0, tag_id: activeTag });
   await assert.rejects(repo.changePassword(scope('rotate'), locked.id, 1, enrollment), { code: 'idempotency-conflict' });
   await assert.rejects(repo.duplicate(scope('copy'), locked.id, 2), { code: 'password-restricted' });
   await s('CREATE TRIGGER suppress_password_delete BEFORE DELETE ON link_credentials BEGIN SELECT RAISE(IGNORE); END').run();
@@ -149,6 +158,6 @@ try {
   await s('DROP TRIGGER suppress_password_delete').run();
   const release = await repo.changePassword(scope('release'), locked.id, 2, null);
   assert.equal(release.passwordProtected, false);
-  assert.deepEqual(await inspect(), { revision: 3, credential_revision: null, used_count: 0, tag_id: tagId });
+  assert.deepEqual(await inspect(), { revision: 3, credential_revision: null, used_count: 0, tag_id: activeTag });
   console.log(JSON.stringify({scope:'local Miniflare D1',results:['idempotent creation','tombstone uniqueness','stale transitions','same reservation restored','atomic version/audit/outbox counts','classification replay and tag replacement','alias replay, status and tombstone','guarded catalog update and delete','rule replay, ordering, loop guard and removal','atomic create, usage retention, reset and replay','protected enrollment, rotation, replay, rollback and removal']}));
 } finally { await mf.dispose(); }

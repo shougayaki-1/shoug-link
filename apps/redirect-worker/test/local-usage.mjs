@@ -1,4 +1,6 @@
 // Opt in only with an independently verified, installed Miniflare and isolated loopback.
+// In the scratch copy, bundle dist/index.js as ESM with all workspace
+// dependencies (including the rules parser). See sl011-usage-limits.md.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
@@ -12,8 +14,7 @@ const migrations = new URL('../../../packages/core-db/migrations/', import.meta.
 const dist = new URL('../dist/', import.meta.url);
 const verifier = new URL('../../../packages/core-db/dist/password.js', import.meta.url);
 const { createVerifier } = await import(verifier);
-const workerModules = await Promise.all((await readdir(dist)).filter(path => path.endsWith('.js')).map(async path =>
-  ({ type: 'ESModule', path, contents: await readFile(new URL(path, dist), 'utf8') })));
+const worker = await readFile(new URL('index.js', dist), 'utf8');
 const mf = new Miniflare({
   host: '127.0.0.1', port: 0, cf: false, d1Persist: false, compatibilityDate: '2026-02-05',
   d1Databases: { CORE_DB: '00000000-0000-4000-8000-000000000001' },
@@ -27,8 +28,7 @@ const mf = new Miniflare({
       const input = new Request(request);
       input.headers.set('Host', host);
       return redirect.fetch(input, env);
-    }};` }, ...workerModules,
-    { type: 'ESModule', path: '@shoug-link/core-db/password', contents: await readFile(verifier, 'utf8') }],
+    }};` }, { type: 'ESModule', path: 'index.js', contents: worker }],
 });
 try {
   const db = await mf.getD1Database('CORE_DB');
