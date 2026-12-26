@@ -82,7 +82,7 @@ private actor Fixture: HTTPTransport {
     let longest = "oauth:" + String(repeating: "x", count: 8186)
     #expect(accepted(longest))
     #expect(accepted("test.unprefixed"))
-    for bad in ["", "oauth:", "OAuth:x", "other:x", "oauth:a:b", "oauth: x", "oauth:x\r\n", longest + "x"] {
+    for bad in ["", "=", "oauth:=", "oauth:a=b", "oauth:", "OAuth:x", "other:x", "oauth:a:b", "oauth: x", "oauth:x\r\n", longest + "x"] {
         #expect(!accepted(bad))
     }
 }

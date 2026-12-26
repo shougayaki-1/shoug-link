@@ -19,6 +19,7 @@ export {
   type SetUsageInput, type ResetUsageInput, type UsageView, type UsageReceipt,
   compareLinkVersions, type LinkVersion, type LinkVersionSummary, type LinkVersionPage, type VersionChange,
 } from '@shoug-link/admin-contract/links';
+export { isAccessBearerToken };
 export type { CreateLink, UpdateLink, LinkPage };
 export type UpdateFolder = ReturnType<typeof updateFolderInput.parse>;
 export type UpdateTag = ReturnType<typeof updateTagInput.parse>;

@@ -119,7 +119,7 @@ public struct Credentials: Codable, Sendable, Equatable {
 
     var valid: Bool {
         // Cloudflare Managed OAuth may include a literal "oauth:" in its opaque access token.
-        access.utf8.count <= 8192 && access.matches("(?:oauth:)?[A-Za-z0-9._~+/=-]+")
+        access.utf8.count <= 8192 && access.matches("(?:oauth:)?[A-Za-z0-9._~+/-]+=*")
             && (refresh?.matches("[!-~]{1,8192}") ?? true)
     }
     var shared: Credentials { Credentials(access: access, refresh: nil, expires: expires) }

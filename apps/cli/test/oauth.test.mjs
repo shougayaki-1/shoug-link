@@ -144,7 +144,7 @@ test('invalid refresh responses cannot replace credentials or leak into a resour
     new Response('login',{status:302}),new Response('not json'),
     Response.json({access_token:'fresh',token_type:'Bearer',expires_in:900,resource:'https://other.test'}),
     Response.json({access_token:'fresh',token_type:'Basic',expires_in:900}),
-    ...['oauth:','oauth:bad:token','other:token','oauth:x\n','oauth:'+'x'.repeat(8187)].map(access_token =>
+    ...['=', 'oauth:=', 'oauth:a=b', 'other:synthetic-access', 'oauth:', 'oauth:bad:token','other:token','oauth:x\n','oauth:'+'x'.repeat(8187)].map(access_token =>
       Response.json({access_token,token_type:'Bearer',expires_in:900})),
     Response.json({access_token:'fresh',token_type:'Bearer',expires_in:900,extra:'x'.repeat(33000)}),
   ]) {
