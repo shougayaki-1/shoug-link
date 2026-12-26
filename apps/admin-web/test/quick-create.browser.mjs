@@ -21,7 +21,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
   t.after(() => browser.close());
 
   async function pageFor(sub, profile = {}, scenario = '', path = '/test/browser-fixture/', pageOrigin = origin) {
-    const context = await browser.newContext({ ...profile, serviceWorkers: 'block' });
+    const context = await browser.newContext({ ...profile, serviceWorkers: path === '/' ? 'allow' : 'block' });
     sub.after(() => context.close());
     const external = [];
     await context.route('**/*', route => {
@@ -74,6 +74,26 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
       assert.equal(await page.getByRole('textbox', { name: '短縮URL', exact: true }).count(), 0);
     });
   }
+
+  await t.test('offline input stays in memory until explicit online submission', async sub => {
+    const page = await pageFor(sub, devices['iPhone 13']);
+    const input = page.getByRole('textbox', { name: 'リンク先URL' });
+    await input.fill(destination);
+    await page.context().setOffline(true);
+    await page.getByText(/オフラインです/).waitFor();
+    const submit = page.getByRole('button', { name: '短縮する', exact: true });
+    assert.equal(await submit.isDisabled(), true);
+    await page.getByRole('form').evaluate(form => form.requestSubmit());
+    await page.context().setOffline(false);
+    await page.getByText(/オフラインです/).waitFor({ state: 'hidden' });
+    assert.equal(await input.inputValue(), destination);
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 0);
+    await submit.click();
+    await page.getByText('短縮URLを作成しました').waitFor();
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 1);
+    assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    assert.deepEqual(await page.evaluate(() => caches.keys()), []);
+  });
 
   await t.test('invalid text never sends, and quick duplicate submission is suppressed', async sub => {
     const page = await pageFor(sub, {}, 'slow');
@@ -187,5 +207,24 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     assert.equal(await page.getByRole('textbox', { name: 'リンク先URL' }).isDisabled(), true);
     assert.equal(await page.getByRole('button', { name: '短縮する', exact: true }).isDisabled(), true);
     assert.equal(await page.evaluate(() => 'quickCreateFixture' in window), false);
+    assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 0);
+    const manifest = page.locator('link[rel="manifest"]');
+    assert.equal(await manifest.getAttribute('crossorigin'), 'use-credentials');
+    const app = await manifest.evaluate(async link => (await fetch(link.href)).json());
+    assert.equal(app.display, 'standalone');
+    assert.equal(app.start_url, '/');
+    assert.equal(app.id, '/');
+    assert.equal(app.scope, '/');
+    const icons = await page.evaluate(async icons => {
+      const apple = document.querySelector('link[rel="apple-touch-icon"]');
+      return Promise.all([...icons, { src: apple.href }].map(async ({ src }) => {
+        const image = new Image();
+        image.src = src;
+        await image.decode();
+        return [image.naturalWidth, image.naturalHeight];
+      }));
+    }, app.icons);
+    assert.deepEqual(icons, [[192, 192], [512, 512], [180, 180]]);
+    assert.deepEqual(await page.evaluate(() => caches.keys()), []);
   });
 });

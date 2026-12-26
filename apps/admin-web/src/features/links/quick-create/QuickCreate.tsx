@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -27,7 +27,17 @@ function copyToBrowserClipboard(text: string): Promise<void> {
   return navigator.clipboard.writeText(text);
 }
 
+function subscribeToNetwork(update: () => void) {
+  window.addEventListener('online', update);
+  window.addEventListener('offline', update);
+  return () => {
+    window.removeEventListener('online', update);
+    window.removeEventListener('offline', update);
+  };
+}
+
 export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboard }: Props) {
+  const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine);
   const [value, setValue] = useState('');
   const [fieldError, setFieldError] = useState('');
   const [state, setState] = useState<State>({ kind: 'idle' });
@@ -58,7 +68,7 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!createLink || submitting.current || state.kind === 'success') return;
+    if (!createLink || !navigator.onLine || submitting.current || state.kind === 'success') return;
     const destinationUrl = parsedDestination;
     if (!destinationUrl) {
       setFieldError(value.trim().length > 4096 ? 'リンク先URLは4096文字以内で入力してください。'
@@ -149,7 +159,12 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
           {(state.kind === 'unknown' || state.kind === 'error') && (
             <Alert severity="error">{state.kind === 'unknown' ? createErrors.unknown : state.text}</Alert>
           )}
-          <Button type="submit" variant="contained" disabled={!createLink || state.kind === 'submitting'}
+          {createLink && !online && (
+            <Alert severity="warning" role="status">
+              オフラインです。接続が戻ったら、作成ボタンを押してください。自動送信はしません。
+            </Alert>
+          )}
+          <Button type="submit" variant="contained" disabled={!createLink || !online || state.kind === 'submitting'}
             sx={{ alignSelf: { xs: 'stretch', sm: 'start' } }}>
             {state.kind === 'submitting' ? '作成中…' : hasPendingAttempt
               ? '同じ操作を再試行' : '短縮する'}
