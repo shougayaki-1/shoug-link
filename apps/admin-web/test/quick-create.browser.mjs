@@ -75,6 +75,32 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     });
   }
 
+  await t.test('system changes, manual override and reload only persist the theme', async sub => {
+    const page = await pageFor(sub, { viewport: { width: 320, height: 650 }, colorScheme: 'light' });
+    const picker = page.getByRole('combobox', { name: '外観' });
+    assert.equal(await picker.inputValue(), 'system');
+    assert.ok((await picker.boundingBox()).height >= 48);
+    const background = color => page.waitForFunction(expected =>
+      getComputedStyle(document.body).backgroundColor === expected, color);
+    await background('rgb(246, 247, 252)');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await background('rgb(18, 19, 26)');
+    await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+    await picker.selectOption('light');
+    await background('rgb(246, 247, 252)');
+    assert.equal(await page.getByRole('textbox', { name: 'リンク先URL' }).inputValue(), destination);
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), { 'shoug-link-theme': 'light' });
+    await page.reload();
+    assert.equal(await picker.inputValue(), 'light');
+    await background('rgb(246, 247, 252)');
+    await picker.selectOption('dark');
+    await background('rgb(18, 19, 26)');
+    await picker.selectOption('system');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await background('rgb(246, 247, 252)');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  });
+
   await t.test('offline input stays in memory until explicit online submission', async sub => {
     const page = await pageFor(sub, devices['iPhone 13']);
     const input = page.getByRole('textbox', { name: 'リンク先URL' });

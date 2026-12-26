@@ -66,3 +66,12 @@ Cache Storage が空であることを検査。実機インストールや HTTP 
 参考：[MDN インストール要件](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable)、
 [manifest](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest)、
 [React useSyncExternalStore](https://react.dev/reference/react/useSyncExternalStore)。
+
+## 外観の設定
+
+初期値は端末設定。ヘッダーの「外観」からライト／ダークを選べる。
+[MUI のテーマ切替](https://mui.com/material-ui/customization/css-theme-variables/configuration/)
+を利用し、明示選択したときに `shoug-link-theme` だけを localStorage に保存。
+切替追加後、pnpm check と Chromium 12ケース（親含む13件）合格。
+幅320pxで OS 設定の切替、手動上書きと再読込、端末連動への復帰を
+背景色の実測で確認。入力は切替時も維持され、ストレージには残らない。
