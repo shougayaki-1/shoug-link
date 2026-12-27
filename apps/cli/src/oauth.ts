@@ -188,12 +188,19 @@ export function createSession(p: Profile, store: Store, open: OpenBrowser, send:
         // Do not remove an entry if the OS could not read it in the first place.
         const current = decode(raw);
         if (!p.revocationEndpoint) throw new CliError('revoke');
+        // Failure to revoke a refresh token may leave the access token usable.
+        let failed = false;
         for (const [hint, token] of [['refresh_token', current.refresh], ['access_token', current.access]] as const) {
           if (!token) continue;
-          const response = await post(send, p.revocationEndpoint, { client_id: p.clientId, token, token_type_hint: hint });
-          void response.body?.cancel().catch(() => {});
-          if (response.status !== 200) throw new CliError('revoke');
+          try {
+            const response = await post(send, p.revocationEndpoint, { client_id: p.clientId, token, token_type_hint: hint });
+            void response.body?.cancel().catch(() => {});
+            if (response.status !== 200) failed = true;
+          } catch {
+            failed = true;
+          }
         }
+        if (failed) throw new CliError('revoke');
       } catch {
         throw new CliError('revoke');
       } finally {
