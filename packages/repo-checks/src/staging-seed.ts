@@ -22,7 +22,7 @@ const otherTables = [
   'webhook_subscriptions', 'webhook_deliveries',
 ];
 const seedTables = ['principals', 'principal_permissions', 'domains'];
-const allowedTables = [...seedTables, ...otherTables, 'd1_migrations', '_cf_KV', 'sqlite_sequence'];
+const allowedTables = [...seedTables, ...otherTables, 'd1_migrations', 'sqlite_sequence'];
 // An explicit journal independent of the files on disk prevents missing
 // migration files from silently narrowing the accepted schema.
 const requiredMigrations = [
@@ -54,11 +54,17 @@ const localMetadata = `name='_cf_METADATA' AND coalesce(sql,'')='CREATE TABLE _c
         key INTEGER PRIMARY KEY,
         value BLOB
       )'`;
+const hostedMetadata = `name='_cf_KV' AND coalesce(sql,'')='CREATE TABLE _cf_KV (
+        key TEXT PRIMARY KEY,
+        value BLOB
+      ) WITHOUT ROWID'`;
 const untouched = [
   `(SELECT json_group_array(name) FROM (SELECT name FROM d1_migrations ORDER BY id))
     = json_array(${requiredMigrations.map(name => `'${name}'`).join(',')})`,
+  `NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type<>'table'
+    AND tbl_name IN ('_cf_METADATA','_cf_KV') AND name NOT GLOB 'sqlite_*')`,
   `NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table'
-    AND NOT (${localMetadata})
+    AND NOT (${localMetadata}) AND NOT (${hostedMetadata})
     AND name NOT IN (${allowedTables.map(name => `'${name}'`).join(',')}))`,
   ...otherTables.map(name => `NOT EXISTS (SELECT 1 FROM ${name})`),
 ].join(' AND ');

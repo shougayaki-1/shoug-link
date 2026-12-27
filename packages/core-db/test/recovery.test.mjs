@@ -67,3 +67,23 @@ test('a second name for the same file or missing snapshot is never accepted', t=
   linkSync(paths[0],alias);
   run('expected distinct files',[paths[0],alias]);
 });
+
+test('only known D1 metadata layouts are excluded, never triggers or unknown tables', t=>{
+  const {edit,run} = fixture(t);
+  edit(`CREATE TABLE _cf_KV (
+        key TEXT PRIMARY KEY,
+        value BLOB
+      ) WITHOUT ROWID;
+    INSERT INTO _cf_KV VALUES ('fixture',x'AB');
+    CREATE TABLE _cf_METADATA (
+        key INTEGER PRIMARY KEY,
+        value BLOB
+      )`);
+  run();
+  edit('CREATE TRIGGER unexpected AFTER INSERT ON _cf_METADATA BEGIN SELECT 1; END');
+  run('schema mismatch');
+  edit('DROP TRIGGER unexpected; ALTER TABLE _cf_METADATA ADD COLUMN extra INTEGER');
+  run('schema mismatch');
+  edit('DROP TABLE _cf_METADATA; ALTER TABLE _cf_KV ADD COLUMN extra INTEGER');
+  run('schema mismatch');
+});
