@@ -21,6 +21,16 @@ const HealthPage = import.meta.env.VITE_WEB_API_ENABLED==='true' && import.meta.
 const WebhooksPage = import.meta.env.VITE_WEB_API_ENABLED==='true' && import.meta.env.VITE_WEBHOOKS_ENABLED==='true'
   ? lazy(()=>import('./features/webhooks/WebhooksPage.tsx')) : null;
 
+// viewport-fit=cover exposes the device safe areas on Safari/PWA. Keep the
+// content in ordinary document flow and reserve physical (not logical) edges,
+// including when the phone rotates. A zero inset leaves desktop layout intact.
+const safeAreaPadding = {
+  paddingTop: 'var(--shoug-safe-area-top, 0px)',
+  paddingRight: 'var(--shoug-safe-area-right, 0px)',
+  paddingBottom: 'var(--shoug-safe-area-bottom, 0px)',
+  paddingLeft: 'var(--shoug-safe-area-left, 0px)',
+};
+
 const theme = createTheme({
   cssVariables: { colorSchemeSelector: 'class' },
   colorSchemes: {
@@ -41,6 +51,18 @@ const theme = createTheme({
     h4: { fontWeight: 720, fontSize: 'clamp(1.75rem, 5vw, 2rem)', lineHeight: 1.3 },
   },
   components: {
+    MuiCssBaseline: { styleOverrides: {
+      ':root': {
+        '--shoug-safe-area-top': 'env(safe-area-inset-top, 0px)',
+        '--shoug-safe-area-right': 'env(safe-area-inset-right, 0px)',
+        '--shoug-safe-area-bottom': 'env(safe-area-inset-bottom, 0px)',
+        '--shoug-safe-area-left': 'env(safe-area-inset-left, 0px)',
+      },
+      body: safeAreaPadding,
+    } },
+    // Dialog portals are fixed to the viewport, outside the body's padded
+    // content. Inset their container once, including mobile fullscreen dialogs.
+    MuiDialog: { styleOverrides: { container: safeAreaPadding } },
     MuiButton: { styleOverrides: { root: { minHeight: 48, borderRadius: 24, paddingInline: 20,
       '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
       '&.Mui-focusVisible': { outline: '2px solid currentColor', outlineOffset: 3 },
