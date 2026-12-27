@@ -10,9 +10,10 @@ import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import { createErrors, parseDestination, parseShortUrl, requestIntent, type CreateInput, type CreateLink } from './model.ts';
+import { canRetryCreate, createErrors, parseDestination, parseShortUrl, requestIntent, type CreateInput, type CreateLink } from './model.ts';
 
 const MAX_PENDING_ATTEMPTS = 20;
+type PendingAttempt = Readonly<{ input: CreateInput; firstAttemptAt: number }> | 'expired';
 
 type Props = {
   createLink?: CreateLink;
@@ -50,7 +51,7 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
   const [fieldError, setFieldError] = useState('');
   const [state, setState] = useState<State>({ kind: 'idle' });
   const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
-  const pending = useRef(new Map<string, CreateInput>());
+  const pending = useRef(new Map<string, PendingAttempt>());
   const submitting = useRef(false);
   const copying = useRef(false);
   const input = useRef<HTMLInputElement>(null);
@@ -59,7 +60,8 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
 
   const parsedDestination = parseDestination(value);
   const intentKey = JSON.stringify([parsedDestination, oneUse, protect]);
-  const hasPendingAttempt = parsedDestination !== null && pending.current.has(intentKey);
+  const attempt = pending.current.get(intentKey);
+  const expired = attempt === 'expired';
 
   useEffect(() => {
     if (state.kind === 'success') copyButton.current?.focus();
@@ -90,8 +92,17 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
     }
 
     const prior = pending.current.get(intentKey) ?? null;
+    if (prior === 'expired') return;
+    const now = Date.now();
+    if (prior && !canRetryCreate(prior.firstAttemptAt, now)) {
+      // Keep this intent blocked even if the user edits the URL and comes back.
+      pending.current.set(intentKey, 'expired');
+      setInvalidPassword(false);
+      setState({ kind: 'idle' });
+      return;
+    }
     if (!prior && pending.current.size >= MAX_PENDING_ATTEMPTS) {
-      setState({ kind: 'error', text: '未確認の操作が多いため、新しい作成を保留します。元のURLで再試行してください。' });
+      setState({ kind: 'error', text: '未確認の操作が20件あります。リンク一覧で登録状況を確認してから、画面を開き直してください。' });
       return;
     }
 
@@ -101,8 +112,8 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
     setFieldError('');
     setState({ kind: 'submitting' });
     try {
-      const intent = requestIntent(destinationUrl, prior, () => crypto.randomUUID(), oneUse);
-      pending.current.set(intentKey, intent);
+      const intent = requestIntent(destinationUrl, prior?.input ?? null, () => crypto.randomUUID(), oneUse);
+      if (!prior) pending.current.set(intentKey, { input: intent, firstAttemptAt: now });
       const result = await createLink(password === null ? { ...intent } : { ...intent, password });
       if (result.kind === 'created') {
         const shortUrl = parseShortUrl(result.shortUrl);
@@ -178,24 +189,27 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
             <FormControlLabel label="パスワードで保護して作成"
               control={<Checkbox checked={protect} disabled={!createLink || state.kind === 'submitting'}
                 onChange={event => { setProtect(event.target.checked); setInvalidPassword(false); setState({ kind: 'idle' }); }} />} />}
-          {protect && <>
+          {protect && !expired && <>
             <PasswordField input={passwordInput} invalid={invalidPassword} clearError={() => setInvalidPassword(false)}
               disabled={!createLink || state.kind === 'submitting'} />
             <Typography variant="body2">短縮URLのみを保護します。転送先への直接アクセスは保護できません。</Typography>
-            {hasPendingAttempt && state.kind !== 'submitting' &&
+            {attempt && state.kind !== 'submitting' &&
               <Typography role="status">前回と同じパスワードを再入力して再試行してください。</Typography>}
           </>}
+          {expired && <Alert severity="warning">
+            再試行期限を過ぎました。重複発行を防ぐため、再送していません。リンク一覧でリンク先URLを検索し、登録状況を確認してください。
+          </Alert>}
           {(state.kind === 'unknown' || state.kind === 'error') && (
             <Alert severity="error">{state.kind === 'unknown' ? createErrors.unknown : state.text}</Alert>
           )}
-          {createLink && !online && (
+          {createLink && !online && !expired && (
             <Alert severity="warning" role="status">
               オフラインです。接続が戻ったら、作成ボタンを押してください。自動送信はしません。
             </Alert>
           )}
-          <Button type="submit" variant="contained" disabled={!createLink || !online || state.kind === 'submitting'}
+          <Button type="submit" variant="contained" disabled={!createLink || !online || expired || state.kind === 'submitting'}
             sx={{ alignSelf: { xs: 'stretch', sm: 'start' } }}>
-            {state.kind === 'submitting' ? '作成中…' : hasPendingAttempt
+            {state.kind === 'submitting' ? '作成中…' : expired ? '再試行期限切れ' : attempt
               ? '同じ操作を再試行' : '短縮する'}
           </Button>
         </Stack>

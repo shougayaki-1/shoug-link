@@ -239,6 +239,40 @@ test('owner manages strict limits and password protection through same-origin Ac
         JSON.stringify(sessionStorage), JSON.stringify(localStorage)].join('\n');
       return secrets.every(value => !visible.includes(value));
     }, [password, replacement]));
+
+    // Lose a committed response and expire only its synthetic receipt. Even
+    // with a fresh session, retrying after a day must not publish a second URL.
+    const destination = 'https://target.test/unconfirmed';
+    const firstAttempt = Date.now();
+    await page.clock.setFixedTime(firstAttempt);
+    createKeys.length = 0;
+    await page.getByRole('button', { name: '別のリンクを作る' }).click();
+    await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+    await page.getByRole('checkbox', { name: 'パスワードで保護して作成' }).check();
+    await page.getByRole('checkbox', { name: /1回限定で作成/ }).check();
+    await initialPassword.fill(password);
+    await page.getByRole('button', { name: '短縮する' }).click();
+    await page.getByText(/前回と同じパスワード/).waitFor();
+    const count = () => db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(destination).n;
+    assert.equal(count(), 1);
+    assert.equal(createKeys.length, 1);
+    assert.equal(db.prepare('UPDATE idempotency_keys SET expires_at=0 WHERE key=?').run(createKeys[0]).changes, 1);
+    await page.clock.setFixedTime(firstAttempt + 86_400_001);
+    const requests = [];
+    const record = req => requests.push(new URL(req.url()).pathname);
+    page.on('request', record);
+    await initialPassword.fill(password);
+    await page.getByRole('button', { name: '同じ操作を再試行' }).click();
+    await page.getByText(/再試行期限を過ぎました|短縮URLを作成しました/).waitFor();
+    assert.equal(count(), 1);
+    assert.equal(createKeys.length, 1);
+    await page.getByRole('alert').getByText(/再試行期限を過ぎました/).waitFor();
+    page.off('request', record);
+    assert.deepEqual(requests.filter(path => path.startsWith('/internal/api/')), []);
+    assert.equal(await page.getByText(/前回と同じパスワード/).count(), 0);
+    await page.getByRole('searchbox', { name: 'リンクを検索' }).fill(destination);
+    await page.getByRole('button', { name: '検索', exact: true }).click();
+    await page.getByRole('listitem').filter({ hasText: destination }).waitFor();
     assert.ok(await page.locator('html').evaluate(el => el.scrollWidth <= el.clientWidth));
     await browser.close();
   }

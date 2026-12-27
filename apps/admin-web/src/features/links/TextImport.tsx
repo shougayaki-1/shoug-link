@@ -4,7 +4,7 @@ import TextField from '@mui/material/TextField';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import { preview, type ImportFormat, type Row } from './import/model.ts';
-import { parseShortUrl, type CreateLink } from './quick-create/model.ts';
+import { canRetryCreate, parseShortUrl, type CreateLink } from './quick-create/model.ts';
 
 const labels = {ready:'登録予定',duplicate:'入力内で重複',invalid:'無効',retry:'要再試行',created:'作成済み'};
 const eligible = (row:Row) => row.state==='ready'||row.state==='retry';
@@ -49,7 +49,7 @@ export function TextImport({createLink,onChange}:{createLink:CreateLink;onChange
     try {
       for (const [i,row] of rows.entries()) {
         if (!eligible(row)) continue;
-        if (Date.now()-started.current>=23*3600000) {
+        if (!canRetryCreate(started.current, Date.now())) {
           setNotice('再試行期限を過ぎました。一覧で登録状況を確認してください。');
           return;
         }

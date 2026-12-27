@@ -394,6 +394,37 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     assert.deepEqual(calls[0], calls[2]);
   });
 
+  await t.test('a denied retry cannot extend the first attempt window or allocate a new key on re-entry', async sub => {
+    const page = await pageFor(sub, { viewport: { width: 320, height: 800 } }, 'unknown-then-auth');
+    const input = page.getByRole('textbox', { name: 'リンク先URL' });
+    const retry = page.getByRole('button', { name: '同じ操作を再試行' });
+    const first = Date.now();
+    await page.clock.setFixedTime(first);
+    await input.fill(destination);
+    await input.press('Enter');
+    await retry.waitFor();
+    await page.clock.setFixedTime(first + 23 * 3_600_000 - 1);
+    await retry.click();
+    await page.getByText(/ログインが必要です/).waitFor();
+    await page.clock.setFixedTime(first + 23 * 3_600_000);
+    await retry.click();
+    await page.getByRole('alert').getByText(/再試行期限を過ぎました/).waitFor();
+    await input.fill('https://target.test/other');
+    await input.fill(destination);
+    assert.ok(await page.getByRole('button', { name: '再試行期限切れ' }).isDisabled());
+    await page.getByRole('form', { name: '短縮リンクの作成' }).evaluate(form => form.requestSubmit());
+    const calls = await page.evaluate(() => window.quickCreateFixture.calls);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], calls[1]);
+    assert.deepEqual(Object.keys(calls[0]).sort(), ['destinationUrl', 'idempotencyKey']);
+    await input.fill('https://target.test/other');
+    await input.press('Enter');
+    await page.getByText('短縮URLを作成しました').waitFor();
+    const after = await page.evaluate(() => window.quickCreateFixture.calls);
+    assert.equal(after.length, 3);
+    assert.notEqual(after[2].idempotencyKey, calls[0].idempotencyKey);
+  });
+
   await t.test('definitive authorization failure shows a useful message and no result', async sub => {
     const page = await pageFor(sub, {}, 'forbidden');
     await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);

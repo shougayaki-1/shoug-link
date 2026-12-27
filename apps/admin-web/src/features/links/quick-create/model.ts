@@ -12,6 +12,13 @@ export type CreateOutcome =
 // Only the ephemeral call receives a password. Retried CreateInput never stores one.
 export type CreateLink = (input: CreateInput & Readonly<{ password?: string }>) => Promise<CreateOutcome>;
 
+// Core retains creation receipts for 24 hours. Keep the last hour as a
+// safety margin for request delays and clock differences. Never extend on retry.
+export function canRetryCreate(firstAttemptAt: number, now: number): boolean {
+  const age = now - firstAttemptAt;
+  return age >= 0 && age < 23 * 60 * 60 * 1000;
+}
+
 export function parseDestination(input: string): string | null {
   const value = input.trim();
   if (value.length > 4096 || /[\u0000-\u0020\u007f\\]/.test(value)) return null;

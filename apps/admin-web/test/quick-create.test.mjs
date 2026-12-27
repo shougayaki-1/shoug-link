@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseDestination, parseShortUrl, requestIntent } from '../src/features/links/quick-create/model.ts';
+import { canRetryCreate, parseDestination, parseShortUrl, requestIntent } from '../src/features/links/quick-create/model.ts';
+
+test('create retries stop before Core expires the receipt and reject a clock rollback', () => {
+  const start = 1_800_000_000_000;
+  assert.equal(canRetryCreate(start, start), true);
+  assert.equal(canRetryCreate(start, start + 82_799_999), true);
+  assert.equal(canRetryCreate(start, start + 82_800_000), false);
+  assert.equal(canRetryCreate(start, start + 86_400_001), false);
+  assert.equal(canRetryCreate(start, start - 1), false);
+});
 
 test('the pasted destination keeps its exact query and fragment after trimming', () => {
   const link = 'https://target.test/a?order=first&order=last#part';
