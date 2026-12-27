@@ -1,3 +1,5 @@
+import Alert from '@mui/material/Alert';
+import { markCreateReview, needsCreateReview } from './features/links/quick-create/review.ts';
 import { TextImport } from './features/links/TextImport.tsx';
 import { lazy, Suspense, useState } from 'react';
 import Button from '@mui/material/Button';
@@ -73,6 +75,7 @@ export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
   const analytics=AnalyticsPage && (location.pathname==='/analytics' || /^\/links\/[^/]+\/analytics$/.test(location.pathname));
   const health=HealthPage && (location.pathname==='/health' || /^\/links\/[^/]+\/health$/.test(location.pathname));
   const hooks=WebhooksPage && location.pathname==='/integrations/webhooks';
+  const [review, setReview] = useState(needsCreateReview);
   const [generation, setGeneration] = useState(0);
   const create: CreateLink | undefined = createLink && (async input => {
     const result = await createLink(input);
@@ -103,8 +106,17 @@ export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
         gridTemplateColumns: listLinks ? { xs: 'minmax(0, 1fr)', md: 'minmax(0, 2fr) minmax(0, 3fr)' } : 'minmax(0, 1fr)',
       }}>
         <Box sx={{minWidth:0}}>
-          <QuickCreate createLink={create} writeClipboard={writeClipboard} />
-          {createLink && <TextImport createLink={createLink} onChange={()=>setGeneration(value=>value+1)} />}
+          {review && createLink ? <Alert severity="warning">
+            <Typography component="h1" variant="h6">前回の作成結果を確認してください</Typography>
+            短縮URLがすでに発行されている場合があります。重複を防ぐため、リンク一覧で登録状況を確認してから新しく作成してください。
+            <Button fullWidth variant="outlined" sx={{ mt: 2 }} onClick={() => {
+              markCreateReview(false);
+              setReview(false);
+            }}>一覧を確認しました</Button>
+          </Alert> : <>
+            <QuickCreate createLink={create} writeClipboard={writeClipboard} />
+            {createLink && <TextImport createLink={createLink} onChange={()=>setGeneration(value=>value+1)} />}
+          </>}
         </Box>
         {listLinks && <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard} />}
       </Container>}

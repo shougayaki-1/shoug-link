@@ -270,9 +270,22 @@ test('owner manages strict limits and password protection through same-origin Ac
     page.off('request', record);
     assert.deepEqual(requests.filter(path => path.startsWith('/internal/api/')), []);
     assert.equal(await page.getByText(/前回と同じパスワード/).count(), 0);
+    // Losing the in-memory key on reload must not turn a retry into a new POST.
+    await page.reload();
+    const review = page.getByRole('button', { name: '一覧を確認しました' });
+    await review.waitFor();
+    assert.equal(await page.getByRole('button', { name: '短縮する', exact:true }).count(), 0);
+    assert.equal(await page.getByText('URLをまとめて登録').count(), 0);
+    assert.deepEqual(await page.evaluate(() => ({...sessionStorage})), {'shoug-link-review-create':'1'});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.getByRole('searchbox', { name: 'リンクを検索' }).fill(destination);
     await page.getByRole('button', { name: '検索', exact: true }).click();
     await page.getByRole('listitem').filter({ hasText: destination }).waitFor();
+    await review.click();
+    assert.equal(await page.getByRole('textbox', { name:'リンク先URL' }).inputValue(), '');
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+    assert.equal(count(), 1);
+    assert.equal(createKeys.length, 1);
     assert.ok(await page.locator('html').evaluate(el => el.scrollWidth <= el.clientWidth));
     await browser.close();
   }

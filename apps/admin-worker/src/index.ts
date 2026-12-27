@@ -74,6 +74,26 @@ class RequestProblem extends Error {
   constructor(readonly kind: keyof typeof problems, readonly code: string) { super(code); }
 }
 
+// workerd can expose a zero-byte POST as a stream. Check EOF, never just Content-Length.
+async function hasEmptyBody(request: Request): Promise<boolean> {
+  if (!request.body) return true;
+  const reader = request.body.getReader();
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) return true;
+      if (part.value.byteLength) {
+        void reader.cancel().catch(() => undefined);
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function readBody(request: Request): Promise<unknown> {
   if (request.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase() !== 'application/json') {
     throw new RequestProblem('media','json_required');
@@ -261,6 +281,9 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
     const {q,status,domainId,cursor,favorite,sort='newest'}=parsed.data;
     const favoriteValue = favorite === undefined ? null : Number(favorite === 'true');
     const limit=Number(parsed.data.limit??50);
+    // 0002 restricts normalized slugs to 64 ASCII letters, digits, '-' and '_'.
+    // For impossible substrings SQLite can filter links before looking up URLs.
+    const searchSlug = q !== undefined && /^[A-Za-z0-9_-]{1,64}$/.test(q);
     const filterValues = [q??null, status??null, domainId??null];
     // Preserve existing newest-first cursors. Only fixed SQL fragments are
     // selected here. The request never supplies an identifier or direction.
@@ -296,7 +319,8 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
           AND (? IS NULL OR d.id=?) AND (? IS NULL OR l.is_favorite=?)
           ${classification}
           AND (? IS NULL OR instr(lower(l.title),lower(?))>0 OR
-            instr(lower(p.normalized_slug),lower(?))>0 OR instr(lower(l.destination_url),lower(?))>0 OR
+            ${searchSlug ? 'instr(p.normalized_slug,lower(?))>0 OR' : ''}
+            instr(lower(l.destination_url),lower(?))>0 OR
             instr(lower(l.description),lower(?))>0 OR l.id IN (
               SELECT link_id FROM link_tags WHERE tag_id IN (SELECT id FROM tags WHERE instr(lower(name),lower(?))>0)))
           ${position.length?`AND (l.${timestamp},l.id) ${after} (?,?)`:''}
@@ -304,7 +328,7 @@ function registerReads(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string) 
       SELECT page.* FROM admitted LEFT JOIN page ON 1=1 ORDER BY page.sort_at ${direction},page.id ${direction}`)
       .bind(owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read',status??null,status??null,domainId??null,domainId??null,
         favoriteValue,favoriteValue,...(folderId?[folderId]:[]),...tags,
-        q??null,q??null,q??null,q??null,q??null,q??null,...position,limit+1)
+        q??null,q??null,...(searchSlug?[q]:[]),q??null,q??null,q??null,...position,limit+1)
       .all<(ListRow & {sort_at:number})|{id:null}>();
     if(!result.success||!Array.isArray(result.results)||result.results.length>limit+1)throw new Error('Invalid list result');
     if(!result.results.length)return problem(requestId,'forbidden','links_read_denied');
@@ -510,7 +534,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string,r
       if (!actor || (await principal(accessOwner,'links:read'))?.id!==actor.id) {
         return problem(requestId,'forbidden',`${resource}_${action}_denied`);
       }
-      if (new URL(c.req.url).search || (deleting && c.req.raw.body!==null)) {
+      if (new URL(c.req.url).search || (deleting && !(await hasEmptyBody(c.req.raw)))) {
         return problem(requestId,'invalid','unexpected_body_or_query');
       }
       const id=linkId.safeParse(c.req.param('id'));
@@ -613,7 +637,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string,r
     if(revision===null)return problem(requestId,'stale','revision_mismatch');
     const idempotencyKey=request.headers.get('idempotency-key')??'';
     if(!IDEMPOTENCY_KEY.test(idempotencyKey))return problem(requestId,'invalid','idempotency_key_required');
-    if(request.body!==null||new URL(request.url).search)return problem(requestId,'invalid','unexpected_body_or_query');
+    if(new URL(request.url).search || !(await hasEmptyBody(request)))return problem(requestId,'invalid','unexpected_body_or_query');
     const scope={actorId:actor.id,idempotencyKey,accessOwner:owner,requestId};
     if (op==='duplicate') {
       const receipt=await core.duplicate(scope,id.data,revision);

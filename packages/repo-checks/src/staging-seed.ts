@@ -47,10 +47,18 @@ const requiredMigrations = [
   '0015_metadata_releases.sql',
   '0016_link_list_order.sql',
 ];
+// Miniflare adds this internal table to an otherwise empty D1 database.
+// Pin the exact local DDL, including token boundaries. Unknown formats fail closed.
+// Never read or modify the platform table's contents.
+const localMetadata = `name='_cf_METADATA' AND coalesce(sql,'')='CREATE TABLE _cf_METADATA (
+        key INTEGER PRIMARY KEY,
+        value BLOB
+      )'`;
 const untouched = [
   `(SELECT json_group_array(name) FROM (SELECT name FROM d1_migrations ORDER BY id))
     = json_array(${requiredMigrations.map(name => `'${name}'`).join(',')})`,
   `NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table'
+    AND NOT (${localMetadata})
     AND name NOT IN (${allowedTables.map(name => `'${name}'`).join(',')}))`,
   ...otherTables.map(name => `NOT EXISTS (SELECT 1 FROM ${name})`),
 ].join(' AND ');
