@@ -457,3 +457,42 @@ test('attribute a confirmed rule by stable ID only; a conflicting usage gate iss
   assert.equal(db.prepare('SELECT used_count FROM link_usage_limits WHERE link_id=?').get(created.id).used_count,0);
   assert.equal(points.length,2);
 });
+
+test('maintenance stops public routes before storage or grant processing and resumes explicitly', async t => {
+  const { env, request } = fixture(t);
+  let reads = 0;
+  Object.assign(env, {
+    STRICT_LIMITS_ENABLED: 'true',
+    PASSWORD_PROTECTION_ENABLED: 'true',
+  });
+  const isolated = new Proxy(env, {
+    get(target, key) {
+      if (key === 'CORE_DB' || key === 'ANALYTICS_DB') reads++;
+      return target[key];
+    },
+  });
+  for (const value of ['true', 'invalid', '']) {
+    env.REDIRECT_MAINTENANCE = value;
+    for (const [method, path] of [
+      ['GET', '/'], ['GET', '/robots.txt'], ['GET', '/test-id'], ['HEAD', '/test-id'],
+      ['POST', '/_/continue/test-id'], ['POST', '/_/unlock/test-id'],
+    ]) {
+      const input = new Request('https://short.test' + path, {
+        method, body: method === 'POST' ? 'synthetic' : undefined,
+      });
+      const response = await worker.fetch(input, isolated);
+      assert.equal(input.bodyUsed, false);
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.headers.get('location'), null);
+      assert.equal(response.headers.get('set-cookie'), null);
+      if (method === 'HEAD') assert.equal(response.body, null);
+      assert.ok(!(await response.text()).includes(originalTarget));
+    }
+  }
+  assert.equal(reads, 0);
+  env.REDIRECT_MAINTENANCE = 'false';
+  const resumed = await request();
+  assert.equal(resumed.status, 302);
+  assert.equal(resumed.headers.get('location'), originalTarget);
+});

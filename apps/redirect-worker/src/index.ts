@@ -5,7 +5,10 @@ import { requestContext } from './rule-context.js';
 import { recordRedirect, type AnalyticsEnv } from './analytics.js';
 import { invalidUsage, limitedRedirect, type UsageEnv, type UsageRow } from './usage-limit.js';
 
-interface Env extends UsageEnv, AnalyticsEnv { REDIRECT_RULES_ENABLED?: string; }
+interface Env extends UsageEnv, AnalyticsEnv {
+  REDIRECT_RULES_ENABLED?: string;
+  REDIRECT_MAINTENANCE?: string;
+}
 
 interface PublicLink extends UsageRow {
   domain_id: string;
@@ -105,6 +108,10 @@ export default {
     ) {
       return failure(request, 404);
     }
+    // Stop before reading a body, querying either database or consuming a grant.
+    const maintenance = env.REDIRECT_MAINTENANCE;
+    if (maintenance !== undefined && maintenance !== 'false') return failure(request, 503);
+
     const submission = request.method === 'POST'
       ? /^\/_\/(continue|unlock)\/([a-z0-9][a-z0-9_-]{0,63})$/.exec(url.pathname) : null;
     if (submission?.[1] === 'continue' && env.STRICT_LIMITS_ENABLED !== 'true') return failure(request, 405);
