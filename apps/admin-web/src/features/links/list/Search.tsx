@@ -13,7 +13,7 @@ export function Search({ value, search, ref }: Props) {
   const [draft, setDraft] = useState(value);
   const input = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
-  const replace = useRef(false);
+  const lastSearchEntry = useRef<string | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const invalid = !validSearch(draft);
 
@@ -31,8 +31,12 @@ export function Search({ value, search, ref }: Props) {
   function submit(text: string) {
     window.clearTimeout(timer.current);
     if (composing.current || !validSearch(text) || text.trim() === value) return;
-    latest.current(text.trim(), replace.current, () => setDraft(value));
-    replace.current = true;
+    // Only coalesce edits into an entry this focus session actually wrote.
+    // A private URL search may leave history unchanged, and Back can move
+    // away from the last entry without blurring the input.
+    const before = location.href;
+    latest.current(text.trim(), lastSearchEntry.current === before, () => setDraft(value));
+    if (location.href !== before) lastSearchEntry.current = location.href;
   }
 
   function update(text: string) {
@@ -48,7 +52,7 @@ export function Search({ value, search, ref }: Props) {
     <Icon name="search" size={24} />
     <input type="search" placeholder="リンクを検索" ref={input} aria-label="リンクを検索"
       value={draft} aria-invalid={invalid} autoComplete="off" spellCheck={false}
-      onFocus={() => { replace.current = false; }}
+      onFocus={() => { lastSearchEntry.current = null; }}
       onChange={event => update(event.target.value)}
       onCompositionStart={() => { composing.current = true; window.clearTimeout(timer.current); }}
       onCompositionEnd={event => { composing.current = false; update(event.currentTarget.value); }}

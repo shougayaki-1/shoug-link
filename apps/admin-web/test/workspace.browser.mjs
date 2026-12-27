@@ -220,6 +220,37 @@ test('composition, pending navigation, server cursor, browser Back, draft and sc
   assert.equal(new URL(page.url()).searchParams.has('cursor'), false);
 });
 
+test('a private URL search never consumes the previous list history entry', async t => {
+  const { page, reads } = await workspace(t, 1440, 900);
+  await button(nav(page), 'お気に入り').click();
+  await page.getByRole('heading', { name: 'お気に入り' }).waitFor();
+  const original = page.url();
+  const input = search(page);
+  async function submit(text) {
+    const response = page.waitForResponse(r => new URL(r.url()).searchParams.get('q') === text);
+    await input.fill(text);
+    await input.press('Enter');
+    await response;
+    assert.ok(await focused(input));
+  }
+  const url = 'https://example.test/path?private=sample';
+  await submit(url);
+  assert.equal(page.url(), original);
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(history.state)), /example\.test|private/);
+  await submit('週');
+  await submit('週報');
+  assert.equal(new URL(page.url()).searchParams.get('q'), '週報');
+  await page.goBack();
+  assert.equal(page.url(), original);
+  await page.getByRole('heading', { name: 'お気に入り' }).waitFor();
+  await rows(page).first().waitFor();
+  assert.equal(await input.inputValue(), '');
+  assert.deepEqual(reads.at(-1), { favorite: 'true' });
+  await submit('月報');
+  await page.goBack();
+  assert.equal(page.url(), original);
+});
+
 test('one draft across breakpoints, independent selection and guarded switching without losing keyboard focus', async t => {
   const { page, writes } = await workspace(t, 1440, 900);
   const first = rows(page).first();
