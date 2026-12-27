@@ -109,16 +109,23 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
         detail.close(false);
       }
     }
-    if (!loading) {
-      height.current = results.current?.firstElementChild?.clientHeight ?? 0;
-      const target = restore.current;
-      restore.current = null;
-      if (target && document.activeElement === document.body) {
-        const index = page?.items.findIndex(item => item.id === target.id) ?? -1;
-        const row = results.current?.querySelectorAll('li')[index];
-        (row?.querySelector<HTMLElement>(target.action) ?? heading.current)?.focus({ preventScroll: true });
-      }
+    const target = restore.current;
+    restore.current = null;
+    if (target && document.activeElement === document.body) {
+      const index = page?.items.findIndex(item => item.id === target.id) ?? -1;
+      const row = results.current?.querySelectorAll('li')[index];
+      (row?.querySelector<HTMLElement>(target.action) ?? heading.current)?.focus({ preventScroll: true });
     }
+
+    // Keep the whole scroll range (including the pager) during a reload.
+    // The browser may restore the document position before the request ends.
+    const surface = results.current;
+    if (!surface) return;
+    const measure = () => { height.current = surface.scrollHeight; };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(surface);
+    return () => observer.disconnect();
   }, [loading, page]);
 
   function favorite(row: ListItem) {

@@ -19,7 +19,7 @@
   display: flex;
   align-items: center;
 }
-.sl-work-heading { margin-bottom: 12px; }
+.sl-work-heading { min-height: 44px; margin-bottom: 12px; }
 .sl-work-heading h1 {
   font-size: 1.45rem;
   font-weight: 550;

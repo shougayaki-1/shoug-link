@@ -71,6 +71,12 @@ async function workspace(t, width = 390, height = 844, colorScheme = 'light') {
   const reads = [];
   const writes = [];
   const holds = new Map();
+  let nextRead;
+  function holdNextRead() {
+    const release = Promise.withResolvers();
+    nextRead = release.promise;
+    return release.resolve;
+  }
   // Pause the actual response until another UI operation has completed.
   function holdNextPatch(item) {
     const sent = Promise.withResolvers();
@@ -93,6 +99,9 @@ async function workspace(t, width = 390, height = 844, colorScheme = 'light') {
       if (resource === 'links') {
         const query = Object.fromEntries(url.searchParams);
         reads.push(query);
+        const pending = nextRead;
+        nextRead = undefined;
+        if (pending) await pending;
         const visible = query.favorite ? items.filter(item => item.isFavorite) : items;
         const second = !!query.cursor;
         return route.fulfill({ json: {
@@ -121,7 +130,7 @@ async function workspace(t, width = 390, height = 844, colorScheme = 'light') {
   });
   await page.goto(origin);
   await rows(page).first().waitFor();
-  return { page, items, reads, writes, holdNextPatch };
+  return { page, items, reads, writes, holdNextPatch, holdNextRead };
 }
 
 test('touch copy uses the short URL, rejection selects it, the sheet restores focus, and the last row clears navigation', async t => {
@@ -175,7 +184,7 @@ test('touch copy uses the short URL, rejection selects it, the sheet restores fo
 });
 
 test('composition, pending navigation, server cursor, browser Back, draft and scrolling survive a save', async t => {
-  const { page, reads, writes } = await workspace(t);
+  const { page, reads, writes, holdNextRead } = await workspace(t);
   const input = search(page);
   await input.focus();
   await input.dispatchEvent('compositionstart');
@@ -201,7 +210,7 @@ test('composition, pending navigation, server cursor, browser Back, draft and sc
   await page.getByText(/2ページ目・25件（古い順）/).waitFor();
   const target = rows(page).nth(14);
   await target.evaluate(el => el.scrollIntoView({ block: 'center' }));
-  const before = await page.evaluate(() => scrollY);
+  const { y: before, height } = await page.evaluate(() => ({ y: scrollY, height: document.documentElement.scrollHeight }));
   assert.ok(before > 500);
   await detailButton(target).tap();
   const name = pane(page).getByLabel('名前', { exact: true });
@@ -209,7 +218,18 @@ test('composition, pending navigation, server cursor, browser Back, draft and sc
   await page.goBack();
   await button(page, '編集を続ける').tap();
   assert.equal(await name.inputValue(), '資料の新しい名前');
-  await button(pane(page), '保存').tap();
+  // Force history restoration to paint before the refreshed list arrives.
+  // A collapsing toolbar or pager here moves the row a second time.
+  const resume = holdNextRead();
+  try {
+    await button(pane(page), '保存').tap();
+    await page.getByRole('region', { name: 'リンク一覧' }).getByText('読み込み中…', { exact: true }).waitFor();
+    await frame(page);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), height);
+    assert.ok(Math.abs(await page.evaluate(() => scrollY) - before) < 3);
+  } finally {
+    resume();
+  }
   await target.getByText('資料の新しい名前', { exact: true }).waitFor();
   await frame(page);
   assert.deepEqual(writes.map(w => w.body), [{ title: '資料の新しい名前' }]);
