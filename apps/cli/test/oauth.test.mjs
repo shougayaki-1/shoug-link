@@ -215,3 +215,25 @@ test('only explicit logout removes an unreadable entry and cannot claim a succes
   await assert.rejects(session.logout(),{reason:'store'});
   assert.equal(await denied.getPassword(),'preserve-on-failure');
 });
+
+test('logout attempts both revocations independently and reports partial failure',async()=>{
+  for (const failure of ['refresh-http','refresh-network','access-http','both']) {
+    const store=memory();
+    await store.setPassword(JSON.stringify({access:'oauth:synthetic',refresh:'synthetic-refresh',expires:1}));
+    const sent=[];
+    const session=createSession(p,store,async()=>{},async request=>{
+      const fields=new URLSearchParams(await request.text());
+      const hint=fields.get('token_type_hint');
+      sent.push([request.url,request.redirect,hint,fields.get('token')]);
+      if (failure==='refresh-network' && hint==='refresh_token') throw new Error('offline');
+      const rejected=failure==='both' || failure===hint.split('_')[0]+'-http';
+      return new Response(null,{status:rejected?503:200});
+    });
+    await assert.rejects(session.logout(),{reason:'revoke'});
+    assert.deepEqual(sent,[
+      [p.revocationEndpoint,'error','refresh_token','synthetic-refresh'],
+      [p.revocationEndpoint,'error','access_token','oauth:synthetic'],
+    ]);
+    assert.equal(await store.getPassword(),null);
+  }
+});

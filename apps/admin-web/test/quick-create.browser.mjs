@@ -294,6 +294,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     await page.getByText(/処理が完了しました/).waitFor();
     const calls=await page.evaluate(()=>window.quickCreateFixture.calls);
     assert.equal(calls.length,4);
+    assert.equal(await page.evaluate(()=>sessionStorage.length),0);
     assert.deepEqual(calls[0],calls[1]);
     assert.deepEqual(calls[0],calls[2]);
     assert.notEqual(calls[0].idempotencyKey,calls[3].idempotencyKey);

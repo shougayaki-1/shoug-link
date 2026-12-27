@@ -64,6 +64,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const ctx = {access:{aud:web.audience}};
     // Drop the first committed creation response body on mobile. Keep the desktop happy path.
     let lostSlug;
+    let loseImportResponse=false;
     let losePatchResponse=false;
     let loseRuleResponse=false;
     let loseHistoryResponse=false;
@@ -89,6 +90,11 @@ test('isolated web build → signed session → SQLite → public redirect', asy
         if (width===320 && !lostSlug && req.method==='POST' &&
             url.pathname==='/internal/api/links' && response.status===201) {
           lostSlug=db.prepare('SELECT normalized_slug FROM public_urls WHERE is_primary=1').get().normalized_slug;
+          res.writeHead(201,{'Content-Type':'application/json'}).end();
+          return;
+        }
+        if (loseImportResponse && req.method==='POST' && url.pathname==='/internal/api/links' && response.status===201) {
+          loseImportResponse=false;
           res.writeHead(201,{'Content-Type':'application/json'}).end();
           return;
         }
@@ -571,6 +577,35 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await navigate('リンク管理');
     await page.getByRole('textbox',{name:'リンク先URL'}).waitFor();
     await searchFlow({page,db,origin:web.origin});
+    await page.goto(web.origin+'/');
+    const imported='https://import.test/lost?private=synthetic';
+    await page.getByText('URLをまとめて登録',{exact:true}).click();
+    await page.getByLabel('登録するURL').fill(imported);
+    await page.getByText('登録内容を確認',{exact:true}).click();
+    loseImportResponse=true;
+    await page.getByRole('button',{name:'1件を公開登録'}).click();
+    await page.getByText(/登録を中断しました/).waitFor();
+    const importedCount=()=>db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(imported).n;
+    assert.equal(importedCount(),1);
+    // A successful single create must not clear the pending import.
+    await page.getByRole('textbox',{name:'リンク先URL'}).fill('https://single.test/ok');
+    await page.getByRole('button',{name:'短縮する',exact:true}).click();
+    await page.getByText('短縮URLを作成しました').waitFor();
+    assert.deepEqual(await page.evaluate(()=>({...sessionStorage})),{'shoug-link-review-import':'1'});
+    await page.reload();
+    const acknowledge=page.getByRole('button',{name:'一覧を確認しました'});
+    await acknowledge.waitFor();
+    assert.equal(await page.getByText('URLをまとめて登録').count(),0);
+    await page.getByRole('searchbox',{name:'リンクを検索'}).fill(imported);
+    await page.getByRole('button',{name:'検索',exact:true}).click();
+    const recovered=page.getByRole('listitem').filter({hasText:'https://import.test/lost'});
+    await recovered.waitFor();
+    assert.doesNotMatch(await recovered.innerText(),/private=synthetic/);
+    await acknowledge.click();
+    await page.getByText('URLをまとめて登録',{exact:true}).click();
+    assert.equal(await page.getByLabel('登録するURL').inputValue(),'');
+    assert.equal(await page.evaluate(()=>sessionStorage.length),0);
+    assert.equal(importedCount(),1);
     db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
     const priorDocuments = documents.length;
     // Chromium may show its own error document for a bodyless HTTP denial.
