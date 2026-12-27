@@ -46,7 +46,64 @@ PR 番号から元の変更ファイルを参照できる。比較元は各 PR �
 
 ## 競合と統合判断
 
-- #54〜#75（#56 除外）の変更パスを比較すると、Admin の `src/index.ts` 11 本、ロックファイル 10 本、Admin 契約・API 試験・SDK 本体が各 9 本、Core 本体と共有 links 契約が各 8 本で重なる。Core と共有契約から Admin、公開転送、Web、各クライアントへ順に整合させた。古い分岐で上書きしないよう #43・#59・#65 の最新差分も再照合した。
+#54〜#75 のうち #56 を除く 21 本について、各分岐点からの変更パスを照合した。延べ 406 件、重複を除いて 276 ファイル、うち 47 ファイルが複数 PR の変更対象だった。#43 の先端と統合後を比較して消えたパスは `BulkPause.tsx` だけで、#60 の `BulkActions.tsx` が一括停止を引き継いだ。署名付き画面の一括停止試験も残している。
+
+<details>
+<summary>重複した 47 ファイルと変更元の PR</summary>
+
+| パス | 本数 | 元 PR |
+| --- | ---: | --- |
+| `apps/admin-worker/src/index.ts` | 11 | #57、#61、#62、#63、#65、#68、#69、#70、#73、#74、#75 |
+| `pnpm-lock.yaml` | 10 | #55、#58、#59、#62、#65、#66、#69、#73、#74、#75 |
+| `apps/admin-worker/src/contracts.ts` | 9 | #57、#61、#62、#63、#68、#69、#70、#73、#74 |
+| `apps/admin-worker/test/api.test.mjs` | 9 | #57、#61、#62、#63、#68、#69、#70、#73、#74 |
+| `packages/admin-sdk/src/index.ts` | 9 | #57、#59、#61、#63、#65、#68、#69、#73、#75 |
+| `packages/core-db/src/index.ts` | 8 | #57、#61、#63、#68、#69、#70、#73、#75 |
+| `packages/admin-contract/src/links.ts` | 7 | #57、#61、#63、#68、#69、#73、#75 |
+| `apps/admin-web/src/features/links/quick-create/internal.ts` | 7 | #63、#64、#68、#69、#70、#73、#74 |
+| `apps/admin-web/src/features/links/list/LinkList.tsx` | 6 | #55、#60、#64、#68、#69、#73 |
+| `packages/core-db/test/local-d1.mjs` | 6 | #57、#61、#63、#68、#69、#73 |
+| `packages/admin-contract/package.json` | 6 | #62、#65、#69、#70、#74、#75 |
+| `apps/admin-web/src/features/links/history/LinkHistory.tsx` | 5 | #57、#60、#68、#69、#73 |
+| `apps/redirect-worker/src/index.ts` | 4 | #54、#67、#69、#73 |
+| `packages/admin-sdk/README.md` | 4 | #57、#61、#63、#69 |
+| `apps/admin-web/src/features/links/LinkEditor.tsx` | 4 | #60、#68、#69、#73 |
+| `apps/admin-web/test/worker.browser.mjs` | 4 | #60、#63、#64、#69 |
+| `packages/core-db/test/contracts.test.mjs` | 3 | #57、#68、#69 |
+| `apps/admin-web/src/AdminApp.tsx` | 3 | #62、#70、#74 |
+| `apps/admin-worker/package.json` | 3 | #62、#74、#75 |
+| `apps/jobs-worker/src/index.ts` | 3 | #66、#70、#74 |
+| `apps/jobs-worker/test/local-worker.mjs` | 3 | #66、#70、#74 |
+| `packages/core-db/package.json` | 3 | #69、#73、#75 |
+| `apps/admin-worker/README.md` | 2 | #57、#63 |
+| `packages/core-db/README.md` | 2 | #57、#61 |
+| `packages/analytics-db/src/index.ts` | 2 | #58、#62 |
+| `packages/analytics-db/test/rollup.test.mjs` | 2 | #58、#62 |
+| `apps/cli/package.json` | 2 | #59、#65 |
+| `apps/cli/src/oauth.ts` | 2 | #59、#65 |
+| `apps/cli/test/oauth.test.mjs` | 2 | #59、#65 |
+| `apps/admin-web/src/features/links/list/ClassificationFilters.tsx` | 2 | #60、#63 |
+| `apps/admin-worker/test/oauth.test.mjs` | 2 | #65、#75 |
+| `packages/admin-contract/src/oauth.ts` | 2 | #65、#75 |
+| `apps/jobs-worker/package.json` | 2 | #66、#74 |
+| `apps/jobs-worker/src/metadata.ts` | 2 | #66、#70 |
+| `apps/jobs-worker/src/storage.ts` | 2 | #66、#70 |
+| `apps/admin-web/test/confirmation.browser.mjs` | 2 | #67、#73 |
+| `apps/redirect-worker/src/confirmation.ts` | 2 | #67、#73 |
+| `apps/redirect-worker/src/usage-limit.ts` | 2 | #67、#73 |
+| `apps/redirect-worker/test/local-usage.mjs` | 2 | #67、#73 |
+| `apps/admin-web/src/features/links/quick-create/QuickCreate.tsx` | 2 | #68、#73 |
+| `apps/admin-web/src/features/links/quick-create/model.ts` | 2 | #68、#73 |
+| `apps/admin-web/test/usage.browser.mjs` | 2 | #68、#73 |
+| `apps/redirect-worker/package.json` | 2 | #69、#73 |
+| `clients/apple-core/Sources/ShougLinkCore/Keychain.swift` | 2 | #71、#72 |
+| `clients/apple-core/Sources/ShougLinkCore/OAuth.swift` | 2 | #71、#72 |
+| `clients/apple-core/Tests/ShougLinkCoreTests/WorkflowTests.swift` | 2 | #71、#72 |
+| `clients/ios/App/ShougLinkApp.swift` | 2 | #71、#72 |
+
+</details>
+
+- Core と共有契約から Admin、公開転送、Web、各クライアントへ順に整合させた。古い分岐で上書きしないよう #43・#59・#65 の最新差分も再照合した。
 - 主 URL と別名は同一の上限を使う。HEAD、確認画面、転送許可前の拒否では消費しない。許可確定後は通信が途切れても回数を戻さない。成功イベントだけをルール別集計に渡す。ルールと回数制限・パスワードが競合する保存や復元は両方向とも 409。既存の不整合は 503 とし、転送先を開示しない。最後の保護解除後に現行版のメタデータ処理を再開できる。
 - Web と API の audience 重複や不正設定を DB アクセス前に拒否する。Bearer のパディングは末尾に限定。署名検証後に配信する追加画面の遷移先と JS は機能ごとに限定し、QR の遅延読込と Web 配信時の名前付き Admin RPC を両立させた。MCP の DB 直接アクセス、HTTP での RPC 公開、固定キー、承認の自己申告を許可しない。
 - 既存の合成データによる検索試験を再利用し、説明・タグの検索、並べ替えとカーソルを統合した。未提出の分析表示・CSV 拡張、バックアップ作業、追加の認証診断案は含めない。既存作業の差分を破棄していない。
