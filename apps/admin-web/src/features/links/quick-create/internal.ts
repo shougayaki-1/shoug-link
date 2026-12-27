@@ -37,7 +37,10 @@ export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|
   const {token} = await csrf.json();
   if (typeof token !== 'string' || !/^\d{10}\.[0-9a-f]{64}$/.test(token)) throw Error('Invalid CSRF response');
   const response = await fetch(path,{
-    ...options, signal, method,
+    // WebKit serializes Origin as null for unsafe same-origin requests under
+    // no-referrer. Keep the exact server Origin check, and send only the origin
+    // rather than the document path or query. The CSRF GET remains no-referrer.
+    ...options, referrerPolicy:'strict-origin', signal, method,
     headers:{...headers,'X-CSRF-Token':token,'Idempotency-Key':key,
       ...(body && {'Content-Type':'application/json'}), ...(etag && {'If-Match':etag})},
     body:JSON.stringify(body),
