@@ -51,7 +51,7 @@ function AliasRow({alias,available,disabled,choose}:{
   </Box>;
 }
 
-function ManagerDialog({item,badge,reload,close}:Props & {close:()=>void}) {
+export function AliasManager({item,badge,reload,close}:Props & {close:()=>void}) {
   const small=useMediaQuery('(max-width:599px)');
   const title=useId();
   const [attempt,retry]=useState(0);
@@ -206,12 +206,4 @@ function ManagerDialog({item,badge,reload,close}:Props & {close:()=>void}) {
       </>}
     </DialogActions>
   </Dialog>;
-}
-
-export function AliasManager(props:Props) {
-  const [open,setOpen]=useState(false);
-  return <>
-    <Button aria-haspopup="dialog" aria-label={props.item.shortUrl+' の別名URLを管理'} onClick={()=>setOpen(true)}>別名URL</Button>
-    {open && <ManagerDialog {...props} close={()=>setOpen(false)} />}
-  </>;
 }

@@ -18,15 +18,7 @@ const stale = '設定または送信内容が変わりました。一覧を再�
 const denied = 'ログイン状態と操作権限を確認してください。';
 const unavailable = '現在、パスワード保護を設定できません。';
 
-export function LinkPassword({ item, reload }: Props) {
-  const [open, setOpen] = useState(false);
-  return <>
-    <Button onClick={() => setOpen(true)} sx={{ minHeight: 48 }}>パスワード</Button>
-    {open && <Settings key={item.etag} item={item} reload={reload} close={() => setOpen(false)} />}
-  </>;
-}
-
-function Settings({ item, reload, close }: Props & { close: () => void }) {
+export function LinkPassword({ item, reload, close }: Props & { close: () => void }) {
   const path = '/internal/api/links/' + item.id + '/password';
   const [protectedLink, setProtectedLink] = useState<boolean>();
   const [error, setError] = useState('');

@@ -52,7 +52,7 @@
 .sl-summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sl-password { padding: 12px 0 4px; }
 .sl-password p, .sl-create #create-error { font-size: .875rem; margin: 6px 0; }
-.sl-create #create-error { color: var(--sl-error); }
+.sl-create #create-error { grid-column: 1 / -1; color: var(--sl-error); margin-top: 0; }
 .sl-create .MuiAlert-root { margin-top: 10px; }
 .sl-created {
   display: flex;

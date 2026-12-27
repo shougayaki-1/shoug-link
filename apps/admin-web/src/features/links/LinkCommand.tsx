@@ -5,11 +5,17 @@ import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
+import { AliasManager } from './aliases/AliasManager.tsx';
+import { PublicationStatus } from './list/PublicationStatus.tsx';
+import { LinkPassword } from './password/LinkPassword.tsx';
+import { RuleManager } from './rules/RuleManager.tsx';
+import { UsageLimits } from './usage/UsageLimits.tsx';
 import { LinkHistory } from './history/LinkHistory.tsx';
 import { linkName, type ListItem } from './list/model.ts';
 import { type Command, useLinkMutation } from './useLinkMutation.ts';
 
-export type LinkAction = { item: ListItem; command: Command | { kind: 'history' } };
+type Tool = { kind: 'history' } | { kind: 'aliases' } | { kind: 'usage' } | { kind: 'rules' } | { kind: 'password' };
+export type LinkAction = { item: ListItem; command: Command | Tool };
 
 const labels = { delete: 'ごみ箱に移動', restore: '復元', duplicate: '複製', version: '過去の版に戻す' };
 
@@ -23,6 +29,22 @@ export function LinkCommand({ action, close, completed }: {
   const [copyUrl, setCopyUrl] = useState<string>();
   const { busy, failure, save } = useLinkMutation();
 
+  // A background refresh may replace the page and close the detail pane.
+  // These dialogs own the original item and draft until explicitly dismissed.
+  if (command.kind === 'aliases') {
+    return <AliasManager item={item} badge={<PublicationStatus item={item} />} reload={completed} close={close} />;
+  }
+  if (command.kind === 'usage') {
+    return import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' && <UsageLimits item={item} reload={completed} close={close} />;
+  }
+  if (command.kind === 'rules') {
+    return import.meta.env.VITE_REDIRECT_RULES_ENABLED === 'true' &&
+      <RuleManager item={item} close={changed => changed ? completed() : close()} />;
+  }
+  if (command.kind === 'password') {
+    return import.meta.env.VITE_PASSWORD_PROTECTION_ENABLED === 'true' &&
+      <LinkPassword item={item} reload={completed} close={close} />;
+  }
   if (command.kind === 'history') {
     return <Dialog open onClose={close} fullWidth maxWidth="md" aria-label="変更履歴">
       <DialogContent><LinkHistory linkId={item.id} restore={item.status === 'deleted' ? undefined : {

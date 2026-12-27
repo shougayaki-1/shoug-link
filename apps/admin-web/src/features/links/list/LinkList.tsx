@@ -91,7 +91,6 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       restore.current = { id: current.id, action: '.sl-row-main' };
       detail.close(false);
     }
-    setAction(undefined);
     select(null);
     list.reload();
     if (notice) feedback.notify(notice);
@@ -242,7 +241,10 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       setBatch(undefined);
       if (changed) refresh(undefined, false);
     }} />}
-    {action && <LinkCommand action={action} close={() => setAction(undefined)} completed={notice => refresh(notice, action.item.id === current?.id)} />}
+    {action && <LinkCommand action={action} close={() => setAction(undefined)} completed={notice => {
+      setAction(undefined);
+      refresh(notice, action.item.id === current?.id);
+    }} />}
     <FilterPanel mode={picker ? panel : undefined}
       filters={filters} apply={filter} close={closePanel} catalog={catalog} />
     {panel === 'folders' && <Panel title="フォルダ" close={closePanel}>

@@ -133,3 +133,94 @@
 .sl-keyboard .MuiDialog-root .MuiDialog-container { padding-block: 0; }
 .sl-keyboard .sl-sheet .MuiDialog-container::after { display: none; }
 .sl-keyboard .sl-toast.MuiSnackbar-root { bottom: calc(var(--sl-view-bottom) + 10px); }
+
+.sl-form-fields { display: contents; }
+
+/* A landscape phone with the Japanese keyboard can leave less vertical
+   space than the field and actions combined. Use the extra width instead. */
+@media (min-width: 520px) and (max-width: 1099px) {
+  .sl-low-viewport {
+    --sl-keyboard-gap: clamp(0px, (var(--sl-view-height) - 44px) / 2, 12px);
+  }
+  .sl-low-viewport :is(.sl-search, .sl-create-line, .sl-password):is(:focus-within, :active) {
+    position: fixed;
+    inset: calc(max(var(--sl-top), var(--sl-view-top)) + var(--sl-keyboard-gap))
+      calc(var(--sl-right) + 12px) auto calc(var(--sl-left) + 12px);
+    z-index: 7;
+    width: auto;
+    justify-self: stretch;
+    background: var(--sl-paper);
+    box-shadow: 0 0 0 12px var(--sl-paper);
+    padding-block: 0;
+  }
+  .sl-low-viewport :is(.sl-search, .sl-url-field) { height: 44px; }
+  .sl-low-viewport .sl-create-line .MuiButton-root { min-height: 44px; }
+  .sl-low-viewport .sl-create-line:has(#create-error) {
+    grid-template-columns: minmax(0, 1fr) min(38%, 17rem) auto;
+    align-items: center;
+  }
+  .sl-low-viewport .sl-create-line #create-error {
+    grid-area: 1 / 2;
+    font-size: .82rem;
+    line-height: 1.4;
+    margin: 0;
+  }
+  .sl-low-viewport :is(.sl-detail, .MuiDialog-root) { min-height: var(--sl-view-height); }
+  .sl-low-viewport .sl-detail {
+    width: min(680px, calc(100vw - var(--sl-left) - var(--sl-right)));
+    padding-bottom: 0;
+  }
+  .sl-low-viewport .sl-detail, .sl-low-viewport .sl-panel { scroll-padding-block: 0; }
+  .sl-low-viewport .sl-form-fields :is(input, textarea) { scroll-margin-block: 0; }
+  .sl-low-viewport .sl-sheet .MuiDialog-container .sl-panel.MuiPaper-root {
+    margin-block: 0;
+    padding-bottom: 0;
+    max-height: 100%;
+  }
+  .sl-low-viewport :is(.sl-editor, .sl-options) {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+  .sl-low-viewport .sl-form-fields {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    gap: inherit;
+    min-width: 0;
+  }
+  .sl-low-viewport :is(.sl-editor .sl-save, .sl-options .sl-panel-actions) {
+    top: var(--sl-keyboard-gap);
+    bottom: auto;
+    padding-block: 0;
+    margin: 0;
+    flex: none;
+    flex-wrap: nowrap;
+  }
+  .sl-low-viewport :is(.sl-save, .sl-panel-actions) .MuiButton-root { min-height: 44px; }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiTextField-root {
+    display: grid;
+    grid-template-columns: minmax(5rem, max-content) minmax(0, 1fr);
+    column-gap: 10px;
+    align-items: center;
+  }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiInputLabel-root {
+    position: static;
+    transform: none;
+    font-size: .84rem;
+    max-width: none;
+  }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiFormHelperText-root { grid-column: 1 / -1; }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiOutlinedInput-notchedOutline { top: 0; }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiOutlinedInput-notchedOutline legend { display: none; }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiInputBase-root {
+    height: 44px;
+    min-width: 0;
+    padding-block: 0;
+    font-size: 1rem;
+  }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) input.MuiInputBase-input { padding-block: 0; height: 100%; }
+  .sl-low-viewport .sl-form-fields textarea:not([aria-hidden]) {
+    max-height: 1.5rem;
+    overflow-y: auto !important;
+  }
+}

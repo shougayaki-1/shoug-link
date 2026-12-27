@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
-import { button, closeLink, openLink, pane, rowCommand, toggleFavorite } from './ui.mjs';
+import { button, closeLink, openLink, openTool, pane, rowCommand, toggleFavorite } from './ui.mjs';
 
 // Exercise the real entry with controlled ordering/failures. The signed
 // Worker suite covers the corresponding API calls against SQLite.
@@ -555,4 +555,90 @@ test('native folder picker and landscape action sheet fit touch targets above th
   assert.ok(box.height >= 44);
   assert.ok(box.y + box.height <= 390 - 21);
   assert.ok(await sheet(page).evaluate(el => el.scrollHeight <= el.clientHeight + 1));
+});
+
+test('saving one row cannot dismiss an in-flight delete or discard its retry key for another row', async t => {
+  const { page, items, writes, holdNextPatch } = await workspace(t, 1440, 900);
+  const [edited, removed] = items;
+  const edit = holdNextPatch(edited);
+  const detail = await openLink(page, rows(page).first());
+  await detail.getByLabel('名前', { exact: true }).fill('保存後の名前');
+  await button(detail, '保存').click();
+  await edit.sent;
+  const attempts = [];
+  const sent = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/internal/api/links/' + removed.id, async route => {
+    const req = route.request();
+    assert.equal(req.method(), 'DELETE');
+    attempts.push({ key: req.headers()['idempotency-key'], etag: req.headers()['if-match'] });
+    if (attempts.length === 1) {
+      sent.resolve();
+      await release.promise;
+      return route.fulfill({ status: 503 });
+    }
+    items.splice(1, 1);
+    const { etag: previous, ...json } = removed;
+    json.revision++;
+    json.status = 'deleted';
+    return route.fulfill({ json, headers: { etag: etag(removed.id, json.revision) } });
+  });
+  await rowCommand(page, rows(page).nth(1), 'ごみ箱に移動');
+  await button(sheet(page), 'ごみ箱に移動').click();
+  await sent.promise;
+  edit.release();
+  await page.locator('.sl-row-name').getByText('保存後の名前', { exact: true }).waitFor();
+  release.resolve();
+  await sheet(page).getByText(/変更結果を確認できません/).waitFor();
+  await sheet(page).getByText(removed.shortUrl, { exact: true }).waitFor();
+  await button(sheet(page), '同じ操作を再試行').click();
+  await page.getByText('ごみ箱に移動しました。').waitFor();
+  await rows(page).nth(1).getByText('資料 3', { exact: true }).waitFor();
+  assert.equal(writes.length, 1);
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[0].key);
+  assert.equal(attempts[0].etag, removed.etag);
+  assert.deepEqual(attempts[1], attempts[0]);
+});
+
+test('an open alias draft survives a create receipt replacing the underlying cursor page', async t => {
+  const { page, items, reads, writes } = await workspace(t, 1440, 900);
+  await search(page).fill('資料');
+  await button(page, '次へ').click();
+  await page.getByText(/2ページ目・25件/).waitFor();
+  const item = items[5];
+  const sent = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const destinationUrl = 'https://example.test/another';
+  await page.route('**/internal/api/links', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    sent.resolve();
+    await release.promise;
+    return route.fulfill({ status: 201, json: {
+      id: id(99), slug: 'another', shortUrl: 'https://s.example.test/another', destinationUrl,
+      status: 'active', createdAt: '2026-01-01T00:00:00.000Z', revision: 1,
+    } });
+  });
+  await page.route('**/internal/api/domains?*', route => route.fulfill({ json: {
+    items: [{ id: id(101), hostname: 'other.example.test', isDefault: true }], nextCursor: null,
+  } }));
+  await page.route('**/internal/api/links/' + item.id + '/aliases?*', route => route.fulfill({
+    headers: { etag: item.etag }, json: { linkId: item.id, revision: item.revision, items: [], nextCursor: null },
+  }));
+  await page.getByPlaceholder('URLを貼り付け').fill(destinationUrl);
+  await button(page, '短縮する').click();
+  await sent.promise;
+  await openTool(page, rows(page).first(), item.shortUrl + ' の別名URLを管理');
+  const alias = sheet(page).getByRole('textbox', { name: /短縮名/ });
+  await alias.fill('my-draft');
+  release.resolve();
+  await page.locator('.sl-pager').getByText(/1ページ目・5件/).waitFor();
+  assert.equal(reads.at(-1).cursor, undefined);
+  assert.equal(await alias.inputValue(), 'my-draft');
+  await sheet(page).getByText(item.shortUrl, { exact: true }).waitFor();
+  assert.ok(await button(sheet(page), '別名を追加する').isEnabled());
+  await button(sheet(page), '閉じる').click();
+  await pane(page).waitFor({ state: 'detached' });
+  assert.equal(await page.getByLabel('短縮URL', { exact: true }).inputValue(), 'https://s.example.test/another');
+  assert.deepEqual(writes, []);
 });

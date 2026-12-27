@@ -85,7 +85,7 @@ export function QuickCreate({ createLink, onCreated, writeClipboard = copyToBrow
     const destinationUrl = parsedDestination;
     if (!destinationUrl) {
       setFieldError(value.trim().length > 4096 ? 'リンク先URLは4096文字以内で入力してください。'
-        : 'http:// または https:// から始まるリンク先URLを入力してください。');
+        : 'http:// または https:// で始まるURLを入力してください。');
       input.current?.focus();
       return;
     }
@@ -184,11 +184,11 @@ export function QuickCreate({ createLink, onCreated, writeClipboard = copyToBrow
           onClick={event => { if (state.kind === 'success') { event.preventDefault(); input.current?.focus(); } }}>
           {busy ? '作成中…' : expired ? '再試行期限切れ' : attempt ? '同じ操作を再試行' : '短縮する'}
         </Button>
+        {fieldError && <p id="create-error" role="alert">{fieldError}</p>}
       </div>
       {summary && <button type="button" className="sl-summary" onClick={() => setConfiguring(true)} disabled={busy}>
         <span>{summary}</span><Icon name="edit" size={16} />
       </button>}
-      {fieldError && <p id="create-error" role="alert">{fieldError}</p>}
       {protect && !expired && <div className="sl-password">
         <PasswordField input={passwordInput} invalid={invalidPassword} clearError={() => setInvalidPassword(false)}
           disabled={busy} />

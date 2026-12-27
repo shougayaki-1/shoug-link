@@ -179,13 +179,102 @@ test('same-origin admin safe areas preserve document scroll and portal dialogs',
       assert.ok(submit.y + submit.height <= bottom + 1, 'action above the keyboard');
       assert.ok(await input.evaluate(el => document.activeElement === el));
     }
+    // In landscape, iOS can leave only 109 CSS pixels above the Japanese
+    // keyboard. Both the complete field and the action must remain tappable.
+    async function visibleTarget(control, height, offset) {
+      const result = await control.evaluate(el => {
+        const target = el.closest('.MuiInputBase-root') ?? el;
+        const box = target.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return { box: box.toJSON(), hittable: target.contains(hit) };
+      });
+      const { box } = result;
+      assert.ok(box.height >= 44);
+      assert.ok(box.y >= offset - 1 && box.bottom <= offset + height + 1, JSON.stringify(box));
+      assert.ok(box.x >= landscape.left && box.right <= 844 - landscape.right);
+      assert.ok(result.hittable, 'the control receives the tap');
+      return box;
+    }
+    async function fitsBeside(input, action, height = 109, offset = 0) {
+      const field = await visibleTarget(input, height, offset);
+      const submit = await visibleTarget(action, height, offset);
+      assert.ok(field.right < submit.x || field.bottom <= submit.y, 'actions do not cover the input');
+      assert.ok(await input.evaluate(el => document.activeElement === el));
+    }
+    const quick = page.getByRole('textbox', { name: 'リンク先URL' });
+    const search = page.getByRole('searchbox', { name: 'リンクを検索' });
+    await quick.fill('https://example.test/new');
+    await page.setViewportSize({ width: 844, height: 390 });
+    await setInsets(page, landscape);
+    await resize(109);
+    await fitsBeside(quick, button(page, '短縮する'));
+    await quick.fill('example');
+    await quick.press('Enter');
+    const validation = page.getByRole('alert').filter({ hasText: 'http:// または https://' });
+    await validation.waitFor();
+    for (const height of [109, 44]) {
+      await resize(height);
+      const error = await validation.boundingBox();
+      assert.ok(error.y >= 0 && error.y + error.height <= height);
+      assert.ok(error.x >= landscape.left && error.x + error.width <= 844 - landscape.right);
+      await fitsBeside(quick, button(page, '短縮する'), height);
+    }
+    await quick.fill('https://example.test/new');
+    await resize(-1, 26);
+    await fitsBeside(quick, button(page, '短縮する'), 44, 26);
+    // Safari can also pan and reduce innerHeight when the keyboard first
+    // opens in landscape, leaving a difference below the usual threshold.
+    await page.setViewportSize({ width: 844, height: 122 });
+    await resize(31, 45);
+    await fitsBeside(quick, button(page, '短縮する'), 44, 45);
+    await search.focus();
+    await visibleTarget(search, 44, 45);
+    // On rotation back the browser may keep the landscape scroll offset.
+    await page.setViewportSize({ width: 320, height: 420 });
+    await setInsets(page, portrait);
+    await resize(310);
+    const panned = await search.evaluate(el => {
+      window.scrollBy(0, el.getBoundingClientRect().top + 24);
+      return el.getBoundingClientRect().top;
+    });
+    assert.ok(panned < 0, 'the focused search field starts above the visible area');
+    await resize(280);
+    assert.ok((await search.boundingBox()).y >= 0);
+    assert.ok(await search.evaluate(el => document.activeElement === el));
+    const partial = await search.evaluate(el => {
+      window.scrollBy(0, el.getBoundingClientRect().top - 12);
+      return el.getBoundingClientRect().top;
+    });
+    assert.ok(partial > 0 && partial < 48);
+    await resize(280, 48);
+    assert.ok((await search.boundingBox()).y >= 48);
+    await quick.focus();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await setInsets(page, landscape);
+    await resize(-1, 26);
     await button(page, '作成オプション').tap();
+    await page.getByRole('dialog', { name: '作成オプション' }).waitFor({ timeout: 3000 });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await setInsets(page, portrait);
+    await resize(640);
     const slug = page.getByLabel('短縮名', { exact: true });
     await slug.fill('example');
     await resize(310, 24);
     await fits(slug, button(page, '適用'), portrait.top, 334);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await setInsets(page, landscape);
+    await resize(109);
+    await fitsBeside(slug, button(page, '適用'));
+    // Safari with multiple tabs reported -1 on rotation. Keep at least one
+    // touch-sized row instead of collapsing the entire surface.
+    await resize(-1, 48);
+    await fitsBeside(slug, button(page, '適用'), 44, 48);
+    assert.equal(await slug.inputValue(), 'example');
+    await page.setViewportSize({ width: 320, height: 640 });
+    await setInsets(page, portrait);
     await resize(640);
     await page.keyboard.press('Escape');
+    assert.equal(await quick.inputValue(), 'https://example.test/new');
     const editor = await openLink(page, page.getByRole('listitem'));
     const destination = editor.getByLabel('リンク先URL');
     const save = button(editor, '保存');
@@ -197,6 +286,17 @@ test('same-origin admin safe areas preserve document scroll and portal dialogs',
     await setInsets(page, landscape);
     await resize(226);
     await fits(destination, save, 0, 226);
+    assert.equal(await destination.inputValue(), 'https://example.test/path/to/updated');
+    await resize(109);
+    await fitsBeside(destination, save);
+    await resize(-1);
+    await fitsBeside(destination, save, 44);
+    const name = editor.getByLabel('名前', { exact: true });
+    await name.fill('横向き');
+    await resize(109);
+    await fitsBeside(name, save);
+    await resize(-1, 48);
+    await fitsBeside(name, save, 44, 48);
     assert.equal(await destination.inputValue(), 'https://example.test/path/to/updated');
     await resize(390);
     await visibleInside(page, editor, landscape);

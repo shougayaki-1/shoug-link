@@ -4,7 +4,6 @@ import Button from '@mui/material/Button';
 import TextField from '@mui/material/TextField';
 import { Icon, IconButton } from '../../ui/Icon.tsx';
 import { ClassificationEditor, type ClassificationPatch } from './ClassificationEditor.tsx';
-import { AliasManager } from './aliases/AliasManager.tsx';
 import { editFields, editPatch, periodFields } from './editModel.ts';
 import { ConflictPreview } from './history/LinkHistory.tsx';
 import type { LinkAction } from './LinkCommand.tsx';
@@ -12,9 +11,6 @@ import type { EditGuard } from './list/useDetail.tsx';
 import { linkName, type ListItem } from './list/model.ts';
 import { PublicationStatus } from './list/PublicationStatus.tsx';
 import { useClassificationChoices } from './list/useClassificationChoices.ts';
-import { LinkPassword } from './password/LinkPassword.tsx';
-import { RuleManager } from './rules/RuleManager.tsx';
-import { UsageLimits } from './usage/UsageLimits.tsx';
 import { useLinkMutation } from './useLinkMutation.ts';
 
 type Props = {
@@ -90,43 +86,46 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
       const saved = await save(item, { kind: 'edit', patch: changes });
       if (saved) complete('変更を保存しました。');
     }}>
-    {failure?.conflict && <h3>入力内容</h3>}
-    <TextField name="title" label="名前" placeholder="無題" value={fields.title}
-      onChange={e => setFields({ ...fields, title: e.target.value })}
-      slotProps={{ inputLabel: { shrink: true }, htmlInput: { readOnly: locked, maxLength: 512 } }} />
-    <TextField name="destinationUrl" label="リンク先URL" value={fields.destinationUrl} multiline maxRows={5}
-      onChange={e => setFields({ ...fields, destinationUrl: e.target.value })}
-      slotProps={{ inputLabel: { shrink: true }, htmlInput: {
-        readOnly: locked, spellCheck: false, autoCapitalize: 'none', inputMode: 'url', 'aria-required': true,
-      } }} />
-    <ClassificationEditor {...assignment} />
-    <label className="sl-select-field">
-      <span>公開設定</span>
-      <select name="status" value={fields.status} disabled={locked}
-        onChange={event => setFields({ ...fields, status: event.target.value === 'active' ? 'active' : 'paused' })}>
-        <option value="active">公開</option>
-        <option value="paused">停止</option>
-      </select>
-    </label>
-    {fields.status === 'active' && (fields.startsAt || fields.expiresAt || import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true') &&
-      <p className="sl-hint">期間外{import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' && '・上限到達時'}は転送しません。</p>}
-    <details className="sl-expand">
-      <summary>説明・タグ・公開期間<Icon name="down" /></summary>
-      <div className="sl-fields">
-        <TextField name="description" label="説明" multiline minRows={2} maxRows={6} value={fields.description}
-          onChange={e => setFields({ ...fields, description: e.target.value })}
-          slotProps={{ inputLabel: { shrink: true }, htmlInput: { readOnly: locked, maxLength: 4096 } }} />
-        <ClassificationEditor {...assignment} tagsOnly />
-        <p>公開期間（日本時間）・空欄は制限なし</p>
-        {periodFields.map(([key, label]) => <TextField key={key} name={key} type="datetime-local" label={label}
-          value={fields[key]} onChange={event => setFields({ ...fields, [key]: event.target.value })}
-          slotProps={{ inputLabel: { shrink: true }, htmlInput: { step: 0.001, readOnly: locked } }} />)}
-      </div>
-    </details>
-    {(message || failure) && <div ref={notice}>
-      <Alert severity={failure || error ? 'warning' : 'info'}>{message || failure?.message}</Alert>
-      {failure?.conflict && <ConflictPreview linkId={item.id} revision={item.revision} />}
-    </div>}
+    <div className="sl-form-fields">
+      {failure?.conflict && <h3>入力内容</h3>}
+      <TextField name="title" label="名前" placeholder="無題" value={fields.title}
+        onChange={e => setFields({ ...fields, title: e.target.value })}
+        slotProps={{ inputLabel: { shrink: true }, htmlInput: { readOnly: locked, maxLength: 512 } }} />
+      <TextField name="destinationUrl" label="リンク先URL" value={fields.destinationUrl} multiline maxRows={5}
+        onChange={e => setFields({ ...fields, destinationUrl: e.target.value })}
+        slotProps={{ inputLabel: { shrink: true }, htmlInput: {
+          readOnly: locked, spellCheck: false, autoCapitalize: 'none', inputMode: 'url', 'aria-required': true,
+        } }} />
+      <ClassificationEditor {...assignment} />
+      <label className="sl-select-field">
+        <span>公開設定</span>
+        <select name="status" value={fields.status} disabled={locked}
+          onChange={event => setFields({ ...fields, status: event.target.value === 'active' ? 'active' : 'paused' })}>
+          <option value="active">公開</option>
+          <option value="paused">停止</option>
+        </select>
+      </label>
+      {fields.status === 'active' && (fields.startsAt || fields.expiresAt || import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true') &&
+        <p className="sl-hint">期間外{import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' && '・上限到達時'}は転送しません。</p>}
+      <details className="sl-expand">
+        <summary>説明・タグ・公開期間<Icon name="down" /></summary>
+        <div className="sl-fields">
+          <TextField name="description" label="説明" multiline minRows={2} maxRows={6} value={fields.description}
+            onChange={e => setFields({ ...fields, description: e.target.value })}
+            slotProps={{ inputLabel: { shrink: true }, htmlInput: { readOnly: locked, maxLength: 4096 } }} />
+          <ClassificationEditor {...assignment} tagsOnly />
+          <p>公開期間（日本時間）・空欄は制限なし</p>
+          {periodFields.map(([key, label]) => <TextField key={key} name={key} type="datetime-local" label={label}
+            value={fields[key]} onChange={event => setFields({ ...fields, [key]: event.target.value })}
+            slotProps={{ inputLabel: { shrink: true }, htmlInput: { step: 0.001, readOnly: locked } }} />)}
+        </div>
+      </details>
+      {(message || failure) && <div ref={notice}>
+        <Alert severity={failure || error ? 'warning' : 'info'}>{message || failure?.message}</Alert>
+        {(failure?.stale || failure?.uncertain) && <p>一覧を再取得すると入力内容は破棄されます。</p>}
+        {failure?.conflict && <ConflictPreview linkId={item.id} revision={item.revision} />}
+      </div>}
+    </div>
     <div className="sl-save">
       {dirty && !failure && <span>未保存の変更</span>}
       {(failure?.stale || failure?.uncertain) && <Button onClick={() => complete()}>一覧を再取得</Button>}
@@ -134,7 +133,6 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
         {busy ? '保存中…' : failure?.uncertain ? '同じ内容で再試行' : '保存'}
       </Button>}
     </div>
-    {(failure?.stale || failure?.uncertain) && <p>一覧を再取得すると入力内容は破棄されます。</p>}
   </form>;
 }
 
@@ -142,7 +140,6 @@ export function LinkEditor({ item, close, guard, complete, copy, qr, toggleFavor
   const [pending, setPending] = useState(false);
   const deleted = item.status === 'deleted';
   const enabled = import.meta.env.VITE_WEB_API_ENABLED === 'true';
-  const reload = () => complete();
   return <>
     <div className="sl-detail-heading">
       <IconButton className="sl-mobile" label="一覧に戻る" icon="back" onClick={close} />
@@ -172,10 +169,14 @@ export function LinkEditor({ item, close, guard, complete, copy, qr, toggleFavor
           <Button onClick={() => command({ item, command: { kind: 'history' } })}>履歴</Button>
           {!deleted && <>
             <Button onClick={() => command({ item, command: { kind: 'duplicate' } })}>複製</Button>
-            <AliasManager item={item} badge={<PublicationStatus item={item} />} reload={reload} />
-            {import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' && <UsageLimits item={item} reload={reload} />}
-            {import.meta.env.VITE_REDIRECT_RULES_ENABLED === 'true' && <RuleManager item={item} reload={reload} />}
-            {import.meta.env.VITE_PASSWORD_PROTECTION_ENABLED === 'true' && <LinkPassword item={item} reload={reload} />}
+            <Button aria-haspopup="dialog" aria-label={item.shortUrl + ' の別名URLを管理'}
+              onClick={() => command({ item, command: { kind: 'aliases' } })}>別名URL</Button>
+            {import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' &&
+              <Button aria-haspopup="dialog" onClick={() => command({ item, command: { kind: 'usage' } })}>利用上限</Button>}
+            {import.meta.env.VITE_REDIRECT_RULES_ENABLED === 'true' &&
+              <Button aria-haspopup="dialog" onClick={() => command({ item, command: { kind: 'rules' } })}>条件別転送</Button>}
+            {import.meta.env.VITE_PASSWORD_PROTECTION_ENABLED === 'true' &&
+              <Button aria-haspopup="dialog" onClick={() => command({ item, command: { kind: 'password' } })}>パスワード</Button>}
           </>}
           {import.meta.env.VITE_ANALYTICS_ENABLED === 'true' && <Button href={'/links/' + item.id + '/analytics'}>アクセス分析</Button>}
           {import.meta.env.VITE_HEALTH_ENABLED === 'true' && <Button href={'/links/' + item.id + '/health'}>リンクの状態</Button>}
