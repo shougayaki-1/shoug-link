@@ -42,9 +42,9 @@ function folderPaths(items:Item[]) {
   }).sort((a,b)=>a.name.localeCompare(b.name,'ja'));
 }
 
-// Fetch only when a picker is opened. Keep results scoped to that component
-// so a previous session's options never become an application-wide cache.
-export function useClassificationChoices(open:boolean) {
+// The full-width navigation needs only folders. Fetch tags when a picker
+// opens and keep results in the owning component, never in shared storage.
+export function useClassificationChoices(open: boolean, withTags = true) {
   const [attempt,retry]=useState(0);
   const [choices,setChoices]=useState<{folders:Item[];tags:Item[]}>();
   const [failed,setFailed]=useState(false);
@@ -53,10 +53,13 @@ export function useClassificationChoices(open:boolean) {
     const controller=new AbortController();
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
     setFailed(false);
-    Promise.all([load('folders',signal),load('tags',signal)]).then(([folders,tags])=>{
+    Promise.all([load('folders',signal), withTags ? load('tags',signal) : []]).then(([folders,tags])=>{
       if (!signal.aborted) setChoices({folders:folderPaths(folders),tags});
     }).catch(()=>{if (!controller.signal.aborted) setFailed(true);});
     return ()=>controller.abort();
-  },[open,choices,attempt]);
-  return { choices, failed, retry:()=>retry(n=>n+1), invalidate:()=>setChoices(undefined) };
+  },[open,choices,attempt,withTags]);
+  return {
+    choices, failed, retry: () => retry(n => n + 1),
+    invalidate: () => { setChoices(undefined); retry(n => n + 1); },
+  };
 }

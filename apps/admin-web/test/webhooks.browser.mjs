@@ -1,3 +1,4 @@
+import { manage, button as uiButton } from './ui.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -97,11 +98,13 @@ test('Webhook registration, lost receipt, redaction, failed delivery, retry and 
     };
     await page.goto(web.origin);
     await page.getByText('まだリンクがありません。').waitFor();
-    assert.equal(await link('Webhook').count(),0);
+    await uiButton(page, '設定').click();
+    assert.equal(await page.getByRole('link',{name:'Webhook'}).count(),0);
+    await page.keyboard.press('Escape');
     assert.equal(calls.some(path=>path.includes('webhook')),false);
     files=on;
     await page.reload();
-    await link('Webhook').click();
+    await manage(page, 'Webhook');
     await page.getByText('Webhook の設定は現在利用できません。').waitFor();
     api=createInternalAdminApi({...web,webhooks},binding,secret,getKey);
     await button('表示を更新').click();

@@ -1,0 +1,226 @@
+.sl-panel.MuiPaper-root {
+  border-radius: 22px;
+  background: var(--sl-paper);
+  padding: 0 24px 18px;
+  box-shadow: 0 3px 10px #0002, 0 8px 32px #0001;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.sl-flyout.MuiPaper-root {
+  width: 320px;
+  padding: 0 18px 12px;
+  border-radius: 18px;
+}
+.sl-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 0;
+  margin-right: -10px;
+  gap: 8px;
+}
+.dark .sl-flyout.MuiPaper-root { background: #2c2f34; border: 1px solid #52565d; }
+.sl-panel-heading h2, .sl-panel-heading span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sl-panel-heading h2 { margin: 0; font-size: 1.14rem; font-weight: 550; }
+.sl-panel-heading span {
+  margin-top: 4px;
+  font-size: .86rem;
+  color: var(--sl-secondary);
+}
+.sl-commands {
+  margin-inline: -8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.sl-commands > :is(a,button) {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 10px;
+  min-height: 48px;
+  border-radius: 12px;
+  font-size: .96rem;
+  text-align: left;
+}
+.sl-commands hr { border: 0; border-top: 1px solid var(--sl-line); margin: 6px; }
+.sl-appearance { display: flex; gap: 10px; align-items: center; padding-bottom: 6px; }
+.sl-appearance select, .sl-filter-options select, .sl-import select {
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid var(--sl-outline);
+  font-size: .93rem;
+}
+.sl-appearance select { margin-left: auto; }
+/* WebKit can ignore min-height on native dropdowns. Keep the platform picker
+   and give it a full touch target in sheets and secondary tools. */
+:is(.MuiDialog-root, .sl-panel, .sl-management) select:not([multiple]) {
+  height: 48px;
+  font-size: 1rem;
+}
+.sl-bulk-actions { display: grid; }
+.sl-options { display: flex; flex-direction: column; gap: 14px; padding-top: 6px; }
+.sl-panel-actions {
+  position: sticky;
+  bottom: -18px;
+  background: var(--sl-paper);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding-block: 12px;
+  gap: 8px;
+  z-index: 1;
+  margin-bottom: -6px;
+}
+.sl-filter-options { padding-top: 4px; }
+.sl-filter-options label { margin-block: 6px; }
+.sl-confirm { overflow-wrap: anywhere; }
+.sl-confirm [dir] { color: var(--sl-primary); }
+.sl-toast.MuiSnackbar-root { bottom: calc(var(--sl-bottom) + 24px); }
+.sl-toast [role=status] {
+  color: var(--sl-paper);
+  background: var(--sl-toast);
+  padding: 14px 24px;
+  font-size: .92rem;
+  border-radius: 15px;
+}
+@media (max-width: 679px) {
+  .sl-sheet .MuiDialog-container { align-items: flex-end; }
+  .sl-sheet .MuiDialog-container .sl-panel.MuiPaper-root {
+    margin: 0;
+    border-radius: 26px 26px 0 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(100% - 16px);
+    padding-inline: 22px;
+  }
+  .sl-sheet .MuiDialog-container::after {
+    position: absolute;
+    bottom: 0;
+    left: var(--sl-left);
+    right: var(--sl-right);
+    height: var(--sl-bottom);
+    content: '';
+    background: var(--sl-paper);
+  }
+  .sl-shell:not(.has-detail) .sl-toast.MuiSnackbar-root { bottom: calc(var(--sl-bottom) + var(--sl-bottom-nav) + 12px); }
+  .sl-commands > :is(a,button) { min-height: 54px; font-size: 1rem; }
+  .sl-panel-heading { padding: 20px 0 12px; }
+}
+
+@media (max-height: 500px) {
+  .sl-sheet .MuiDialog-container .sl-panel.MuiPaper-root {
+    margin-block: 8px;
+    max-height: calc(100% - 16px);
+    padding-bottom: 10px;
+  }
+  .sl-sheet .sl-panel-heading { padding-block: 8px; }
+  .sl-sheet .sl-commands > :is(a,button) { min-height: 44px; padding-block: 6px; }
+  .sl-sheet .sl-commands hr { margin-block: 4px; }
+  .sl-sheet .sl-panel-actions { bottom: -10px; padding-block: 6px; }
+}
+
+.sl-keyboard .MuiDialog-root {
+  top: max(var(--sl-top), var(--sl-view-top));
+  bottom: max(var(--sl-bottom), var(--sl-view-bottom));
+}
+.sl-keyboard .MuiDialog-root .MuiDialog-container { padding-block: 0; }
+.sl-keyboard .sl-sheet .MuiDialog-container::after { display: none; }
+.sl-keyboard .sl-toast.MuiSnackbar-root { bottom: calc(var(--sl-view-bottom) + 10px); }
+
+.sl-form-fields { display: contents; }
+
+/* A landscape phone with the Japanese keyboard can leave less vertical
+   space than the field and actions combined. Use the extra width instead. */
+@media (min-width: 520px) and (max-width: 1099px) {
+  .sl-low-viewport {
+    --sl-keyboard-gap: clamp(0px, (var(--sl-view-height) - 44px) / 2, 12px);
+  }
+  .sl-low-viewport :is(.sl-search, .sl-create-line, .sl-password):is(:focus-within, :active) {
+    position: fixed;
+    inset: calc(max(var(--sl-top), var(--sl-view-top)) + var(--sl-keyboard-gap))
+      calc(var(--sl-right) + 12px) auto calc(var(--sl-left) + 12px);
+    z-index: 7;
+    width: auto;
+    justify-self: stretch;
+    background: var(--sl-paper);
+    box-shadow: 0 0 0 12px var(--sl-paper);
+    padding-block: 0;
+  }
+  .sl-low-viewport :is(.sl-search, .sl-url-field) { height: 44px; }
+  .sl-low-viewport .sl-create-line .MuiButton-root { min-height: 44px; }
+  .sl-low-viewport .sl-create-line:has(#create-error) {
+    grid-template-columns: minmax(0, 1fr) min(38%, 17rem) auto;
+    align-items: center;
+  }
+  .sl-low-viewport .sl-create-line #create-error {
+    grid-area: 1 / 2;
+    font-size: .82rem;
+    line-height: 1.4;
+    margin: 0;
+  }
+  .sl-low-viewport :is(.sl-detail, .MuiDialog-root) { min-height: var(--sl-view-height); }
+  .sl-low-viewport .sl-detail {
+    width: min(680px, calc(100vw - var(--sl-left) - var(--sl-right)));
+    padding-bottom: 0;
+  }
+  .sl-low-viewport .sl-detail, .sl-low-viewport .sl-panel { scroll-padding-block: 0; }
+  .sl-low-viewport .sl-form-fields :is(input, textarea) { scroll-margin-block: 0; }
+  .sl-low-viewport .sl-sheet .MuiDialog-container .sl-panel.MuiPaper-root {
+    margin-block: 0;
+    padding-bottom: 0;
+    max-height: 100%;
+  }
+  .sl-low-viewport :is(.sl-editor, .sl-options) {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+  .sl-low-viewport .sl-form-fields {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    gap: inherit;
+    min-width: 0;
+  }
+  .sl-low-viewport :is(.sl-editor .sl-save, .sl-options .sl-panel-actions) {
+    top: var(--sl-keyboard-gap);
+    bottom: auto;
+    padding-block: 0;
+    margin: 0;
+    flex: none;
+    flex-wrap: nowrap;
+  }
+  .sl-low-viewport :is(.sl-save, .sl-panel-actions) .MuiButton-root { min-height: 44px; }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiTextField-root {
+    display: grid;
+    grid-template-columns: minmax(5rem, max-content) minmax(0, 1fr);
+    column-gap: 10px;
+    align-items: center;
+  }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiInputLabel-root {
+    position: static;
+    transform: none;
+    font-size: .84rem;
+    max-width: none;
+  }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiFormHelperText-root { grid-column: 1 / -1; }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiOutlinedInput-notchedOutline { top: 0; }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiOutlinedInput-notchedOutline legend { display: none; }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) .MuiInputBase-root {
+    height: 44px;
+    min-width: 0;
+    padding-block: 0;
+    font-size: 1rem;
+  }
+  .sl-low-viewport :is(.sl-form-fields, .sl-password) input.MuiInputBase-input { padding-block: 0; height: 100%; }
+  .sl-low-viewport .sl-form-fields textarea:not([aria-hidden]) {
+    max-height: 1.5rem;
+    overflow-y: auto !important;
+  }
+}

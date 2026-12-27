@@ -6,71 +6,82 @@ import Checkbox from '@mui/material/Checkbox';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import TextField from '@mui/material/TextField';
 import { webMutation } from '../quick-create/internal.ts';
-import { useClassificationChoices } from './useClassificationChoices.ts';
+import type { useClassificationChoices } from './useClassificationChoices.ts';
 import { folder, tag } from '@shoug-link/admin-contract/links';
 import type { ListQuery } from './model.ts';
 
-export function ClassificationFilters({draft,onChange}:{draft:ListQuery;onChange:(value:ListQuery)=>void}) {
-  const [open,setOpen]=useState(Boolean(draft.folderId||draft.tagIds));
-  const [name,setName]=useState('');
-  const [message,setMessage]=useState('');
-  const [busy,setBusy]=useState(false);
-  const pending=useRef<{path:string;body:object;key:string}|null>(null);
-  const sending=useRef(false);
-  async function create(resource:'folders'|'tags') {
-    if (sending.current || !name.trim()) return;
-    const path='/internal/api/'+resource;
-    const body=resource==='folders'?{name:name.trim(),parentId:draft.folderId??null}:{name:name.trim()};
-    if (pending.current && (pending.current.path!==path || JSON.stringify(pending.current.body)!==JSON.stringify(body))) {
-      setMessage('直前の作成結果が不明です。同じ操作を再試行してください。');
-      return;
-    }
-    pending.current??={path,body,key:crypto.randomUUID()};
-    sending.current=true;
+type Catalog = ReturnType<typeof useClassificationChoices>;
+type Creation = { resource: 'folders' | 'tags'; key: string; body: { name: string; parentId?: string | null } };
+
+// The filter sheet may be dismissed while a request is in flight. Keep the
+// exact intent outside it, including the parent selected at submission.
+export function useCatalogCreation(invalidate: () => void) {
+  const [name, setName] = useState('');
+  const [message, setMessage] = useState('');
+  const [pending, setPending] = useState<Creation>();
+  const sending = useRef(false);
+  const [busy, setBusy] = useState(false);
+
+  async function create(resource: Creation['resource'], parentId?: string) {
+    if (sending.current || (!pending && !name.trim())) return;
+    const attempt = pending ?? {
+      resource, key: crypto.randomUUID(),
+      body: resource === 'folders' ? { name: name.trim(), parentId: parentId ?? null } : { name: name.trim() },
+    };
+    sending.current = true;
     setBusy(true);
+    setPending(attempt);
+    setMessage('');
     try {
-      const {sent,response}=await webMutation(path,'POST',pending.current.key,body);
-      if (sent && [409,422].includes(response.status)) {
-        pending.current=null;
-        setMessage(response.status===409?'同じ名前の分類があります。':'名前と親フォルダを確認してください。');
+      const { sent, response } = await webMutation('/internal/api/' + attempt.resource, 'POST', attempt.key, attempt.body);
+      if (sent && [409, 422].includes(response.status)) {
+        setPending(undefined);
+        setMessage(response.status === 409 ? '同じ名前の分類があります。' : '名前と親フォルダを確認してください。');
         return;
       }
-      if (!sent || [401,403].includes(response.status)) {
+      if (!sent || [401, 403].includes(response.status)) {
         setMessage('ログイン状態と分類の作成権限を確認してください。');
         return;
       }
-      if (response.status!==201) throw Error();
-      const saved=(resource==='folders'?folder:tag).parse(await response.json());
+      if (response.status !== 201 || response.headers.get('content-type')?.split(';')[0] !== 'application/json') throw Error();
+      const saved = (attempt.resource === 'folders' ? folder : tag).parse(await response.json());
+      if (saved.name !== attempt.body.name.normalize('NFC') || ('parentId' in saved && saved.parentId !== attempt.body.parentId)) throw Error();
       setName('');
-      pending.current=null;
-      setMessage(saved.name+'を作成しました。');
+      setPending(undefined);
+      setMessage(saved.name + 'を作成しました。');
       invalidate();
     } catch {
       setMessage('結果を確認できません。同じ操作を再試行してください。');
     } finally {
-      sending.current=false;
+      sending.current = false;
       setBusy(false);
     }
   }
-  const {choices,failed,retry,invalidate}=useClassificationChoices(open);
+
+  return { name, setName, message, setMessage, busy, pending, create };
+}
+
+export function ClassificationFilters({ draft, onChange, catalog, creation, managing }: {
+  draft: ListQuery; onChange: (value: ListQuery) => void; catalog: Catalog;
+  creation: ReturnType<typeof useCatalogCreation>; managing: boolean;
+}) {
+  const { name, setName, message, setMessage, busy, pending, create } = creation;
+  const { choices, failed, retry, invalidate } = catalog;
   const selected=draft.tagIds?.split(',')??[];
   const missing=choices && (draft.folderId && !choices.folders.some(f=>f.id===draft.folderId) ||
     selected.some(id=>!choices.tags.some(tag=>tag.id===id)));
-  return <Box sx={{gridColumn:'1 / -1',minWidth:0}}>
-    <Button aria-expanded={open} onClick={()=>setOpen(!open)}>
-      フォルダ・タグ{draft.folderId||selected.length?'（指定あり）':''}
-    </Button>
-    {open && <>
+  return <Box sx={{minWidth:0}}>
       {failed && <Box role="alert">分類を取得できませんでした。<Button onClick={retry}>再試行</Button></Box>}
       {!failed && !choices && <Box role="status">分類を読み込み中…</Box>}
       {choices && <>
-        <Box component="select" aria-label="フォルダ" value={draft.folderId??''}
+        <Box component="label" sx={{display:'block'}}>{managing ? '新しいフォルダの作成先' : 'フォルダ'}
+        <Box component="select" aria-label={managing ? '新しいフォルダの作成先' : 'フォルダ'} value={draft.folderId??''}
           onChange={event=>onChange({...draft,folderId:event.target.value||undefined})}
           sx={{display:'block',width:'100%',minHeight:48,font:'inherit',color:'text.primary',bgcolor:'background.paper',borderRadius:2}}>
-          <option value="">すべてのフォルダ</option>
+          <option value="">{managing ? '最上位' : 'すべてのフォルダ'}</option>
           {choices.folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}
-        </Box>
-        {choices.tags.length>0 && <Box component="fieldset" sx={{minWidth:0,border:0,p:0,m:0,mt:1}}>
+        </Box></Box>
+        {!managing && choices.tags.length>0 && <Box component="fieldset" sx={{minWidth:0,border:0,p:0,m:0,mt:1}}>
           <legend>すべて含むタグ（最大10件）</legend>
           {choices.tags.map(tag=>{
             const checked=selected.includes(tag.id);
@@ -79,21 +90,24 @@ export function ClassificationFilters({draft,onChange}:{draft:ListQuery;onChange
                 onChange={()=>onChange({...draft,tagIds:(checked?selected.filter(id=>id!==tag.id):[...selected,tag.id]).join(',')||undefined})} />} />;
           })}
         </Box>}
-        <Box component="details" sx={{mt:1}}>
+        <Box component="details" open={managing || !!pending || undefined} sx={{mt:1}}>
           <summary style={{lineHeight:'48px',cursor:'pointer'}}>分類を作成</summary>
-          <TextField label="分類名" fullWidth value={name} disabled={busy}
+          <TextField label="分類名" fullWidth value={name} disabled={!!pending}
             onKeyDown={event=>{if (event.key==='Enter') event.preventDefault();}}
             onChange={event=>{setName(event.target.value);setMessage('');}} />
-          <Button disabled={busy||!name.trim()||Boolean(missing)} onClick={()=>create('folders')}>
+          {pending ? <Button disabled={busy} onClick={() => create(pending.resource)}>
+            {busy ? '作成中…' : '同じ操作を再試行'}
+          </Button> : <>
+          <Button disabled={!name.trim()||Boolean(missing)} onClick={()=>create('folders', draft.folderId)}>
             {draft.folderId?'選択フォルダ内に作成':'最上位にフォルダを作成'}
           </Button>
-          <Button disabled={busy||!name.trim()} onClick={()=>create('tags')}>タグを作成</Button>
+          <Button disabled={!name.trim()} onClick={()=>create('tags')}>タグを作成</Button>
+          </>}
         </Box>
-        <CatalogEditor choices={choices} refresh={notice=>{setMessage(notice);invalidate();}} />
+        <CatalogEditor managing={managing} choices={choices} refresh={notice=>{setMessage(notice);invalidate();}} />
         {missing && <Box role="alert">指定した分類が見つかりません。条件を解除してください。</Box>}
       </>}
       {message && <Box role="status" sx={{overflowWrap:'anywhere'}}>{message}</Box>}
-      {(draft.folderId||selected.length>0) && <Button onClick={()=>onChange({...draft,folderId:undefined,tagIds:undefined})}>分類を解除</Button>}
-    </>}
+      {!managing && (draft.folderId||selected.length>0) && <Button onClick={()=>onChange({...draft,folderId:undefined,tagIds:undefined})}>分類を解除</Button>}
   </Box>;
 }

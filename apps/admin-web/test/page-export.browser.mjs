@@ -1,3 +1,4 @@
+import { button } from './ui.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -28,9 +29,12 @@ test('download only the currently admitted list page in an isolated synthetic br
       page.setDefaultTimeout(5000);
       await page.goto(origin+'/test/browser-fixture/?scenario=list');
       const save=async name=>{
+        await button(page, 'エクスポート').click();
         const promise=page.waitForEvent('download');
         await page.getByRole('button',{name}).click();
         const download=await promise;
+        assert.ok(await button(page, name).evaluate(el=>el.getBoundingClientRect().height>=48));
+        await button(page.getByRole('dialog'), '閉じる').click();
         return {filename:download.suggestedFilename(),text:await readFile(await download.path(),'utf8')};
       };
       const csv=await save('CSVを保存');
@@ -38,7 +42,6 @@ test('download only the currently admitted list page in an isolated synthetic br
       assert.match(csv.text,/最初のリンク/);
       assert.ok(csv.text.includes('https://target.test/item?token=sample#private'));
       assert.ok(!csv.text.includes('次のリンク'));
-      assert.ok(await page.getByRole('button',{name:'CSVを保存'}).evaluate(el=>el.getBoundingClientRect().height>=48));
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
       await page.getByRole('button',{name:'次へ',exact:true}).click();
       await page.getByText('次のリンク',{exact:true}).waitFor();
@@ -49,19 +52,21 @@ test('download only the currently admitted list page in an isolated synthetic br
       assert.deepEqual(parsed.items.map(item=>item.title),['次のリンク']);
       // No stale previous page is downloadable during the next query.
       await page.getByRole('searchbox',{name:'リンクを検索'}).fill('遅い');
-      await page.getByRole('button',{name:'検索',exact:true}).click();
-      await page.getByRole('button',{name:'CSVを保存'}).waitFor({state:'detached'});
+      await page.getByRole('searchbox').press('Enter');
+      await button(page, 'エクスポート').waitFor({state:'detached'});
       await page.waitForFunction(()=>window.listFixture.queries.some(q=>q.q==='遅い'));
       await page.evaluate(()=>window.listFixture.finish());
       await page.getByText('遅い',{exact:true}).waitFor();
       assert.deepEqual(JSON.parse((await save('JSONを保存')).text).items.map(item=>item.title),['遅い']);
       await page.getByRole('searchbox',{name:'リンクを検索'}).fill('失敗');
-      await page.getByRole('button',{name:'検索',exact:true}).click();
+      await page.getByRole('searchbox').press('Enter');
       await page.getByText('リンクを閲覧する権限がありません。').waitFor();
+      assert.equal(await button(page, 'エクスポート').count(),0);
       assert.equal(await page.getByRole('button',{name:'CSVを保存'}).count(),0);
       await page.getByRole('searchbox',{name:'リンクを検索'}).fill('空');
-      await page.getByRole('button',{name:'検索',exact:true}).click();
+      await page.getByRole('searchbox').press('Enter');
       await page.getByText('条件に合うリンクがありません。').waitFor();
+      assert.equal(await button(page, 'エクスポート').count(),0);
       assert.equal(await page.getByRole('button',{name:'JSONを保存'}).count(),0);
       assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
       assert.deepEqual(blocked,[]);

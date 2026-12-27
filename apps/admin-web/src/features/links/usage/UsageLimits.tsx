@@ -24,15 +24,7 @@ const label = { put: '上限を保存', delete: '上限を解除', reset: '使�
 const stale = '設定または使用回数が変わりました。一覧を再取得して確認してください。';
 const denied = 'ログイン状態と操作権限を確認してください。';
 
-export function UsageLimits({ item, reload }: Props) {
-  const [open, setOpen] = useState(false);
-  return <>
-    <Button onClick={() => setOpen(true)} sx={{ minHeight: 48 }}>利用上限</Button>
-    {open && <Settings item={item} reload={reload} close={() => setOpen(false)} />}
-  </>;
-}
-
-function Settings({ item, reload, close }: Props & { close: () => void }) {
+export function UsageLimits({ item, reload, close }: Props & { close: () => void }) {
   const [state, setState] = useState<UsageView>();
   const [maximum, setMaximum] = useState('');
   const [confirmation, setConfirmation] = useState(false);

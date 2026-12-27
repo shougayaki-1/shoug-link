@@ -1,12 +1,12 @@
 // This is a UI adapter contract, not an HTTP wire schema. Production must
 // supply a verified same-origin Admin adapter after SL-006 is implemented.
-export type CreateInput = Readonly<{ destinationUrl: string; idempotencyKey: string; oneUse?: true }>;
+export type CreateInput = Readonly<{ destinationUrl: string; idempotencyKey: string; oneUse?: true; title?: string; slug?: string }>;
 
 // A rejected response describes this call. It cannot settle an earlier
 // ambiguous attempt unless the adapter returns its confirmed created result.
 export type CreateOutcome =
   | { kind: 'created'; shortUrl: string }
-  | { kind: 'rejected'; reason: 'auth' | 'forbidden' | 'invalid' | 'conflict' | 'rate' }
+  | { kind: 'rejected'; reason: 'auth' | 'forbidden' | 'invalid' | 'conflict' | 'slug' | 'rate' }
   | { kind: 'unknown' };
 
 // Only the ephemeral call receives a password. Retried CreateInput never stores one.
@@ -51,15 +51,20 @@ export function requestIntent(
   prior: CreateInput | null,
   nextKey: () => string,
   oneUse = false,
+  title = '',
+  slug = '',
 ): CreateInput {
-  if (prior?.destinationUrl === destinationUrl && !!prior.oneUse === oneUse) return prior;
-  return { destinationUrl, idempotencyKey: nextKey(), ...(oneUse && { oneUse: true }) };
+  if (prior?.destinationUrl === destinationUrl && !!prior.oneUse === oneUse &&
+      (prior.title ?? '') === title && (prior.slug ?? '') === slug) return prior;
+  return { destinationUrl, idempotencyKey: nextKey(), ...(oneUse && { oneUse: true }),
+    ...(title && { title }), ...(slug && { slug }) };
 }
 
 export const createErrors = {
   auth: 'ログインが必要です。ログインを確認してからもう一度お試しください。',
   forbidden: '短縮リンクを作成する権限がありません。',
   invalid: 'リンク先URLを受け付けられませんでした。入力を確認してください。',
+  slug: 'この短縮名は使用済みです。作成オプションで別の短縮名を指定してください。',
   conflict: '作成内容が以前の操作と競合しました。入力を確認してください。',
   rate: '作成が集中しています。少し待ってからもう一度お試しください。',
   unknown: '作成の結果を確認できませんでした。同じ操作として再試行できます。',

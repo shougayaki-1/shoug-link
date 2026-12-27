@@ -21,7 +21,6 @@ import { Simulator } from './Simulator.tsx';
 import { expressionText } from './labels.ts';
 
 type Card={key:string;rule:DraftRule};
-type Props={item:ListItem;reload:()=>void};
 type Submission={key:string;rules:DraftRule[]};
 const json=(response:Response)=>response.headers.get('content-type')?.split(';')[0]==='application/json';
 const host=(url:string)=>new URL(url).hostname.replace(/\.+$/,'');
@@ -35,7 +34,7 @@ function warning(rule:DraftRule,shortUrl:string) {
   return '';
 }
 
-function Editor({item,close}:{item:ListItem;close:(refresh:boolean)=>void}) {
+export function RuleManager({item,close}:{item:ListItem;close:(refresh:boolean)=>void}) {
   const path='/internal/api/links/'+item.id+'/rules';
   const [cards,setCards]=useState<Card[]>();
   const [initial,setInitial]=useState('');
@@ -217,12 +216,4 @@ function Editor({item,close}:{item:ListItem;close:(refresh:boolean)=>void}) {
         {pending?'同じ内容で再試行':'転送条件を保存'}</Button>}
     </DialogActions>
   </Dialog>;
-}
-
-export function RuleManager({item,reload}:Props) {
-  const [open,setOpen]=useState(false);
-  return <>
-    <Button onClick={()=>setOpen(true)}>条件別転送</Button>
-    {open && <Editor item={item} close={refresh=>{setOpen(false);if (refresh) reload();}} />}
-  </>;
 }

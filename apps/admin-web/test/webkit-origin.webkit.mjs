@@ -1,3 +1,4 @@
+import { openLink, rowCommand } from './ui.mjs';
 // Explicit offline WebKit test: node --test test/webkit-origin.webkit.mjs
 // Requires prebuilt workspace dependencies and the installed Playwright WebKit.
 // Keep outside the Chromium browser glob; no real Access, D1, or remote network.
@@ -158,21 +159,20 @@ test('WebKit signed management: browser-generated Origin, CSRF, and exactly-once
   await row.waitFor();
   assert.deepEqual(effects(),[1,1,1,1,1,1]);
   const dialog=page.getByRole('dialog');
-  await row.getByRole('button',{name:'編集',exact:true}).click();
-  await dialog.getByRole('textbox',{name:'タイトル'}).fill('WebKit 合成');
-  await dialog.getByRole('button',{name:'保存',exact:true}).click();
+  const editor = await openLink(page, row);
+  await editor.getByRole('textbox',{name:'名前'}).fill('WebKit 合成');
+  await editor.getByRole('button',{name:'保存',exact:true}).click();
   await row.getByText('WebKit 合成',{exact:true}).waitFor();
   assert.equal(db.prepare('SELECT revision FROM links').get().revision,2);
 
-  await row.getByRole('button',{name:'ゴミ箱に移動',exact:true}).click();
+  await rowCommand(page, row, 'ごみ箱に移動');
   const deletion=page.waitForResponse(r=>r.request().method()==='DELETE' && r.url().includes('/internal/api/links/'));
-  await dialog.getByRole('button',{name:'ゴミ箱に移動',exact:true}).click();
+  await dialog.getByRole('button',{name:'ごみ箱に移動',exact:true}).click();
   assert.equal((await deletion).status(),200);
   await row.waitFor({state:'detached'});
   assert.equal(db.prepare('SELECT status FROM links').get().status,'deleted');
   await page.getByRole('combobox',{name:'状態'}).selectOption('deleted');
-  await page.getByRole('button',{name:'検索',exact:true}).click();
-  await row.getByRole('button',{name:'復元',exact:true}).click();
+  await rowCommand(page, row, '復元');
   const restoration=page.waitForResponse(r=>r.request().method()==='POST' && r.url().endsWith('/restore'));
   await dialog.getByRole('button',{name:'復元',exact:true}).click();
   assert.equal((await restoration).status(),200);

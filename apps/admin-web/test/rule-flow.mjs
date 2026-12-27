@@ -1,3 +1,4 @@
+import { openTool } from './ui.mjs';
 import assert from 'node:assert/strict';
 import redirect from '../../redirect-worker/dist/index.js';
 
@@ -8,12 +9,12 @@ export async function ruleFlow({page,web,post,db,binding,patch,loseSave}) {
   const created=await post({destinationUrl:fallback},{'Idempotency-Key':'rule-flow'});
   assert.equal(created.status,201);
   const {id,shortUrl}=await created.json();
-  const row=page.getByRole('listitem').filter({hasText:shortUrl});
+  const row=page.getByRole('listitem').filter({hasText:shortUrl.slice('https://'.length)});
   const dialog=page.getByRole('dialog',{name:'条件別転送'});
   const button=(name,scope=dialog)=>scope.getByRole('button',{name,exact:true});
   const target=card=>card.getByRole('textbox',{name:'条件に一致した転送先'});
   const open=async()=>{
-    await button('条件別転送',row).click();
+    await openTool(page, row, '条件別転送');
     await button('転送候補を追加').waitFor();
   };
   const card=n=>dialog.getByRole('region',{name:'第'+n+'候補'});
@@ -96,7 +97,7 @@ export async function ruleFlow({page,web,post,db,binding,patch,loseSave}) {
   await dialog.getByText(/別の変更がありました/).waitFor();
   await button('一覧を再取得').click();
   await row.getByText('並行更新').waitFor();
-  await button('利用上限',row).click();
+  await openTool(page, row, '利用上限');
   const limit=page.getByRole('dialog',{name:'利用上限'});
   await limit.getByRole('textbox',{name:/上限回数/}).fill('5');
   await button('上限を保存',limit).click();

@@ -1,3 +1,4 @@
+import { button, openLink, openTool, rowCommand } from './ui.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -155,15 +156,161 @@ test('same-origin admin safe areas preserve document scroll and portal dialogs',
     assert.ok(banner.x + banner.width <= 844 - landscape.right + 1);
   });
 
+  await t.test('a smaller visual viewport keeps the focused field and action visible together', async sub => {
+    const page = await open(sub, { ...devices['iPhone 13'], viewport: { width: 320, height: 640 } });
+    await setInsets(page, portrait);
+    // Simulate a panned visual viewport above a software keyboard. This does
+    // not emulate an iOS keyboard or change the underlying layout viewport.
+    async function resize(height, offsetTop = 0) {
+      await page.evaluate(([height, offsetTop]) => {
+        Object.defineProperties(visualViewport, {
+          height: { value: height, configurable: true },
+          offsetTop: { value: offsetTop, configurable: true },
+        });
+        visualViewport.dispatchEvent(new Event('resize'));
+        return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      }, [height, offsetTop]);
+    }
+    async function fits(input, action, top, bottom) {
+      const field = await input.boundingBox();
+      const submit = await action.boundingBox();
+      assert.ok(field.y >= top - 1, 'field below the upper inset');
+      assert.ok(field.y + field.height <= submit.y, 'focused field above actions');
+      assert.ok(submit.y + submit.height <= bottom + 1, 'action above the keyboard');
+      assert.ok(await input.evaluate(el => document.activeElement === el));
+    }
+    // In landscape, iOS can leave only 109 CSS pixels above the Japanese
+    // keyboard. Both the complete field and the action must remain tappable.
+    async function visibleTarget(control, height, offset) {
+      const result = await control.evaluate(el => {
+        const target = el.closest('.MuiInputBase-root') ?? el;
+        const box = target.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return { box: box.toJSON(), hittable: target.contains(hit) };
+      });
+      const { box } = result;
+      assert.ok(box.height >= 44);
+      assert.ok(box.y >= offset - 1 && box.bottom <= offset + height + 1, JSON.stringify(box));
+      assert.ok(box.x >= landscape.left && box.right <= 844 - landscape.right);
+      assert.ok(result.hittable, 'the control receives the tap');
+      return box;
+    }
+    async function fitsBeside(input, action, height = 109, offset = 0) {
+      const field = await visibleTarget(input, height, offset);
+      const submit = await visibleTarget(action, height, offset);
+      assert.ok(field.right < submit.x || field.bottom <= submit.y, 'actions do not cover the input');
+      assert.ok(await input.evaluate(el => document.activeElement === el));
+    }
+    const quick = page.getByRole('textbox', { name: 'リンク先URL' });
+    const search = page.getByRole('searchbox', { name: 'リンクを検索' });
+    await quick.fill('https://example.test/new');
+    await page.setViewportSize({ width: 844, height: 390 });
+    await setInsets(page, landscape);
+    await resize(109);
+    await fitsBeside(quick, button(page, '短縮する'));
+    await quick.fill('example');
+    await quick.press('Enter');
+    const validation = page.getByRole('alert').filter({ hasText: 'http:// または https://' });
+    await validation.waitFor();
+    for (const height of [109, 44]) {
+      await resize(height);
+      const error = await validation.boundingBox();
+      assert.ok(error.y >= 0 && error.y + error.height <= height);
+      assert.ok(error.x >= landscape.left && error.x + error.width <= 844 - landscape.right);
+      await fitsBeside(quick, button(page, '短縮する'), height);
+    }
+    await quick.fill('https://example.test/new');
+    await resize(-1, 26);
+    await fitsBeside(quick, button(page, '短縮する'), 44, 26);
+    // Safari can also pan and reduce innerHeight when the keyboard first
+    // opens in landscape, leaving a difference below the usual threshold.
+    await page.setViewportSize({ width: 844, height: 122 });
+    await resize(31, 45);
+    await fitsBeside(quick, button(page, '短縮する'), 44, 45);
+    await search.focus();
+    await visibleTarget(search, 44, 45);
+    // On rotation back the browser may keep the landscape scroll offset.
+    await page.setViewportSize({ width: 320, height: 420 });
+    await setInsets(page, portrait);
+    await resize(310);
+    const panned = await search.evaluate(el => {
+      window.scrollBy(0, el.getBoundingClientRect().top + 24);
+      return el.getBoundingClientRect().top;
+    });
+    assert.ok(panned < 0, 'the focused search field starts above the visible area');
+    await resize(280);
+    assert.ok((await search.boundingBox()).y >= 0);
+    assert.ok(await search.evaluate(el => document.activeElement === el));
+    const partial = await search.evaluate(el => {
+      window.scrollBy(0, el.getBoundingClientRect().top - 12);
+      return el.getBoundingClientRect().top;
+    });
+    assert.ok(partial > 0 && partial < 48);
+    await resize(280, 48);
+    assert.ok((await search.boundingBox()).y >= 48);
+    await quick.focus();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await setInsets(page, landscape);
+    await resize(-1, 26);
+    await button(page, '作成オプション').tap();
+    await page.getByRole('dialog', { name: '作成オプション' }).waitFor({ timeout: 3000 });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await setInsets(page, portrait);
+    await resize(640);
+    const slug = page.getByLabel('短縮名', { exact: true });
+    await slug.fill('example');
+    await resize(310, 24);
+    await fits(slug, button(page, '適用'), portrait.top, 334);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await setInsets(page, landscape);
+    await resize(109);
+    await fitsBeside(slug, button(page, '適用'));
+    // Safari with multiple tabs reported -1 on rotation. Keep at least one
+    // touch-sized row instead of collapsing the entire surface.
+    await resize(-1, 48);
+    await fitsBeside(slug, button(page, '適用'), 44, 48);
+    assert.equal(await slug.inputValue(), 'example');
+    await page.setViewportSize({ width: 320, height: 640 });
+    await setInsets(page, portrait);
+    await resize(640);
+    await page.keyboard.press('Escape');
+    assert.equal(await quick.inputValue(), 'https://example.test/new');
+    const editor = await openLink(page, page.getByRole('listitem'));
+    const destination = editor.getByLabel('リンク先URL');
+    const save = button(editor, '保存');
+    await destination.fill('https://example.test/path/to/updated');
+    await resize(370, 24);
+    await fits(destination, save, portrait.top, 394);
+    await resize(640);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await setInsets(page, landscape);
+    await resize(226);
+    await fits(destination, save, 0, 226);
+    assert.equal(await destination.inputValue(), 'https://example.test/path/to/updated');
+    await resize(109);
+    await fitsBeside(destination, save);
+    await resize(-1);
+    await fitsBeside(destination, save, 44);
+    const name = editor.getByLabel('名前', { exact: true });
+    await name.fill('横向き');
+    await resize(109);
+    await fitsBeside(name, save);
+    await resize(-1, 48);
+    await fitsBeside(name, save, 44, 48);
+    assert.equal(await destination.inputValue(), 'https://example.test/path/to/updated');
+    await resize(390);
+    await visibleInside(page, editor, landscape);
+  });
+
   await t.test('fullscreen alias dialog and usual QR dialog are inset exactly once outside the body', async sub => {
     const page = await open(sub, { ...devices['iPhone 13'], viewport: {width:390,height:650} });
     const all = {top:47,right:12,bottom:34,left:10};
     await setInsets(page, all);
-    await page.getByRole('button', { name: 'https://short.test/one の別名URLを管理' }).click();
-    const alias = page.getByRole('dialog');
+    await openTool(page, page.getByRole('listitem'), 'https://short.test/one の別名URLを管理');
+    const alias = page.getByRole('dialog', {name:/別名URL/});
     await alias.waitFor();
     await alias.locator('xpath=ancestor::*[contains(@class,"MuiDialog-container")]').waitFor();
-    assert.deepEqual(await paddings(page.locator('.MuiDialog-container')), all);
+    assert.deepEqual(await paddings(alias.locator('xpath=ancestor::*[contains(@class,"MuiDialog-container")]')), all);
     assert.match(await alias.getAttribute('class'), /MuiDialog-paperFullScreen/);
     await visibleInside(page, alias, all);
     const aliasBox = await alias.boundingBox();
@@ -173,12 +320,14 @@ test('same-origin admin safe areas preserve document scroll and portal dialogs',
     }
     await alias.getByRole('button',{name:/^閉じる$|一覧を再取得/}).click();
     await alias.waitFor({state:'hidden'});
+    // This fixture denies the alias read. Closing that error refreshes the list.
+    await page.getByRole('listitem').waitFor();
     await setInsets(page, landscape);
     await page.setViewportSize({width:844,height:390});
-    await page.getByRole('button', { name: 'https://short.test/one のQRコード' }).click();
+    await rowCommand(page, page.getByRole('listitem'), 'QRコード');
     const qr = page.getByRole('dialog', {name:'QRコード'});
     await qr.waitFor();
-    assert.deepEqual(await paddings(page.locator('.MuiDialog-container')), landscape);
+    assert.deepEqual(await paddings(qr.locator('xpath=ancestor::*[contains(@class,"MuiDialog-container")]')), landscape);
     await visibleInside(page, qr, landscape);
     await qr.getByRole('button',{name:'閉じる',exact:true}).click();
     await qr.waitFor({state:'hidden'});

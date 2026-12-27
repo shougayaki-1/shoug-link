@@ -1,3 +1,4 @@
+import { manage, button as uiButton } from './ui.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -74,12 +75,14 @@ test('health admission, lost receipt, offline 403 and history through HTTPS and 
     const link=name=>page.getByRole('link',{name,exact:true});
     const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.goto(web.origin);
-    await page.getByText('https://short.test/paper',{exact:true}).waitFor();
-    assert.equal(await link('リンクの状態').count(),0);
+    await page.getByText('short.test/paper',{exact:true}).waitFor();
+    await uiButton(page, '設定').click();
+    assert.equal(await page.getByRole('link',{name:'リンクの状態'}).count(),0);
+    await page.keyboard.press('Escape');
     assert.equal(calls.some(path=>path.includes('/health')),false);
     files=on;
     await page.reload();
-    await link('リンクの状態').click();
+    await manage(page, 'リンクの状態');
     await page.getByText('リンクの状態は現在確認できません。').waitFor();
     api=createInternalAdminApi({...web,healthRead:true,healthCheck:true},binding,secret,getKey);
     await button('再試行').click();

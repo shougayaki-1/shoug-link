@@ -1,0 +1,664 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { chromium, webkit } from 'playwright';
+import { createServer } from 'vite';
+import { button, closeLink, openLink, openTool, pane, rowCommand, toggleFavorite } from './ui.mjs';
+
+// Exercise the real entry with controlled ordering/failures. The signed
+// Worker suite covers the corresponding API calls against SQLite.
+let server, browser, origin;
+before(async () => {
+  server = await createServer({
+    root: fileURLToPath(new URL('../', import.meta.url)),
+    envFile: false,
+    define: Object.fromEntries(['WEB_API', 'ANALYTICS', 'HEALTH', 'WEBHOOKS', 'STRICT_LIMITS',
+      'REDIRECT_RULES', 'PASSWORD_PROTECTION'].map(flag =>
+      ['import.meta.env.VITE_' + flag + '_ENABLED', JSON.stringify(String(flag === 'WEB_API'))])),
+    server: { host: '127.0.0.1', port: 0, strictPort: true, hmr: false },
+    logLevel: 'error',
+  });
+  await server.listen(0);
+  origin = 'http://127.0.0.1:' + server.httpServer.address().port;
+  browser = await (process.env.SHOUG_WORKSPACE_BROWSER === 'webkit' ? webkit : chromium).launch();
+});
+after(async () => {
+  await browser?.close();
+  await server?.close();
+});
+
+const id = n => '019c181a-0000-7000-8000-' + String(n).padStart(12, '0');
+const etag = (id, version) => '"sl-' + id + '-v' + version + '"';
+function fixture(n) {
+  const slug = n === 30 ? 's'.repeat(64) : 'item-' + n;
+  return {
+    id: id(n), slug, title: n === 30 ? '日本語とLongName'.repeat(35) : '資料 ' + n,
+    destinationUrl: 'https://example.test/path/' + n + '?q=' + 'a'.repeat(n === 30 ? 700 : 10),
+    shortUrl: 'https://s.example.test/' + slug, createdAt: '2026-01-01T00:00:00.000Z',
+    status: 'active', etag: etag(id(n), 1), revision: 1, description: null,
+    folderId: null, tagIds: [], isFavorite: n === 1,
+  };
+}
+const rows = page => page.getByRole('listitem');
+const nav = page => page.getByRole('navigation', { name: 'メイン' });
+const sheet = page => page.getByRole('dialog');
+const search = page => page.getByRole('searchbox');
+const detailButton = row => row.getByRole('button', { name: / の詳細（/ });
+const focused = locator => locator.evaluate(el => el === document.activeElement);
+const noOverflow = locator => locator.evaluate(el => el.scrollWidth <= el.clientWidth + 1);
+const frame = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+
+async function workspace(t, width = 390, height = 844, colorScheme = 'light') {
+  const context = await browser.newContext({
+    viewport: { width, height }, hasTouch: width < 1100, isMobile: width < 680,
+    colorScheme, locale: 'ja-JP', serviceWorkers: 'block',
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(async () => { await context.close(); assert.deepEqual(errors, []); });
+  await page.addInitScript(() => {
+    window.copies = [];
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      async writeText(text) {
+        if (window.denyCopy) throw new Error('denied');
+        window.copies.push(text);
+      },
+    } });
+  });
+  const items = Array.from({ length: 30 }, (_, index) => fixture(index + 1));
+  const reads = [];
+  const writes = [];
+  const holds = new Map();
+  let nextRead;
+  function holdNextRead() {
+    const release = Promise.withResolvers();
+    nextRead = release.promise;
+    return release.resolve;
+  }
+  // Pause the actual response until another UI operation has completed.
+  function holdNextPatch(item) {
+    const sent = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    holds.set(item.id, { sent, release });
+    return { sent: sent.promise, release: release.resolve };
+  }
+  await context.route('**/*', async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== origin) {
+      errors.push('Unexpected external request');
+      return route.abort();
+    }
+    if (!url.pathname.startsWith('/internal/api/')) return route.continue();
+    const resource = url.pathname.split('/').pop();
+    if (resource === 'csrf') return route.fulfill({ json: { token: '1234567890.' + 'f'.repeat(64) } });
+    if (req.method() === 'GET') {
+      if (['folders', 'tags'].includes(resource)) return route.fulfill({ json: { items: [], nextCursor: null } });
+      if (resource === 'links') {
+        const query = Object.fromEntries(url.searchParams);
+        reads.push(query);
+        const pending = nextRead;
+        nextRead = undefined;
+        if (pending) await pending;
+        const visible = query.favorite ? items.filter(item => item.isFavorite) : items;
+        const second = !!query.cursor;
+        return route.fulfill({ json: {
+          items: second ? visible.slice(5) : query.q ? visible.slice(0, 5) : visible,
+          nextCursor: !second && query.q ? 'page-two' : null,
+        } });
+      }
+    } else {
+      writes.push({ headers: req.headers(), method: req.method(), body: req.postDataJSON() });
+      const item = items.find(row => row.id === resource);
+      if (req.method() === 'PATCH' && item) {
+        const hold = holds.get(resource);
+        if (hold) {
+          holds.delete(resource);
+          hold.sent.resolve();
+          await hold.release.promise;
+        }
+        if (item.etag !== req.headers()['if-match']) return route.fulfill({ status: 412 });
+        Object.assign(item, req.postDataJSON(), { revision: item.revision + 1, etag: etag(item.id, item.revision + 1) });
+        const { etag: version, ...json } = item;
+        return route.fulfill({ json, headers: { etag: version } });
+      }
+    }
+    errors.push(req.method() + ' ' + resource);
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto(origin);
+  await rows(page).first().waitFor();
+  return { page, items, reads, writes, holdNextPatch, holdNextRead };
+}
+
+test('touch copy uses the short URL, rejection selects it, the sheet restores focus, and the last row clears navigation', async t => {
+  const { page, items } = await workspace(t, 320, 640, 'dark');
+  const first = rows(page).first();
+  const copy = button(first, items[0].shortUrl + ' をコピー');
+  await copy.tap();
+  await page.getByText('コピーしました。', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.copies), [items[0].shortUrl]);
+  assert.equal(await pane(page).count(), 0);
+  await page.evaluate(() => { window.denyCopy = true; });
+  await copy.tap();
+  const manual = sheet(page).getByRole('textbox', { name: '短縮URL' });
+  await manual.waitFor();
+  await frame(page);
+  assert.equal(await manual.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), items[0].shortUrl);
+  assert.ok(await focused(manual));
+  assert.equal(await page.getByText('コピーしました。', { exact: true }).count(), 0);
+  await page.keyboard.press('Escape');
+  const more = button(first, items[0].shortUrl + ' の操作');
+  await more.focus();
+  await more.press('Enter');
+  await button(sheet(page), '編集').waitFor();
+  assert.ok(await sheet(page).evaluate(el => el.contains(document.activeElement)));
+  await page.keyboard.press('Escape');
+  await sheet(page).waitFor({ state: 'hidden' });
+  assert.ok(await focused(more));
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const last = rows(page).last();
+  const box = await last.boundingBox();
+  assert.ok(box.y + box.height <= (await nav(page).boundingBox()).y);
+  await last.getByRole('button', { name: / の操作$/ }).tap();
+  assert.ok(await noOverflow(sheet(page)));
+  await button(sheet(page), '編集').tap();
+  assert.equal(await pane(page).locator('h3').first().textContent(), items.at(-1).title);
+  const heading = pane(page).locator('h3').first();
+  assert.ok((await heading.boundingBox()).height < 65);
+  await button(pane(page), '全文を表示').tap();
+  assert.ok((await heading.boundingBox()).height > 65);
+  await button(pane(page), '折りたたむ').tap();
+  assert.equal(await pane(page).getByLabel('リンク先URL').inputValue(), items.at(-1).destinationUrl);
+  assert.ok(await noOverflow(pane(page)));
+  assert.ok(await noOverflow(page.locator('html')));
+  assert.ok(!await nav(page).isVisible());
+  await closeLink(page);
+  await frame(page);
+  assert.ok(await focused(last.getByRole('button', { name: / の操作$/ })));
+  await button(nav(page), 'リンク').tap();
+  await frame(page);
+  assert.equal(await page.evaluate(() => scrollY), 0);
+});
+
+test('composition, pending navigation, server cursor, browser Back, draft and scrolling survive a save', async t => {
+  const { page, reads, writes, holdNextRead } = await workspace(t);
+  const input = search(page);
+  await input.focus();
+  await input.dispatchEvent('compositionstart');
+  await input.fill('しりょ');
+  await page.waitForTimeout(320); // Longer than the 240 ms debounce.
+  assert.deepEqual(reads, [{}]);
+  await input.fill('資料');
+  await input.dispatchEvent('compositionend');
+  await page.getByText(/1ページ目・5件/).waitFor();
+  assert.deepEqual(reads, [{}, { q: '資料' }]);
+  await input.fill('取り消す');
+  await button(nav(page), 'お気に入り').tap();
+  await page.getByRole('heading', { name: 'お気に入り' }).waitFor();
+  await page.waitForTimeout(320);
+  assert.deepEqual(reads.slice(2), [{ favorite: 'true' }]);
+  assert.equal(await input.inputValue(), '');
+  await button(nav(page), 'リンク').tap();
+  await input.fill('資');
+  await input.fill('資料');
+  await page.getByRole('combobox', { name: '並び順' }).selectOption('oldest');
+  await page.getByText(/1ページ目・5件（古い順）/).waitFor();
+  await button(page, '次へ').tap();
+  await page.getByText(/2ページ目・25件（古い順）/).waitFor();
+  const target = rows(page).nth(14);
+  await target.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  const { y: before, height } = await page.evaluate(() => ({ y: scrollY, height: document.documentElement.scrollHeight }));
+  assert.ok(before > 500);
+  await detailButton(target).tap();
+  const name = pane(page).getByLabel('名前', { exact: true });
+  await name.fill('資料の新しい名前');
+  await page.goBack();
+  await button(page, '編集を続ける').tap();
+  assert.equal(await name.inputValue(), '資料の新しい名前');
+  // Force history restoration to paint before the refreshed list arrives.
+  // A collapsing toolbar or pager here moves the row a second time.
+  const resume = holdNextRead();
+  try {
+    await button(pane(page), '保存').tap();
+    await page.getByRole('region', { name: 'リンク一覧' }).getByText('読み込み中…', { exact: true }).waitFor();
+    await frame(page);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), height);
+    assert.ok(Math.abs(await page.evaluate(() => scrollY) - before) < 3);
+  } finally {
+    resume();
+  }
+  await target.getByText('資料の新しい名前', { exact: true }).waitFor();
+  await frame(page);
+  assert.deepEqual(writes.map(w => w.body), [{ title: '資料の新しい名前' }]);
+  assert.deepEqual(reads.at(-1), { q: '資料', cursor: 'page-two', sort: 'oldest' });
+  assert.equal(await input.inputValue(), '資料');
+  assert.ok(Math.abs(await page.evaluate(() => scrollY) - before) < 3);
+  assert.ok(await focused(detailButton(target)));
+  assert.equal(new URL(page.url()).searchParams.has('cursor'), false);
+});
+
+test('a private URL search never consumes the previous list history entry', async t => {
+  const { page, reads } = await workspace(t, 1440, 900);
+  await button(nav(page), 'お気に入り').click();
+  await page.getByRole('heading', { name: 'お気に入り' }).waitFor();
+  const original = page.url();
+  const input = search(page);
+  async function submit(text) {
+    const response = page.waitForResponse(r => new URL(r.url()).searchParams.get('q') === text);
+    await input.fill(text);
+    await input.press('Enter');
+    await response;
+    assert.ok(await focused(input));
+  }
+  const url = 'https://example.test/path?private=sample';
+  await submit(url);
+  assert.equal(page.url(), original);
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(history.state)), /example\.test|private/);
+  await submit('週');
+  await submit('週報');
+  assert.equal(new URL(page.url()).searchParams.get('q'), '週報');
+  await page.goBack();
+  assert.equal(page.url(), original);
+  await page.getByRole('heading', { name: 'お気に入り' }).waitFor();
+  await rows(page).first().waitFor();
+  assert.equal(await input.inputValue(), '');
+  assert.deepEqual(reads.at(-1), { favorite: 'true' });
+  await submit('月報');
+  await page.goBack();
+  assert.equal(page.url(), original);
+});
+
+test('one draft across breakpoints, independent selection and guarded switching without losing keyboard focus', async t => {
+  const { page, writes } = await workspace(t, 1440, 900);
+  const first = rows(page).first();
+  const next = rows(page).nth(1);
+  const wide = (await first.boundingBox()).width;
+  await detailButton(first).focus();
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await focused(detailButton(next)));
+  await page.keyboard.press('End');
+  assert.ok(await focused(detailButton(rows(page).last())));
+  await page.keyboard.press('Home');
+  assert.ok(await focused(detailButton(first)));
+  await page.keyboard.press('Enter');
+  const detail = pane(page);
+  const box = await detail.boundingBox();
+  assert.ok(box.width >= 320 && box.width <= 380);
+  assert.ok((await first.boundingBox()).width < wide);
+  const name = detail.getByLabel('名前', { exact: true });
+  await name.fill('入力中');
+  await detailButton(next).click();
+  await button(page, '編集を続ける').click();
+  await next.getByRole('checkbox').check();
+  await page.getByText('1件を選択').waitFor();
+  for (const [width, height] of [[1024, 768], [768, 1024], [320, 640], [844, 390], [390, 844], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(overlay => !!document.querySelector('aside[aria-modal=true]') === overlay, width < 1100);
+    await frame(page);
+    assert.ok(await noOverflow(page.locator('html')), String(width));
+    assert.ok(await noOverflow(detail), String(width));
+    assert.equal(await name.inputValue(), '入力中');
+    if (width >= 680 && width < 1100) assert.ok((await page.locator('.sl-nav').boundingBox()).width < 100);
+    if (width < 680) {
+      const back = button(detail, '一覧に戻る');
+      await back.focus();
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await detail.evaluate(el => el.contains(document.activeElement)));
+      await page.keyboard.press('Tab');
+      assert.ok(await focused(back));
+    }
+  }
+  assert.ok(await next.getByRole('checkbox').isChecked());
+  await button(page, '選択解除').click();
+  await page.keyboard.press('Escape');
+  await button(page, '破棄する').click();
+  await detail.waitFor({ state: 'detached' });
+  await frame(page);
+  assert.equal((await first.boundingBox()).width, wide);
+  assert.ok(await focused(detailButton(first)));
+  assert.deepEqual(writes, []);
+});
+
+test('a revision conflict on another action must never rebase the active draft onto newer data', async t => {
+  const { page, items, writes } = await workspace(t, 1440, 900);
+  const first = rows(page).first();
+  const detail = await openLink(page, first);
+  const name = detail.getByLabel('名前', { exact: true });
+  await name.fill('作業中の名前');
+  items[0].revision = 2;
+  items[0].etag = etag(items[0].id, 2);
+  items[0].title = '別端末で変更';
+  await toggleFavorite(page, rows(page).nth(1));
+  await first.getByText('別端末で変更').waitFor();
+  await toggleFavorite(page, first);
+  await sheet(page).getByText(/別の変更があるため/).waitFor();
+  assert.equal(writes[1].headers['if-match'], etag(items[0].id, 1));
+  await button(sheet(page), '一覧を再取得').click();
+  assert.equal(await name.inputValue(), '作業中の名前');
+  assert.equal(items[0].title, '別端末で変更');
+  await rowCommand(page, rows(page).nth(1), 'ごみ箱に移動');
+  await page.route('**/internal/api/links/' + items[1].id, async route => {
+    assert.equal(route.request().method(), 'DELETE');
+    const [removed] = items.splice(1, 1);
+    const { etag: previous, ...data } = removed;
+    data.status = 'deleted';
+    data.revision++;
+    return route.fulfill({ json: data, headers: { etag: etag(data.id, data.revision) } });
+  });
+  await button(sheet(page), 'ごみ箱に移動').click();
+  await page.getByText('ごみ箱に移動しました。').waitFor();
+  await rows(page).nth(1).getByText('資料 3', { exact: true }).waitFor();
+  assert.equal(await name.inputValue(), '作業中の名前');
+});
+
+test('in a filtered view the create receipt, clipboard and decoded QR agree, including after an ambiguous custom slug', async t => {
+  const { page } = await workspace(t);
+  await button(nav(page), 'お気に入り').tap();
+  await page.getByRole('heading', { name: 'お気に入り' }).waitFor();
+  const destinationUrl = 'https://example.test/pasted?mode=sample';
+  const create = page.getByRole('region', { name: 'リンクを短縮' });
+  const input = create.getByLabel('リンク先URL');
+  const attempts = [];
+  await page.route('**/internal/api/links', async route => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.fallback();
+    attempts.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
+    const slug = attempts.length === 1 ? 'unexpected' : 'weekly';
+    return route.fulfill({ status: 201, json: {
+      id: id(99), slug, shortUrl: 'https://s.example.test/' + slug, destinationUrl,
+      status: 'active', createdAt: '2026-01-01T00:00:00.000Z', revision: 1,
+    } });
+  });
+  // Insert the full value in one operation, without reading the OS clipboard.
+  await input.tap();
+  await page.keyboard.insertText(destinationUrl);
+  await button(create, '作成オプション').tap();
+  await sheet(page).getByLabel('名前', { exact: true }).fill('週報');
+  const slug = sheet(page).getByLabel('短縮名', { exact: true });
+  await slug.fill('invalid/slug');
+  assert.ok(await button(sheet(page), '適用').isDisabled());
+  await slug.fill('Weekly');
+  await button(sheet(page), '適用').tap();
+  await button(create, '短縮する').tap();
+  await create.getByText(/結果を確認できませんでした/).waitFor();
+  assert.equal(await button(create, 'URLをコピー').count(), 0);
+  await button(create, '同じ操作を再試行').tap();
+  await button(create, 'URLをコピー').tap();
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[0].key);
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.deepEqual(attempts[0].body, { title: '週報', slug: 'weekly', destinationUrl });
+  const short = 'https://s.example.test/weekly';
+  assert.deepEqual(await page.evaluate(() => window.copies), [short]);
+  assert.equal(await create.getByLabel('短縮URL', { exact: true }).inputValue(), short);
+  assert.equal(await rows(page).filter({ hasText: 'weekly' }).count(), 0);
+  await button(create, 'QRコードを表示').tap();
+  await sheet(page).getByText(short, { exact: true }).waitFor();
+  await sheet(page).getByText(/短縮URLとの一致を確認/).waitFor();
+  await button(sheet(page), '閉じる').tap();
+  await input.fill('https://example.test/another');
+  assert.equal(await button(create, 'URLをコピー').count(), 0);
+  assert.ok(await button(create, '短縮する').isEnabled());
+  assert.ok(await noOverflow(page.locator('html')));
+});
+
+test('an unconfirmed folder creation survives closing the sheet and retries only the original intent', async t => {
+  const { page } = await workspace(t, 1440, 900);
+  const attempts = [];
+  const sent = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/internal/api/folders', async route => {
+    const request = route.request();
+    attempts.push({ body: request.postDataJSON(), key: request.headers()['idempotency-key'] });
+    if (attempts.length === 1) {
+      sent.resolve();
+      await release.promise;
+      return route.fulfill({ status: 503 });
+    }
+    return route.fulfill({ status: 201, json: { id: id(100), name: '報告', parentId: null, sortOrder: 0 } });
+  });
+  const manage = button(page, 'フォルダ・タグを管理');
+  await manage.click();
+  await sheet(page).getByLabel('分類名').fill('報告');
+  await button(sheet(page), '最上位にフォルダを作成').click();
+  await sent.promise;
+  await button(sheet(page), '閉じる').click();
+  release.resolve();
+  await manage.click();
+  await sheet(page).getByText(/結果を確認できません/).waitFor();
+  assert.equal(await sheet(page).getByLabel('分類名').inputValue(), '報告');
+  assert.equal(attempts.length, 1);
+  await button(sheet(page), '同じ操作を再試行').click();
+  await sheet(page).getByText('報告を作成しました。').waitFor();
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[0].key);
+  assert.deepEqual(attempts[1], attempts[0]);
+});
+
+test('a mismatched PATCH receipt never clears a draft or issues another key', async t => {
+  const { page, items } = await workspace(t);
+  const item = items[0];
+  const attempts = [];
+  await page.route('**/internal/api/links/' + item.id, async route => {
+    const request = route.request();
+    attempts.push({ body: request.postDataJSON(), key: request.headers()['idempotency-key'] });
+    const { etag: previous, ...data } = item;
+    data.revision++;
+    if (attempts.length === 2) Object.assign(data, request.postDataJSON());
+    return route.fulfill({ json: data, headers: { etag: etag(item.id, data.revision) } });
+  });
+  const detail = await openLink(page, rows(page).first());
+  const input = detail.getByLabel('名前', { exact: true });
+  await input.fill('変更後');
+  await button(detail, '保存').tap();
+  await detail.getByText(/変更結果を確認できません/).waitFor();
+  assert.equal(await input.inputValue(), '変更後');
+  assert.ok(!await input.isEditable());
+  assert.ok(await button(detail, 'お気に入りから解除').isDisabled());
+  assert.equal(await page.getByText('変更を保存しました。').count(), 0);
+  await button(detail, '同じ内容で再試行').tap();
+  await page.getByText('変更を保存しました。').waitFor();
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[0], attempts[1]);
+});
+
+test('favorite races preserve the draft base, lock removal, and never change an open export scope', async t => {
+  const { page, items, writes, holdNextPatch } = await workspace(t, 1440, 900);
+  const first = rows(page).first();
+  const second = rows(page).nth(1);
+  const add = holdNextPatch(items[1]);
+  await toggleFavorite(page, second);
+  await add.sent;
+  const detail = await openLink(page, second);
+  add.release();
+  await button(detail, 'お気に入りから解除').waitFor();
+  await detail.getByLabel('名前', { exact: true }).fill('更新');
+  await button(detail, '保存').click();
+  await second.getByText('更新', { exact: true }).waitFor();
+  assert.equal(writes[1].headers['if-match'], etag(items[1].id, 2));
+  await button(nav(page), 'お気に入り').click();
+  await page.getByRole('heading', { name: 'お気に入り' }).waitFor();
+  const remove = holdNextPatch(items[0]);
+  await openLink(page, first);
+  await button(detail, 'お気に入りから解除').click();
+  await remove.sent;
+  assert.equal(await detail.getByLabel('名前', { exact: true }).isEditable(), false);
+  remove.release();
+  await detail.waitFor({ state: 'detached' });
+  await first.getByText('更新', { exact: true }).waitFor();
+  await button(nav(page), 'リンク').click();
+  await first.getByText('資料 1', { exact: true }).waitFor();
+  const change = holdNextPatch(items[1]);
+  await toggleFavorite(page, second);
+  await change.sent;
+  await first.getByRole('checkbox').check();
+  await button(page, 'エクスポート').click();
+  await sheet(page).getByText('選択したリンクを保存（1件）').waitFor();
+  change.release();
+  await sheet(page).waitFor({ state: 'hidden' });
+  await first.waitFor();
+  assert.equal(await sheet(page).count(), 0);
+});
+
+test('browser Back during a batch preserves the exact targets, progress and retry keys', async t => {
+  const { page, items, writes, holdNextPatch } = await workspace(t, 1440, 900);
+  await search(page).fill('資料');
+  await page.getByText(/1ページ目・5件/).waitFor();
+  const hold = holdNextPatch(items[0]);
+  const keys = [];
+  await page.route('**/internal/api/links/' + items[1].id, async route => {
+    keys.push(route.request().headers()['idempotency-key']);
+    return keys.length === 1 ? route.fulfill({ status: 503 }) : route.fallback();
+  });
+  await rows(page).first().getByRole('checkbox').check();
+  await rows(page).nth(1).getByRole('checkbox').check();
+  await button(page, '一括操作').click();
+  await button(sheet(page), '選択した公開設定のリンクを停止（2件）').click();
+  await button(sheet(page), '停止する').click();
+  await hold.sent;
+  await page.goBack();
+  hold.release();
+  await sheet(page).getByText('停止済み 1 / 2 件').waitFor();
+  await button(sheet(page), '未確認・未実行分を再試行').click();
+  await sheet(page).getByText('停止済み 2 / 2 件').waitFor();
+  assert.deepEqual(keys, [keys[0], keys[0]]);
+  assert.ok(keys[0]);
+  assert.deepEqual(writes.map(w => w.headers['if-match']), items.slice(0, 2).map(item => etag(item.id, 1)));
+  await button(sheet(page), '一覧を再取得').click();
+  await rows(page).nth(1).getByText('停止中', { exact: true }).waitFor();
+  assert.equal(await rows(page).count(), 30);
+});
+
+test('the quick-create hint and touch targets fit one row at 320px with larger text', async t => {
+  const { page } = await workspace(t, 320, 640);
+  await page.addStyleTag({ content: 'html { font-size: 125% !important; }' });
+  const form = page.getByRole('form', { name: '短縮リンクの作成' });
+  const input = form.getByPlaceholder('URLを貼り付け');
+  const [width, hint] = await input.evaluate(el => {
+    const context = document.createElement('canvas').getContext('2d');
+    const style = getComputedStyle(el, '::placeholder');
+    context.font = style.fontSize + ' ' + style.fontFamily;
+    return [el.clientWidth, context.measureText(el.placeholder).width];
+  });
+  assert.ok(width >= hint, 'full placeholder fits at 125%');
+  const field = await input.boundingBox();
+  for (const name of ['作成オプション', '短縮する']) {
+    const box = await button(form, name).boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44);
+    assert.ok(box.y >= field.y - 1 && box.y + box.height <= field.y + field.height + 1);
+    assert.ok(box.x + box.width <= 320);
+  }
+  assert.ok(await noOverflow(page.locator('html')));
+});
+
+test('native folder picker and landscape action sheet fit touch targets above the home inset', async t => {
+  const { page } = await workspace(t, 390, 844);
+  await button(page, '絞り込み').tap();
+  const folders = sheet(page).getByRole('combobox', { name: 'フォルダ' });
+  await folders.waitFor();
+  assert.ok((await folders.boundingBox()).height >= 44);
+  await button(sheet(page), 'キャンセル').tap();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.evaluate(() => {
+    for (const edge of ['left', 'right', 'bottom']) {
+      document.documentElement.style.setProperty('--shoug-safe-area-' + edge, edge === 'bottom' ? '21px' : '47px');
+    }
+  });
+  await rows(page).first().getByRole('button', { name: / の操作$/ }).tap();
+  const remove = button(sheet(page), 'ごみ箱に移動');
+  await remove.waitFor();
+  await frame(page);
+  const box = await remove.boundingBox();
+  assert.ok(box.height >= 44);
+  assert.ok(box.y + box.height <= 390 - 21);
+  assert.ok(await sheet(page).evaluate(el => el.scrollHeight <= el.clientHeight + 1));
+});
+
+test('saving one row cannot dismiss an in-flight delete or discard its retry key for another row', async t => {
+  const { page, items, writes, holdNextPatch } = await workspace(t, 1440, 900);
+  const [edited, removed] = items;
+  const edit = holdNextPatch(edited);
+  const detail = await openLink(page, rows(page).first());
+  await detail.getByLabel('名前', { exact: true }).fill('保存後の名前');
+  await button(detail, '保存').click();
+  await edit.sent;
+  const attempts = [];
+  const sent = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/internal/api/links/' + removed.id, async route => {
+    const req = route.request();
+    assert.equal(req.method(), 'DELETE');
+    attempts.push({ key: req.headers()['idempotency-key'], etag: req.headers()['if-match'] });
+    if (attempts.length === 1) {
+      sent.resolve();
+      await release.promise;
+      return route.fulfill({ status: 503 });
+    }
+    items.splice(1, 1);
+    const { etag: previous, ...json } = removed;
+    json.revision++;
+    json.status = 'deleted';
+    return route.fulfill({ json, headers: { etag: etag(removed.id, json.revision) } });
+  });
+  await rowCommand(page, rows(page).nth(1), 'ごみ箱に移動');
+  await button(sheet(page), 'ごみ箱に移動').click();
+  await sent.promise;
+  edit.release();
+  await page.locator('.sl-row-name').getByText('保存後の名前', { exact: true }).waitFor();
+  release.resolve();
+  await sheet(page).getByText(/変更結果を確認できません/).waitFor();
+  await sheet(page).getByText(removed.shortUrl, { exact: true }).waitFor();
+  await button(sheet(page), '同じ操作を再試行').click();
+  await page.getByText('ごみ箱に移動しました。').waitFor();
+  await rows(page).nth(1).getByText('資料 3', { exact: true }).waitFor();
+  assert.equal(writes.length, 1);
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[0].key);
+  assert.equal(attempts[0].etag, removed.etag);
+  assert.deepEqual(attempts[1], attempts[0]);
+});
+
+test('an open alias draft survives a create receipt replacing the underlying cursor page', async t => {
+  const { page, items, reads, writes } = await workspace(t, 1440, 900);
+  await search(page).fill('資料');
+  await button(page, '次へ').click();
+  await page.getByText(/2ページ目・25件/).waitFor();
+  const item = items[5];
+  const sent = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const destinationUrl = 'https://example.test/another';
+  await page.route('**/internal/api/links', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    sent.resolve();
+    await release.promise;
+    return route.fulfill({ status: 201, json: {
+      id: id(99), slug: 'another', shortUrl: 'https://s.example.test/another', destinationUrl,
+      status: 'active', createdAt: '2026-01-01T00:00:00.000Z', revision: 1,
+    } });
+  });
+  await page.route('**/internal/api/domains?*', route => route.fulfill({ json: {
+    items: [{ id: id(101), hostname: 'other.example.test', isDefault: true }], nextCursor: null,
+  } }));
+  await page.route('**/internal/api/links/' + item.id + '/aliases?*', route => route.fulfill({
+    headers: { etag: item.etag }, json: { linkId: item.id, revision: item.revision, items: [], nextCursor: null },
+  }));
+  await page.getByPlaceholder('URLを貼り付け').fill(destinationUrl);
+  await button(page, '短縮する').click();
+  await sent.promise;
+  await openTool(page, rows(page).first(), item.shortUrl + ' の別名URLを管理');
+  const alias = sheet(page).getByRole('textbox', { name: /短縮名/ });
+  await alias.fill('my-draft');
+  release.resolve();
+  await page.locator('.sl-pager').getByText(/1ページ目・5件/).waitFor();
+  assert.equal(reads.at(-1).cursor, undefined);
+  assert.equal(await alias.inputValue(), 'my-draft');
+  await sheet(page).getByText(item.shortUrl, { exact: true }).waitFor();
+  assert.ok(await button(sheet(page), '別名を追加する').isEnabled());
+  await button(sheet(page), '閉じる').click();
+  await pane(page).waitFor({ state: 'detached' });
+  assert.equal(await page.getByLabel('短縮URL', { exact: true }).inputValue(), 'https://s.example.test/another');
+  assert.deepEqual(writes, []);
+});

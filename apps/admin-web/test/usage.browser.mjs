@@ -1,3 +1,4 @@
+import { creationOptions, openTool } from './ui.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
@@ -82,7 +83,7 @@ test('owner manages strict limits and password protection through same-origin Ac
     await page.goto(web.origin);
     await page.getByText('まだリンクがありません。').waitFor();
     await page.getByRole('textbox', { name: 'リンク先URL' }).fill('https://target.test/article');
-    await page.getByRole('checkbox', { name: /1回限定で作成/ }).check();
+    await creationOptions(page);
     await page.getByRole('button', { name: '短縮する' }).click();
     await page.getByText('短縮URLを作成しました（1回限定）').waitFor();
     const short = await page.getByRole('textbox', { name: '短縮URL', exact: true }).inputValue();
@@ -95,7 +96,7 @@ test('owner manages strict limits and password protection through same-origin Ac
     const max = dialog.getByRole('textbox', { name: /上限回数/ });
     const confirm = dialog.getByRole('checkbox', { name: /確認画面を表示/ });
     async function open(expected) {
-      await row.getByRole('button', { name: '利用上限' }).click();
+      await openTool(page, row, '利用上限');
       await dialog.getByText(expected, { exact: true }).waitFor();
       assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
     }
@@ -157,8 +158,7 @@ test('owner manages strict limits and password protection through same-origin Ac
     const password = randomBytes(24).toString('hex');
     await page.getByRole('button', { name: '別のリンクを作る' }).click();
     await page.getByRole('textbox', { name: 'リンク先URL' }).fill('https://target.test/protected');
-    await page.getByRole('checkbox', { name: 'パスワードで保護して作成' }).check();
-    await page.getByRole('checkbox', { name: /1回限定で作成/ }).check();
+    await creationOptions(page, true);
     const initialPassword = page.getByLabel('新しいパスワード');
     await initialPassword.fill('short');
     await page.getByRole('button', { name: '短縮する' }).click();
@@ -174,7 +174,7 @@ test('owner manages strict limits and password protection through same-origin Ac
     await page.getByText('短縮URLを作成しました（1回限定）（パスワード保護）').waitFor();
     assert.ok(createKeys.length === 2 && createKeys[0] && createKeys[0] === createKeys[1]);
     const protectedUrl = await page.getByRole('textbox', { name: '短縮URL', exact: true }).inputValue();
-    const lockedRow = page.getByRole('listitem').filter({ hasText: protectedUrl });
+    const lockedRow = page.getByRole('listitem').filter({ hasText: protectedUrl.slice('https://'.length) });
     const locked = db.prepare("SELECT id FROM links WHERE destination_url='https://target.test/protected'").get().id;
     const status = () => db.prepare(`SELECT l.revision,c.credential_revision,u.used_count
       FROM links l LEFT JOIN link_credentials c ON c.link_id=l.id
@@ -182,7 +182,7 @@ test('owner manages strict limits and password protection through same-origin Ac
     assert.equal(db.prepare('SELECT count(*) n FROM links').get().n, 2);
     assert.equal(status().credential_revision, 1);
     assert.equal((await redirect.fetch(new Request(protectedUrl), env)).status, 503);
-    await lockedRow.getByRole('button', { name: '複製', exact: true }).click();
+    await openTool(page, lockedRow, '複製');
     const duplicate = page.getByRole('dialog', { name: '複製' });
     await duplicate.getByRole('button', { name: '複製', exact: true }).click();
     await duplicate.getByText(/パスワード保護中のリンクは複製できません/).waitFor();
@@ -191,7 +191,7 @@ test('owner manages strict limits and password protection through same-origin Ac
     const press = name => editor.getByRole('button', { name, exact: true }).click();
     const field = editor.getByLabel('新しいパスワード');
     async function openPassword(label) {
-      await lockedRow.getByRole('button', { name: 'パスワード', exact: true }).click();
+      await openTool(page, lockedRow, 'パスワード');
       await editor.getByText(label, { exact: true }).waitFor();
       assert.ok((await field.inputValue()).length === 0);
       assert.ok(await editor.evaluate(el => el.scrollWidth <= el.clientWidth));
@@ -248,8 +248,7 @@ test('owner manages strict limits and password protection through same-origin Ac
     createKeys.length = 0;
     await page.getByRole('button', { name: '別のリンクを作る' }).click();
     await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
-    await page.getByRole('checkbox', { name: 'パスワードで保護して作成' }).check();
-    await page.getByRole('checkbox', { name: /1回限定で作成/ }).check();
+    await creationOptions(page, true);
     await initialPassword.fill(password);
     await page.getByRole('button', { name: '短縮する' }).click();
     await page.getByText(/前回と同じパスワード/).waitFor();
@@ -275,11 +274,13 @@ test('owner manages strict limits and password protection through same-origin Ac
     const review = page.getByRole('button', { name: '一覧を確認しました' });
     await review.waitFor();
     assert.equal(await page.getByRole('button', { name: '短縮する', exact:true }).count(), 0);
-    assert.equal(await page.getByText('URLをまとめて登録').count(), 0);
+    await page.getByRole('button', { name:'設定', exact:true }).click();
+    assert.equal(await page.getByRole('button', { name:'インポート' }).count(), 0);
+    await page.keyboard.press('Escape');
     assert.deepEqual(await page.evaluate(() => ({...sessionStorage})), {'shoug-link-review-create':'1'});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.getByRole('searchbox', { name: 'リンクを検索' }).fill(destination);
-    await page.getByRole('button', { name: '検索', exact: true }).click();
+    await page.getByRole('searchbox').press('Enter');
     await page.getByRole('listitem').filter({ hasText: destination }).waitFor();
     await review.click();
     assert.equal(await page.getByRole('textbox', { name:'リンク先URL' }).inputValue(), '');

@@ -6,7 +6,10 @@ import Paper from '@mui/material/Paper';
 import Typography from '@mui/material/Typography';
 import { labels, series, summarize, type Grouping } from './model.ts';
 
-export const panel={borderRadius:5,p:{xs:2,sm:3},minWidth:0,overflowWrap:'anywhere'} as const;
+export const panel = {
+  borderRadius: 0, minWidth: 0, overflowWrap: 'anywhere',
+  borderTop: 1, borderColor: 'divider', pt: 2,
+} as const;
 const format=new Intl.NumberFormat('ja-JP');
 const number=(n:number|null)=>n===null ? '—' : format.format(n);
 const groups={day:'日別',week:'週別',month:'月別',year:'年別'};
@@ -19,19 +22,19 @@ const table={
 function Summary({data,previous=false}:{data:AnalyticsReport;previous?:boolean}) {
   const {daily}=data;
   const {clicks,botClicks,incomplete,sampled}=summarize(daily);
-  return <Paper elevation={0} sx={panel}>
-    <Typography component="h2" variant="h6" sx={{fontSize:{xs:17,sm:20}}}>{previous?'前の同期間':'選択期間'}の転送数（推定）</Typography>
-    <Typography variant="body2" color="text.secondary">{daily[0]!.date} 〜 {daily.at(-1)!.date}</Typography>
-    <Typography component="p" variant="h4" color="primary" sx={{my:1}}>
-      {clicks===null?'件数不明':number(clicks)+' 件'}
-    </Typography>
-    <Typography>うち推定ボット　{number(botClicks)}</Typography>
-    <Typography>サンプリング検出　{sampled}日</Typography>
-    <Typography>一部のみ・欠測・未集計　{incomplete}日</Typography>
-    {incomplete>0 && <Typography variant="body2" sx={{mt:1}}>
-      記録できた範囲の値です。未集計や欠測の日は合計に含めていません。
-    </Typography>}
-  </Paper>;
+  return <section className="sl-report-summary">
+    <div>
+      <h2>{previous ? '前の同期間' : '選択期間'}の転送数（推定）</h2>
+      <span>{daily[0]!.date} 〜 {daily.at(-1)!.date}</span>
+    </div>
+    <strong>{clicks === null ? '件数不明' : number(clicks) + ' 件'}</strong>
+    <dl>
+      <div><dt>うち推定ボット</dt><dd>{number(botClicks)}</dd></div>
+      <div><dt>サンプリングを検出</dt><dd>{sampled}日</dd></div>
+      <div><dt>一部のみ・欠測・未集計</dt><dd>{incomplete}日</dd></div>
+    </dl>
+    {incomplete > 0 && <p>記録できた範囲の値です。未集計や欠測の日は合計に含めていません。</p>}
+  </section>;
 }
 
 function Daily({data}:{data:AnalyticsReport}) {
@@ -133,12 +136,12 @@ function Export({data,prior}:{data:AnalyticsReport;prior?:AnalyticsReport}) {
 export function Overview({data,prior}:{data:AnalyticsReport;prior?:AnalyticsReport}) {
   return <>
     {data.link && <Typography component="h2" variant="h5" sx={{overflowWrap:'anywhere'}}>対象リンク　/{data.link.slug}</Typography>}
-    <Box sx={{display:'grid',gap:2,gridTemplateColumns:{xs:'1fr',md:prior?'1fr 1fr':'1fr'}}}>
+    <Box sx={{display:'grid',gap:2,gridTemplateColumns:{xs:'minmax(0,1fr)',md:prior?'repeat(2,minmax(0,1fr))':'minmax(0,1fr)'}}}>
       <Summary data={data} />
       {prior && <Summary data={prior} previous />}
     </Box>
-    <Typography variant="body2">
-      「—」は未観測です。推定値にはサンプリングの影響があります。端末・訪問者を追跡しないため、ユニーク人数や人による転送数は不明です。利用上限の判定には使えません。
+    <Typography variant="body2" color="text.secondary">
+      「—」は未観測です。推定値はサンプリングの影響を受けます。訪問者数や人による転送数は集計せず、利用上限の判定にも使いません。
     </Typography>
   </>;
 }

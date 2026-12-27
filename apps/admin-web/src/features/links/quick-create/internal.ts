@@ -48,9 +48,9 @@ export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|
   return {sent:true,response};
 }
 
-export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,oneUse,password}) => {
+export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,oneUse,password,title,slug}) => {
   const {sent,response} = await webMutation('/internal/api/links','POST',idempotencyKey,
-    {destinationUrl,password,...(oneUse && {usageLimit:{maxCount:1,requiresConfirmation:true}})});
+    {destinationUrl,password,title,slug,...(oneUse && {usageLimit:{maxCount:1,requiresConfirmation:true}})});
   if (!sent) return response.status === 401 || response.status === 403
     ? {kind:'rejected',reason:'auth'} : {kind:'unknown'};
   if (response.status === 201 && json(response)) {
@@ -59,13 +59,16 @@ export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,
     const expectedLimit=oneUse ? link.usageLimit?.maxCount===1 && link.usageLimit.requiresConfirmation===true
       : link.usageLimit===undefined;
     const expectedProtection = password === undefined ? link.passwordProtected === undefined : link.passwordProtected === true;
-    if (expectedLimit && expectedProtection && link.password === undefined && shortUrl && link.revision === 1 && link.status === 'active' &&
+    if ((!slug || slug === link.slug) && expectedLimit && expectedProtection && link.password === undefined && shortUrl && link.revision === 1 && link.status === 'active' &&
         new URL(shortUrl).pathname === '/'+link.slug &&
         new URL(destinationUrl).href === link.destinationUrl) return {kind:'created',shortUrl};
   }
   // Access may expire after commit. Preserve the original key for ambiguous retries.
   if (response.status === 422) return {kind:'rejected',reason:'invalid'};
-  if (response.status === 409) return {kind:'rejected',reason:'conflict'};
+  if (response.status === 409) {
+    const problem = await response.json().catch(() => null);
+    return {kind:'rejected',reason:problem?.code === 'slug_taken' ? 'slug' : 'conflict'};
+  }
   if (response.status === 429) return {kind:'rejected',reason:'rate'};
   return {kind:'unknown'};
 };

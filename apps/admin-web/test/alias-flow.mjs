@@ -1,3 +1,4 @@
+import { openTool } from './ui.mjs';
 import assert from 'node:assert/strict';
 import redirect from '../../redirect-worker/dist/index.js';
 
@@ -9,10 +10,10 @@ export async function exerciseAliases({page,db,binding,width,patch,loseReply}) {
   const short=await page.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue();
   const record=db.prepare('SELECT id,revision FROM links WHERE destination_url=?').get(destination);
   const {id}=record;
-  const row=page.getByRole('listitem').filter({hasText:short});
+  const row=page.getByRole('listitem').filter({hasText:short.slice('https://'.length)});
   const current=()=>db.prepare('SELECT revision FROM links WHERE id=?').get(id).revision;
-  const open=()=>row.getByRole('button',{name:short+' の別名URLを管理'}).click();
-  const dialog=page.getByRole('dialog');
+  const open=()=>openTool(page, row, short+' の別名URLを管理');
+  const dialog=page.getByRole('dialog',{name:/別名URL/});
   const click=name=>dialog.getByRole('button',{name,exact:true}).click();
   const fits=async()=>assert.ok(await dialog.evaluate(el=>
     el.scrollWidth<=el.clientWidth && [...el.querySelectorAll('select,input,button')].every(control=>{

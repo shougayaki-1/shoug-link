@@ -1,209 +1,188 @@
-import { ClassificationEditor, type ClassificationPatch } from './ClassificationEditor.tsx';
-import { ConflictPreview, LinkHistory } from './history/LinkHistory.tsx';
-import { useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
-import Checkbox from '@mui/material/Checkbox';
-import FormControlLabel from '@mui/material/FormControlLabel';
-import Dialog from '@mui/material/Dialog';
-import DialogActions from '@mui/material/DialogActions';
-import DialogContent from '@mui/material/DialogContent';
-import DialogTitle from '@mui/material/DialogTitle';
-import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
-import Typography from '@mui/material/Typography';
-import { link, detailedLink, type UpdateLink } from '@shoug-link/admin-contract/links';
-import { rulesRestricted, webMutation } from './quick-create/internal.ts';
-import { parseDestination, parseShortUrl } from './quick-create/model.ts';
-import type { ListItem } from './list/model.ts';
+import { Icon, IconButton } from '../../ui/Icon.tsx';
+import { ClassificationEditor, type ClassificationPatch } from './ClassificationEditor.tsx';
+import { editFields, editPatch, periodFields } from './editModel.ts';
+import { ConflictPreview } from './history/LinkHistory.tsx';
+import type { LinkAction } from './LinkCommand.tsx';
+import type { EditGuard } from './list/useDetail.tsx';
+import { linkName, type ListItem } from './list/model.ts';
+import { PublicationStatus } from './list/PublicationStatus.tsx';
+import { useClassificationChoices } from './list/useClassificationChoices.ts';
+import { useLinkMutation } from './useLinkMutation.ts';
 
-type Action = 'edit'|'delete'|'restore'|'duplicate'|'version';
-const labels = {edit:'編集',delete:'ゴミ箱に移動',restore:'復元',duplicate:'複製',version:'過去の版に戻す'};
+type Props = {
+  item: ListItem;
+  close: () => void;
+  complete: (notice?: string) => void;
+  guard: RefObject<EditGuard>;
+  copy: () => void;
+  qr: () => void;
+  toggleFavorite: () => void;
+  starring: boolean;
+  favoriteBusy: boolean;
+  lockFavorite: (id?: string) => void;
+  command: (value: LinkAction) => void;
+};
 
-const periodFields = [['startsAt','開始日時'],['expiresAt','終了日時']] as const;
-function japanTime(value?:string|null) {
-  return value ? new Date(Date.parse(value)+9*3600000).toISOString().slice(0,-1) : '';
+function DetailName({ name }: { name: string }) {
+  const title = useRef<HTMLHeadingElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const element = title.current;
+    if (expanded || !element) return;
+    const measure = () => setClipped(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [name, expanded]);
+  return <>
+    <h3 ref={title} id="detail-name" data-collapsed={!expanded}>{name}</h3>
+    {clipped && <button type="button" className="sl-show-name" aria-expanded={expanded}
+      aria-controls="detail-name" onClick={() => setExpanded(!expanded)}>
+      {expanded ? '折りたたむ' : '全文を表示'}<Icon name="down" size={18} />
+    </button>}
+  </>;
 }
 
-export function LinkEditor({item,reload}:{item:ListItem;reload:()=>void}) {
-  const [classification,setClassification] = useState<ClassificationPatch>({});
-  const [version,setVersion] = useState<number>();
-  const [copyUrl,setCopyUrl] = useState<string>();
-  const [history,setHistory] = useState(false);
-  const [action,setAction] = useState<Action|null>(null);
-  const [message,setMessage] = useState('');
-  const [busy,setBusy] = useState(false);
-  const [stale,setStale] = useState(false);
-  const [conflict, setConflict] = useState(false);
-  const pending = useRef<{key:string;intent:string}|null>(null);
-  const sending = useRef(false);
+function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: Pick<Props, 'item' | 'guard' | 'complete' | 'starring' | 'lockFavorite'> & {
+  onPending: (pending: boolean) => void;
+}) {
+  const [fields, setFields] = useState(() => editFields(item));
+  const [classification, setClassification] = useState<ClassificationPatch>({});
+  const [message, setMessage] = useState('');
+  const notice = useRef<HTMLDivElement>(null);
+  const { busy, save, failure } = useLinkMutation();
+  const locked = busy || starring || !!failure?.stale || !!failure?.uncertain;
+  const catalog = useClassificationChoices(item.folderId !== undefined && !!item.tagIds);
+  const assignment = { item, catalog, value: classification, onChange: setClassification, disabled: locked };
+  const { changes, error } = editPatch(item, fields, classification);
+  const dirty = !changes || Object.keys(changes).length > 0;
+  useLayoutEffect(() => {
+    if (!locked) return;
+    lockFavorite(item.id);
+    return () => lockFavorite();
+  }, [locked, item.id, lockFavorite]);
+  useLayoutEffect(() => {
+    guard.current = { dirty, busy: busy || starring };
+    onPending(dirty || locked);
+    return () => { guard.current = { dirty: false, busy: false }; };
+  }, [guard, dirty, busy, starring, locked, onPending]);
+  useEffect(() => {
+    if (message || failure) notice.current?.scrollIntoView({ block: 'nearest' });
+  }, [message, failure]);
 
-  async function save(op:Action, body?:UpdateLink) {
-    if (sending.current || stale) return;
-    const intent = JSON.stringify([item.etag,op,body,version]);
-    if (pending.current && pending.current.intent !== intent) {
-      setMessage('直前の変更結果が不明です。一覧を再取得して確認してください。');
-      setStale(true);
-      return;
-    }
-    sending.current = true;
-    setBusy(true);
-    try {
-      pending.current ??= {key:crypto.randomUUID(),intent};
-      const path = '/internal/api/links/'+item.id+(op==='version'?'/versions/'+version+'/restore':op==='duplicate'?'/duplicate':op==='restore'?'/restore':'');
-      const {sent,response} = await webMutation(path,op==='edit'?'PATCH':op==='delete'?'DELETE':'POST',
-        pending.current.key,body,item.etag);
-      if (!sent || [401,403].includes(response.status)) {
-        setMessage('ログイン状態と操作権限を確認し、一覧を再取得してください。');
-        setStale(true);
-        return;
-      }
-      if (response.status === 412 && op === 'edit') {
-        setConflict(true);
-        setStale(true);
-        setMessage('別の変更があるため保存できません。入力内容と保存済みの値を確認してください。一覧を再取得すると入力内容は破棄されます。');
-        return;
-      }
-      if (op === 'version' && await rulesRestricted(response)) {
-        pending.current = null;
-        setMessage('利用上限またはパスワード保護があるため、転送条件を含む履歴は復元できません。現在の設定は変わっていません。');
-        return;
-      }
-      if (op === 'duplicate' && response.status === 409) {
-        const { code } = await response.json();
-        if (code === 'usage_limit_restricted' || code === 'password_restricted') {
-          pending.current = null;
-          setMessage(code === 'password_restricted'
-            ? 'パスワード保護中のリンクは複製できません。新しいリンクを作成してください。'
-            : '利用上限があるリンクは複製できません。新しいリンクを作成してください。');
-          return;
-        }
-      }
-      if ([404,409,412].includes(response.status)) {
-        setMessage('別の変更があるため保存できません。一覧を再取得して最新の内容を確認してください。');
-        setStale(true);
-        return;
-      }
-      if (response.status===422) {
-        pending.current = null;
-        setMessage('指定した設定を適用できません。転送先、ドメイン、分類を確認してください。');
-        return;
-      }
-      if (op==='duplicate') {
-        if (response.status!==201) throw Error();
-        const result=link.parse(await response.json());
-        if (result.id===item.id || result.revision!==1 || result.status!=='active' ||
-            !parseShortUrl(result.shortUrl) || result.shortUrl===item.shortUrl || result.destinationUrl!==item.destinationUrl) throw Error();
-        pending.current=null;
-        setCopyUrl(result.shortUrl);
-        return;
-      }
-      if (response.status!==200) throw Error();
-      const result = detailedLink.parse(await response.json());
-      if (result.id!==item.id || result.revision!==item.revision+1) throw Error();
-      pending.current = null;
-      setAction(null);
-      setClassification({});
-      reload();
-    } catch {
-      setMessage('変更結果を確認できません。同じ内容で再試行するか、一覧を再取得してください。');
-    } finally {
-      sending.current = false;
-      setBusy(false);
-    }
-  }
+  return <form className="sl-editor" aria-label="リンクを編集" autoComplete="off"
+    onChange={() => setMessage('')} onSubmit={async event => {
+      event.preventDefault();
+      if (failure?.stale || busy || starring) return;
+      if (!changes || error) { setMessage(error ?? '入力内容を確認してください。'); return; }
+      if (!dirty) { setMessage('変更はありません。'); return; }
+      setMessage('');
+      const saved = await save(item, { kind: 'edit', patch: changes });
+      if (saved) complete('変更を保存しました。');
+    }}>
+    <div className="sl-form-fields">
+      {failure?.conflict && <h3>入力内容</h3>}
+      <TextField name="title" label="名前" placeholder="無題" value={fields.title}
+        onChange={e => setFields({ ...fields, title: e.target.value })}
+        slotProps={{ inputLabel: { shrink: true }, htmlInput: { readOnly: locked, maxLength: 512 } }} />
+      <TextField name="destinationUrl" label="リンク先URL" value={fields.destinationUrl} multiline maxRows={5}
+        onChange={e => setFields({ ...fields, destinationUrl: e.target.value })}
+        slotProps={{ inputLabel: { shrink: true }, htmlInput: {
+          readOnly: locked, spellCheck: false, autoCapitalize: 'none', inputMode: 'url', 'aria-required': true,
+        } }} />
+      <ClassificationEditor {...assignment} />
+      <label className="sl-select-field">
+        <span>公開設定</span>
+        <select name="status" value={fields.status} disabled={locked}
+          onChange={event => setFields({ ...fields, status: event.target.value === 'active' ? 'active' : 'paused' })}>
+          <option value="active">公開</option>
+          <option value="paused">停止</option>
+        </select>
+      </label>
+      {fields.status === 'active' && (fields.startsAt || fields.expiresAt || import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true') &&
+        <p className="sl-hint">期間外{import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' && '・上限到達時'}は転送しません。</p>}
+      <details className="sl-expand">
+        <summary>説明・タグ・公開期間<Icon name="down" /></summary>
+        <div className="sl-fields">
+          <TextField name="description" label="説明" multiline minRows={2} maxRows={6} value={fields.description}
+            onChange={e => setFields({ ...fields, description: e.target.value })}
+            slotProps={{ inputLabel: { shrink: true }, htmlInput: { readOnly: locked, maxLength: 4096 } }} />
+          <ClassificationEditor {...assignment} tagsOnly />
+          <p>公開期間（日本時間）・空欄は制限なし</p>
+          {periodFields.map(([key, label]) => <TextField key={key} name={key} type="datetime-local" label={label}
+            value={fields[key]} onChange={event => setFields({ ...fields, [key]: event.target.value })}
+            slotProps={{ inputLabel: { shrink: true }, htmlInput: { step: 0.001, readOnly: locked } }} />)}
+        </div>
+      </details>
+      {(message || failure) && <div ref={notice}>
+        <Alert severity={failure || error ? 'warning' : 'info'}>{message || failure?.message}</Alert>
+        {(failure?.stale || failure?.uncertain) && <p>一覧を再取得すると入力内容は破棄されます。</p>}
+        {failure?.conflict && <ConflictPreview linkId={item.id} revision={item.revision} />}
+      </div>}
+    </div>
+    <div className="sl-save">
+      {dirty && !failure && <span>未保存の変更</span>}
+      {(failure?.stale || failure?.uncertain) && <Button onClick={() => complete()}>一覧を再取得</Button>}
+      {!failure?.stale && <Button type="submit" variant="contained" disabled={busy || starring}>
+        {busy ? '保存中…' : failure?.uncertain ? '同じ内容で再試行' : '保存'}
+      </Button>}
+    </div>
+  </form>;
+}
 
-  function close() {
-    if (busy) return;
-    setAction(null);
-    setMessage('');
-    setVersion(undefined);
-    setClassification({});
-    setCopyUrl(undefined);
-    if (pending.current || stale || copyUrl) reload();
-  }
-
+export function LinkEditor({ item, close, guard, complete, copy, qr, toggleFavorite, starring, favoriteBusy, lockFavorite, command }: Props) {
+  const [pending, setPending] = useState(false);
+  const deleted = item.status === 'deleted';
+  const enabled = import.meta.env.VITE_WEB_API_ENABLED === 'true';
   return <>
-    {item.status==='deleted'
-      ? <Button onClick={()=>setAction('restore')}>復元</Button>
-      : <><Button onClick={()=>setAction('edit')}>編集</Button>
-        <Button onClick={()=>setAction('duplicate')}>複製</Button>
-        <Button color="error" onClick={()=>setAction('delete')}>ゴミ箱に移動</Button></>}
-    <Button onClick={()=>setHistory(true)}>履歴</Button>
-    <Dialog open={history} onClose={()=>setHistory(false)} fullWidth maxWidth="md" aria-label="変更履歴">
-      <DialogContent>{history && <LinkHistory linkId={item.id} restore={item.status==='deleted'?undefined:{
-        current:item.revision,onRestore:target=>{setVersion(target);setHistory(false);setAction('version');}
-      }} />}</DialogContent>
-      <DialogActions><Button onClick={()=>setHistory(false)}>閉じる</Button></DialogActions>
-    </Dialog>
-    <Dialog open={action!==null} onClose={close} fullWidth maxWidth="sm" aria-labelledby="edit-title">
-      <DialogTitle id="edit-title">{action && labels[action]}</DialogTitle>
-      <form onSubmit={event=>{
-        event.preventDefault();
-        if (!action) return;
-        if (action!=='edit') return void save(action);
-        const fields = new FormData(event.currentTarget);
-        const destinationUrl = parseDestination(String(fields.get('destinationUrl')));
-        if (!destinationUrl) return setMessage('有効なHTTPまたはHTTPSのURLを入力してください。');
-        const title = String(fields.get('title'));
-        const description = String(fields.get('description'));
-        const status = fields.get('status')==='active'?'active':'paused';
-        const changes:UpdateLink = {...classification};
-        if (destinationUrl!==item.destinationUrl) changes.destinationUrl=destinationUrl;
-        // HTML text fields normalize line breaks. Do not write those display
-        // conversions back to the API when only another setting changed.
-        if (title!==item.title.replace(/[\r\n]/g,'')) changes.title=title.trim();
-        if (description!==(item.description ?? '').replace(/\r\n?/g,'\n')) changes.description=description || null;
-        if (status!==item.status) changes.status=status;
-        for (const [key] of periodFields) {
-          const raw=String(fields.get(key));
-          const instant=raw?new Date(raw+'+09:00'):null;
-          if (instant && !Number.isFinite(instant.getTime())) return setMessage('日時を確認してください。');
-          const value=instant?.toISOString()??null;
-          if (value!==(item[key]??null)) changes[key]=value;
-        }
-        const start=changes.startsAt===undefined?item.startsAt:changes.startsAt;
-        const end=changes.expiresAt===undefined?item.expiresAt:changes.expiresAt;
-        if (start && end && start>=end) return setMessage('終了日時は開始日時より後にしてください。');
-        const isFavorite = fields.has('isFavorite');
-        if (isFavorite !== Boolean(item.isFavorite)) changes.isFavorite = isFavorite;
-        if (!Object.keys(changes).length) return setMessage('変更はありません。');
-        void save('edit',changes);
-      }}>
-        <DialogContent dividers>
-          <Stack spacing={2}>
-            <Typography sx={{overflowWrap:'anywhere'}}>{item.shortUrl}</Typography>
-            {conflict && <Typography component="h3" variant="subtitle1">入力内容</Typography>}
-            {copyUrl ? <Typography role="status" sx={{overflowWrap:'anywhere'}}>新しい短縮URL　{copyUrl}</Typography>
-              : action==='duplicate' ? <Typography>転送先、タイトル、説明を複製し、新しい短縮URLを公開します。停止中のリンクからも公開中のリンクが作成されます。</Typography>
-              : action==='version' ? <Typography>第{version}版の転送先、タイトル、説明、お気に入り、公開期間、公開状態を新しい版として保存します。分類の記録がある版ではフォルダとタグも戻します。利用上限と使用済み回数は保持します。{import.meta.env.VITE_REDIRECT_RULES_ENABLED==='true' && '選択した版に条件別転送の記録があれば、その条件も復元します。'}公開中の版を選ぶと転送が再開します。</Typography>
-              : action==='edit' ? <>
-              <TextField name="title" label="タイトル" defaultValue={item.title} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
-              <TextField name="destinationUrl" label="転送先URL" required defaultValue={item.destinationUrl} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
-              <TextField name="description" label="説明" multiline defaultValue={item.description ?? ''} disabled={busy} slotProps={{ htmlInput: { readOnly: conflict } }} />
-              <ClassificationEditor item={item} value={classification} onChange={setClassification}
-                disabled={busy || stale || Boolean(pending.current)} />
-              <Typography variant="body2">公開期間（日本時間）・空欄は制限なし</Typography>
-              {periodFields.map(([key,label])=> <TextField key={key} name={key} type="datetime-local" label={label}
-                defaultValue={japanTime(item[key])} disabled={busy}
-                slotProps={{inputLabel:{shrink:true},htmlInput:{step:0.001,readOnly:conflict}}} />)}
-              <FormControlLabel label="お気に入り" sx={{ minHeight: 48 }}
-                control={<Checkbox name="isFavorite" defaultChecked={item.isFavorite ?? false} disabled={busy || conflict} />} />
-              <label>公開状態　<select name="status" defaultValue={item.status} disabled={busy || conflict} style={{minHeight:48,font:'inherit'}}>
-                <option value="active">公開中</option><option value="paused">停止中</option>
-              </select></label>
-            </> : <Typography>{action==='delete'?'転送を停止し、ゴミ箱に移動します。短縮URLは引き続き予約されます。':
-              '削除前の状態に戻します。公開中だった場合は転送も再開します。'}</Typography>}
-            {message && <Alert severity="warning">{message}</Alert>}
-            {conflict && <ConflictPreview linkId={item.id} revision={item.revision} />}
-          </Stack>
-        </DialogContent>
-        <DialogActions sx={{flexWrap:'wrap'}}>
-          <Button disabled={busy} onClick={close}>{copyUrl?'閉じる':stale||pending.current?'一覧を再取得':'キャンセル'}</Button>
-          {!copyUrl && !stale && action && <Button disabled={busy} type="submit" variant="contained"
-            color={action==='delete'?'error':'primary'}>{action==='edit'?'保存':labels[action]}</Button>}
-        </DialogActions>
-      </form>
-    </Dialog>
+    <div className="sl-detail-heading">
+      <IconButton className="sl-mobile" label="一覧に戻る" icon="back" onClick={close} />
+      <h2 id="detail-heading">リンクの詳細</h2>
+      {enabled && !deleted && <IconButton icon="star" filled={item.isFavorite} aria-pressed={!!item.isFavorite}
+        className="sl-star" label={item.isFavorite ? 'お気に入りから解除' : 'お気に入りに追加'}
+        onClick={toggleFavorite} disabled={favoriteBusy} />}
+      <IconButton className="sl-desktop" label="詳細を閉じる" icon="close" onClick={close} />
+    </div>
+    <div className="sl-detail-content">
+      <div className="sl-identity">
+        <DetailName name={linkName(item)} />
+        <span dir="ltr">{item.shortUrl}</span>
+        <PublicationStatus item={item} compact />
+      </div>
+      <div className="sl-links-actions">
+        <Button variant="outlined" onClick={copy} startIcon={<Icon name="copy" size={19} />}>コピー</Button>
+        {!deleted && <Button variant="outlined" onClick={qr} startIcon={<Icon name="qr" size={19} />}>QRコード</Button>}
+        {enabled && deleted && <Button variant="contained" onClick={() => command({ item, command: { kind: 'restore' } })}>復元</Button>}
+      </div>
+      {enabled && !deleted ? <EditForm onPending={setPending} lockFavorite={lockFavorite} item={item} guard={guard} complete={complete} starring={starring} />
+        : <div className="sl-readonly"><h3>リンク先URL</h3><bdi>{item.destinationUrl}</bdi><p>{item.description}</p></div>}
+      {enabled && <details className="sl-expand sl-advanced" open={deleted || undefined}>
+        <summary>その他の操作<Icon name="down" /></summary>
+        {pending ? <p className="sl-advanced-note">変更を保存してから操作してください。</p> :
+        <div className="sl-advanced-buttons">
+          <Button onClick={() => command({ item, command: { kind: 'history' } })}>履歴</Button>
+          {!deleted && <>
+            <Button onClick={() => command({ item, command: { kind: 'duplicate' } })}>複製</Button>
+            <Button aria-haspopup="dialog" aria-label={item.shortUrl + ' の別名URLを管理'}
+              onClick={() => command({ item, command: { kind: 'aliases' } })}>別名URL</Button>
+            {import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' &&
+              <Button aria-haspopup="dialog" onClick={() => command({ item, command: { kind: 'usage' } })}>利用上限</Button>}
+            {import.meta.env.VITE_REDIRECT_RULES_ENABLED === 'true' &&
+              <Button aria-haspopup="dialog" onClick={() => command({ item, command: { kind: 'rules' } })}>条件別転送</Button>}
+            {import.meta.env.VITE_PASSWORD_PROTECTION_ENABLED === 'true' &&
+              <Button aria-haspopup="dialog" onClick={() => command({ item, command: { kind: 'password' } })}>パスワード</Button>}
+          </>}
+          {import.meta.env.VITE_ANALYTICS_ENABLED === 'true' && <Button href={'/links/' + item.id + '/analytics'}>アクセス分析</Button>}
+          {import.meta.env.VITE_HEALTH_ENABLED === 'true' && <Button href={'/links/' + item.id + '/health'}>リンクの状態</Button>}
+          {!deleted && <Button color="error" onClick={() => command({ item, command: { kind: 'delete' } })}>ごみ箱に移動</Button>}
+        </div>}
+      </details>}
+    </div>
   </>;
 }

@@ -81,8 +81,7 @@ export function TextImport({createLink,onChange}:{createLink:CreateLink;onChange
     }
   }
 
-  return <details style={{minWidth:0}}>
-    <summary style={{cursor:'pointer',lineHeight:'48px'}}>URLをまとめて登録</summary>
+  return <div className="sl-import">
     <Stack spacing={2} sx={{p:1,overflowWrap:'anywhere'}}>
       <Typography variant="body2">最大20件。転送先URLだけを取り込みます。入力内の重複だけを除外し、新しい公開URLを作成します。再読み込みすると再試行情報が失われます。</Typography>
       {!rows.length ? <>
@@ -133,5 +132,5 @@ export function TextImport({createLink,onChange}:{createLink:CreateLink;onChange
       </>}
       {notice && <Typography role="status">{notice}</Typography>}
     </Stack>
-  </details>;
+  </div>;
 }
