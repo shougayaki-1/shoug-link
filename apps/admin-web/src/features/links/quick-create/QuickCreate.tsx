@@ -1,3 +1,4 @@
+import { markCreateReview } from './review.ts';
 import { PasswordField, takePassword } from '../password/PasswordField.tsx';
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { ShortUrlQr } from '../qr/ShortUrlQr.tsx';
@@ -114,6 +115,7 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
     try {
       const intent = requestIntent(destinationUrl, prior?.input ?? null, () => crypto.randomUUID(), oneUse);
       if (!prior) pending.current.set(intentKey, { input: intent, firstAttemptAt: now });
+      markCreateReview(true);
       const result = await createLink(password === null ? { ...intent } : { ...intent, password });
       if (result.kind === 'created') {
         const shortUrl = parseShortUrl(result.shortUrl);
@@ -132,6 +134,7 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
     } catch {
       setState({ kind: 'unknown' });
     } finally {
+      if (pending.current.size === 0) markCreateReview(false);
       submitting.current = false;
     }
   }

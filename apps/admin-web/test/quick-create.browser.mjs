@@ -358,6 +358,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
       const [first, second, ...other] = await page.evaluate(() => window.quickCreateFixture.calls);
       assert.deepEqual(first, second);
       assert.deepEqual(other, []);
+      assert.equal(await page.evaluate(() => sessionStorage.length), 0);
     });
   }
 
@@ -423,6 +424,29 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     const after = await page.evaluate(() => window.quickCreateFixture.calls);
     assert.equal(after.length, 3);
     assert.notEqual(after[2].idempotencyKey, calls[0].idempotencyKey);
+    await page.reload();
+    await page.getByRole('button', { name: '一覧を確認しました' }).waitFor();
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 0);
+  });
+
+  await t.test('blocked storage cannot break creation or automatically resend on reload', async sub => {
+    const page = await pageFor(sub, {}, 'unknown');
+    await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', {
+      get() { throw new DOMException('blocked', 'SecurityError'); },
+    }));
+    await page.reload();
+    const review = page.getByRole('button', { name: '一覧を確認しました' });
+    await review.click();
+    await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+    await page.getByRole('button', { name: '短縮する', exact:true }).click();
+    await page.getByRole('button', { name: '同じ操作を再試行' }).click();
+    await page.getByText('短縮URLを作成しました').waitFor();
+    const calls = await page.evaluate(() => window.quickCreateFixture.calls);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], calls[1]);
+    await page.reload();
+    await review.waitFor();
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 0);
   });
 
   await t.test('definitive authorization failure shows a useful message and no result', async sub => {
@@ -430,6 +454,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
     await page.getByRole('button', { name: '短縮する', exact: true }).click();
     await page.getByRole('alert').getByText('短縮リンクを作成する権限がありません。').waitFor();
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
     assert.equal(await page.getByRole('textbox', { name: '短縮URL', exact: true }).count(), 0);
     assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 1);
   });
