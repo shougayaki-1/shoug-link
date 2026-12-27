@@ -531,6 +531,11 @@ test('transition conditions require strong target revision, exact key and bodyle
   await problem(await changeState(id,'restore',{'If-Match':tag}),412,'revision_mismatch');
   await problem(await changeState(id,'delete',{'If-Match':deleted.headers.get('ETag'),'Idempotency-Key':'new-delete'}),412,'revision_mismatch');
   assert.deepEqual(effects(db),[1,1,2,2,2,2]);
+  const restoreHeaders={'If-Match':deleted.headers.get('ETag'),'Content-Length':'0'};
+  await problem(await changeState(id,'restore',restoreHeaders,assertion,{body:' '}),400,'unexpected_body_or_query');
+  assert.deepEqual(effects(db),[1,1,2,2,2,2]);
+  const restored=await changeState(id,'restore',restoreHeaders,assertion,{body:new Uint8Array(0)});
+  assert.equal(restored.status,200);
 });
 
 test('delete and restore permissions are independent, fixed owner and late revoke remain fail-closed',async t=>{
