@@ -62,6 +62,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
       WEB_ACCESS_AUDIENCE:web.audience, WEB_CSRF_SECRET:secret,
     };
     const ctx = {access:{aud:web.audience}};
+    // Drop the first committed creation response body on mobile. Keep the desktop happy path.
+    let lostSlug;
     let losePatchResponse=false;
     let loseRuleResponse=false;
     let loseHistoryResponse=false;
@@ -81,6 +83,12 @@ test('isolated web build → signed session → SQLite → public redirect', asy
         const url = new URL(request.url);
         if (url.pathname.startsWith('/internal/api/')) statuses.push(response.status);
         if (url.pathname === '/') documents.push(response.status);
+        if (width===320 && !lostSlug && req.method==='POST' &&
+            url.pathname==='/internal/api/links' && response.status===201) {
+          lostSlug=db.prepare('SELECT normalized_slug FROM public_urls WHERE is_primary=1').get().normalized_slug;
+          res.writeHead(201,{'Content-Type':'application/json'}).end();
+          return;
+        }
         if (loseHistoryResponse && url.pathname.endsWith('/versions') && url.search === '?limit=1') {
           loseHistoryResponse=false;
           res.writeHead(503).end();
@@ -140,13 +148,23 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const destination = 'https://destination.test/article?keep=1#part';
     await page.getByRole('textbox',{name:'リンク先URL'}).fill(destination);
     await page.getByRole('button',{name:'短縮する'}).click();
+    if (width===320) {
+      await page.getByRole('button',{name:'同じ操作を再試行'}).click();
+      assert.ok(lostSlug);
+    }
     await page.getByText(/短縮URLを作成しました|確認できません|ログインが必要/).first().waitFor();
     const row = page.getByRole('listitem').filter({hasText:'short.test/'});
     await row.waitFor();
-    assert.deepEqual(statuses,[200,200,201,200]);
+    assert.deepEqual(statuses,width===320 ? [200,200,201,200,201,200] : [200,200,201,200]);
     const short = await page.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue();
     assert.match(short,/^https:\/\/short\.test\/[a-z0-9]{6}$/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM links').get().n,1);
+    if (width===320) {
+      assert.equal(short,'https://short.test/'+lostSlug);
+      for (const table of ['public_urls','link_versions','outbox_events','idempotency_keys']) {
+        assert.equal(db.prepare('SELECT count(*) AS n FROM '+table).get().n,1,table);
+      }
+    }
     // The decoder is a separate lazy chunk. It must pass the same signed
     // Web admission and script CSP as the main module, without a CDN.
     const decoder = page.waitForResponse(r => /\/assets\/jsQR-[\w-]+\.js$/.test(r.url()));
