@@ -77,8 +77,11 @@ test('isolated web build → signed session → SQLite → public redirect', asy
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
         const headers = {...req.headers,'cf-access-jwt-assertion':jwt};
+        // Exercise both representations of a bodyless POST. workerd can pass
+        // an empty stream (mobile case) where Node normally passes null.
+        const streamEmptyPost = width === 320 && req.method === 'POST';
         const request = new Request(web.origin+req.url,{method:req.method,headers,
-          body:chunks.length ? Buffer.concat(chunks) : undefined});
+          body:chunks.length || streamEmptyPost ? Buffer.concat(chunks) : undefined});
         const response = await app.fetch(request, env, ctx);
         const url = new URL(request.url);
         if (url.pathname.startsWith('/internal/api/')) statuses.push(response.status);
