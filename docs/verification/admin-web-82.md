@@ -38,9 +38,9 @@
 | タブレット横 1024 × 768 | — | 7件 | [詳細を重ねて表示](admin-web-82/current-1024-detail.png) |
 | タブレット縦 768 × 1024 | — | [11件](admin-web-82/current-768-list.png) | 詳細は幅420px |
 | スマホ 390 × 844 | [0件](admin-web-82/before-390-list.png) | [7件](admin-web-82/current-390-list.png) | [操作シート](admin-web-82/current-390-sheet.png) ・ [全画面詳細](admin-web-82/current-390-detail.png) ・ [ダーク](admin-web-82/current-390-dark-list.png) |
-| 小型スマホ 320 × 640 | — | [4件](admin-web-82/current-320-list.png) | 詳細は全幅 |
+| 小型スマホ 320 × 640 | — | [4件](admin-web-82/current-320-list.png) | [文字サイズ125%の一覧](admin-web-82/current-320-large-text.png) ・ 詳細は全幅 |
 
-全幅で一覧と詳細の横あふれがないことを確認。PC の先頭行は約244pxから約68px、スマホは約348pxから68pxになった。スクリーンショットの比較と独立した操作性・状態管理レビューを経て、長い名前の省略と全文表示、無題行の識別、横向きシート、指で押せる範囲、操作後のフォーカス復帰を修正した。
+各画面幅で一覧と詳細の横あふれがないことを確認。幅320pxでルートの文字サイズを125%にしたときに短縮欄の案内文が欠けたため、余白を調整した。入力欄と各ボタンが1行に収まり、44px以上のタップ領域を維持できた。PC の先頭行は約244pxから約68px、スマホは約348pxから68pxになった。スクリーンショットの比較と独立した操作性・状態管理レビューを経て、長い名前の省略と全文表示、無題行の識別、横向きシート、指で押せる範囲、操作後のフォーカス復帰を修正した。
 
 ## 操作と結果
 
@@ -57,13 +57,13 @@ Node.js 24.12.0 と pnpm 10.34.10、ロックファイル固定で実行。
 | ワークスペース直下からのコマンド | 結果 |
 | --- | --- |
 | `pnpm check` | 型検査・ビルド成功、通常テスト317件成功 |
-| `pnpm --filter @shoug-link/admin-web test:browser` | Chromium 52件成功 |
-| `SHOUG_WORKSPACE_BROWSER=webkit SHOUG_SAFE_AREA_BROWSER=webkit pnpm --filter @shoug-link/admin-web exec node --test test/webkit-origin.webkit.mjs test/safe-area.browser.mjs test/workspace.browser.mjs` | WebKit 17件成功。うち11件は既存CIに加えたローカル確認 |
+| `pnpm --filter @shoug-link/admin-web test:browser` | Chromium 53件成功 |
+| `SHOUG_WORKSPACE_BROWSER=webkit SHOUG_SAFE_AREA_BROWSER=webkit pnpm --filter @shoug-link/admin-web exec node --test test/webkit-origin.webkit.mjs test/safe-area.browser.mjs test/workspace.browser.mjs` | WebKit 18件成功。うち12件は既存CIに加えたローカル確認 |
 
 分析のテストで日本時間の日付が変わると、合成データとブラウザの集計対象日がずれるケースを観測した。対象のテストでブラウザの日付だけをデータ作成時の日本時間に合わせ、集計の開始日と終了日も検証する。Worker の認証時刻は変更していない。
 
 ## 初期表示の参考計測と限界
 
-上記のビルドに50件の合成データを即時応答し、Chromium の新しいブラウザコンテキストで各10回計測。ナビゲーション開始から、先頭行が DOM に入った後の2回目の描画コールバックまでの中央値は、PCで139msから98ms、スマホ幅で139msから96.5msになった。初期 JavaScript のエントリーは gzip で213,218バイトから229,944バイトに増加した。広いPCでは一覧とフォルダを読み込み、スマホでは初回に一覧だけを読む。
+上記のビルドに50件の合成データを即時応答し、Chromium の新しいブラウザコンテキストで各10回計測。ナビゲーション開始から、先頭行が DOM に入った後の2回目の描画コールバックまでの中央値は、PCで137msから98.5ms、スマホ幅で136msから94.5msになった。初期 JavaScript のエントリーは gzip で213,218バイトから229,961バイトに増加した。広いPCでは一覧とフォルダを読み込み、スマホでは初回に一覧だけを読む。
 
 実際の回線、Access や DB の待ち時間、実機の性能はこの計測に含まない。端末のクリップボードには触れず、Playwright の一括テキスト入力とテスト用のコピー先を利用した。iPhone 実機の Safari・ホーム画面起動・ソフトウェアキーボード、実機での読み上げ、本番環境は未検証。認証、Worker、DB、機能フラグの既定値、デプロイ設定は変更していない。

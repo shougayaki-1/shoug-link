@@ -512,6 +512,28 @@ test('browser Back during a batch preserves the exact targets, progress and retr
   assert.equal(await rows(page).count(), 30);
 });
 
+test('the quick-create hint and touch targets fit one row at 320px with larger text', async t => {
+  const { page } = await workspace(t, 320, 640);
+  await page.addStyleTag({ content: 'html { font-size: 125% !important; }' });
+  const form = page.getByRole('form', { name: '短縮リンクの作成' });
+  const input = form.getByPlaceholder('URLを貼り付け');
+  const [width, hint] = await input.evaluate(el => {
+    const context = document.createElement('canvas').getContext('2d');
+    const style = getComputedStyle(el, '::placeholder');
+    context.font = style.fontSize + ' ' + style.fontFamily;
+    return [el.clientWidth, context.measureText(el.placeholder).width];
+  });
+  assert.ok(width >= hint, 'full placeholder fits at 125%');
+  const field = await input.boundingBox();
+  for (const name of ['作成オプション', '短縮する']) {
+    const box = await button(form, name).boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44);
+    assert.ok(box.y >= field.y - 1 && box.y + box.height <= field.y + field.height + 1);
+    assert.ok(box.x + box.width <= 320);
+  }
+  assert.ok(await noOverflow(page.locator('html')));
+});
+
 test('native folder picker and landscape action sheet fit touch targets above the home inset', async t => {
   const { page } = await workspace(t, 390, 844);
   await button(page, '絞り込み').tap();

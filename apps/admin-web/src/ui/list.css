@@ -245,6 +245,8 @@
 @media (max-width: 369px) {
   .sl-work { --gutter: 12px; }
   .sl-created-actions .MuiButton-startIcon { display: none; }
+  .sl-create-line .MuiButton-root { min-width: 90px; padding-inline: 9px; }
+  .sl-url-field { padding-inline: 12px 0; gap: 0; }
   .sl-create-line.retry { grid-template-columns: 1fr; }
   .sl-filters { gap: 4px; }
   .sl-filter > span { padding-inline: 9px 6px; }
