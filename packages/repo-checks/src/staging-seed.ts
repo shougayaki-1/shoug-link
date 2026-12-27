@@ -26,11 +26,13 @@ const allowedTables = [...seedTables, ...otherTables, 'd1_migrations', '_cf_KV',
 // An explicit journal independent of the files on disk prevents missing
 // migration files from silently narrowing the accepted schema.
 const requiredMigrations = [
+  // The earlier staging record covers only these five migrations.
   '0001_identity.sql',
   '0002_links.sql',
   '0003_effects.sql',
   '0004_principal_permissions.sql',
   '0005_classification.sql',
+  // Link state and background work used by the integrated Workers.
   '0006_live_aliases_per_link.sql',
   '0007_usage_limits.sql',
   '0008_metadata_jobs.sql',
@@ -38,8 +40,10 @@ const requiredMigrations = [
   '0010_link_health.sql',
   '0011_retained_usage_count.sql',
   '0012_link_credentials.sql',
+  // Integration tables must exist and be empty even with both features off.
   '0013_mcp_operation_logs.sql',
   '0014_webhooks.sql',
+  // Query indexes also have to be present in the journal.
   '0015_metadata_releases.sql',
   '0016_link_list_order.sql',
 ];
