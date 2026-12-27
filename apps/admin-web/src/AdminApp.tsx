@@ -111,6 +111,7 @@ export function AdminApp({ createLink, listLinks, writeClipboard }: Props) {
             短縮URLがすでに発行されている場合があります。重複を防ぐため、リンク一覧で登録状況を確認してから新しく作成してください。
             <Button fullWidth variant="outlined" sx={{ mt: 2 }} onClick={() => {
               markCreateReview(false);
+              markCreateReview(false, 'import');
               setReview(false);
             }}>一覧を確認しました</Button>
           </Alert> : <>

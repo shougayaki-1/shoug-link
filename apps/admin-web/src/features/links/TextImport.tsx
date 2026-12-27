@@ -4,6 +4,7 @@ import TextField from '@mui/material/TextField';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import { preview, type ImportFormat, type Row } from './import/model.ts';
+import { markCreateReview } from './quick-create/review.ts';
 import { canRetryCreate, parseShortUrl, type CreateLink } from './quick-create/model.ts';
 
 const labels = {ready:'登録予定',duplicate:'入力内で重複',invalid:'無効',retry:'要再試行',created:'作成済み'};
@@ -53,6 +54,8 @@ export function TextImport({createLink,onChange}:{createLink:CreateLink;onChange
           setNotice('再試行期限を過ぎました。一覧で登録状況を確認してください。');
           return;
         }
+        // Keep the reminder across partial success until every row is settled.
+        markCreateReview(true, 'import');
         const outcome=await createLink({destinationUrl:row.url,idempotencyKey:row.key})
           .catch(()=>({kind:'unknown'} as const));
         const result=outcome.kind==='created' && parseShortUrl(outcome.shortUrl);
@@ -69,6 +72,7 @@ export function TextImport({createLink,onChange}:{createLink:CreateLink;onChange
         }
         setRows([...next]);
       }
+      markCreateReview(false, 'import');
       setNotice('処理が完了しました。行ごとの結果を確認してください。');
     } finally {
       running.current=false;
@@ -117,8 +121,11 @@ export function TextImport({createLink,onChange}:{createLink:CreateLink;onChange
           {busy?'登録中…':started.current?'残りを再試行':remaining+'件を公開登録'}
         </Button>}
         <Button disabled={busy} onClick={()=>{
-          if (started.current && remaining && !window.confirm('再試行情報を破棄しますか？ 再登録すると重複する場合があります。')) return;
-          if (started.current) setText('');
+          if (started.current && remaining && !window.confirm('一覧で登録状況を確認しましたか？ 再試行情報を破棄すると、再登録時に重複する場合があります。')) return;
+          if (started.current) {
+            markCreateReview(false, 'import');
+            setText('');
+          }
           started.current=null;
           setRows([]);
           setNotice('');
