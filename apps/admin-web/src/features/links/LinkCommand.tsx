@@ -1,0 +1,66 @@
+import { useState } from 'react';
+import Alert from '@mui/material/Alert';
+import Button from '@mui/material/Button';
+import Dialog from '@mui/material/Dialog';
+import DialogActions from '@mui/material/DialogActions';
+import DialogContent from '@mui/material/DialogContent';
+import DialogTitle from '@mui/material/DialogTitle';
+import { LinkHistory } from './history/LinkHistory.tsx';
+import { linkName, type ListItem } from './list/model.ts';
+import { type Command, useLinkMutation } from './useLinkMutation.ts';
+
+export type LinkAction = { item: ListItem; command: Command | { kind: 'history' } };
+
+const labels = { delete: 'ごみ箱に移動', restore: '復元', duplicate: '複製', version: '過去の版に戻す' };
+
+export function LinkCommand({ action, close, completed }: {
+  action: LinkAction;
+  close: () => void;
+  completed: (notice?: string) => void;
+}) {
+  const { item } = action;
+  const [command, setCommand] = useState(action.command);
+  const [copyUrl, setCopyUrl] = useState<string>();
+  const { busy, failure, save } = useLinkMutation();
+
+  if (command.kind === 'history') {
+    return <Dialog open onClose={close} fullWidth maxWidth="md" aria-label="変更履歴">
+      <DialogContent><LinkHistory linkId={item.id} restore={item.status === 'deleted' ? undefined : {
+        current: item.revision, onRestore: version => setCommand({ kind: 'version', version }),
+      }} /></DialogContent>
+      <DialogActions><Button onClick={close}>閉じる</Button></DialogActions>
+    </Dialog>;
+  }
+
+  function cancel() {
+    if (busy) return;
+    if (copyUrl || failure?.uncertain || failure?.stale) completed();
+    else close();
+  }
+
+  const label = labels[command.kind];
+  return <Dialog open onClose={cancel} fullWidth maxWidth="xs" aria-labelledby="command-title">
+    <DialogTitle id="command-title">{label}</DialogTitle>
+    <DialogContent className="sl-confirm">
+      {copyUrl ? <p role="status">新しい短縮URL　{copyUrl}</p> : <>
+        <strong>{linkName(item)}</strong>
+        <div dir="ltr">{item.shortUrl}</div>
+        {command.kind === 'duplicate' ? <p>転送先、名前、説明を複製し、新しい短縮URLを公開します。停止中のリンクを複製しても公開されます。</p>
+          : command.kind === 'version' ? <p>第{command.version}版の転送先、名前、説明、お気に入り、公開期間、公開設定を新しい版として保存します。記録があればフォルダとタグも戻します。利用上限と使用済み回数は保持します。{import.meta.env.VITE_REDIRECT_RULES_ENABLED === 'true' && '転送条件の記録があれば、その条件も復元します。'}公開の版を選ぶと転送が再開する場合があります。</p>
+          : command.kind === 'delete' ? <p>転送を停止し、ごみ箱に移動します。短縮URLは引き続き予約されます。</p>
+          : <p>削除前の設定に戻します。公開設定だった場合は転送が再開することがあります。</p>}
+      </>}
+      {failure && <Alert severity="warning">{failure.message}</Alert>}
+    </DialogContent>
+    <DialogActions>
+      <Button disabled={busy} onClick={cancel}>{copyUrl ? '閉じる' : failure?.stale || failure?.uncertain ? '一覧を再取得' : 'キャンセル'}</Button>
+      {!copyUrl && !failure?.stale && <Button disabled={busy} variant="contained"
+        color={command.kind === 'delete' ? 'error' : 'primary'} onClick={async () => {
+          const result = await save(item, command);
+          if (!result) return;
+          if ('duplicate' in result) setCopyUrl(result.duplicate);
+          else completed(command.kind === 'delete' ? 'ごみ箱に移動しました。' : '復元しました。');
+        }}>{failure?.uncertain ? '同じ操作を再試行' : label}</Button>}
+    </DialogActions>
+  </Dialog>;
+}

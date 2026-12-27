@@ -139,28 +139,13 @@ function QrComposer({ shortUrl }: {shortUrl:string}) {
   </Stack>;
 }
 
-export function ShortUrlQr({shortUrl}:{shortUrl:string}) {
-  const [open,setOpen] = useState(false);
-  return <Stack spacing={2}>
-    <Button aria-expanded={open} variant="outlined" onClick={()=>setOpen(!open)}>
-      {open ? 'QRコードを閉じる' : 'QRコードを表示'}
-    </Button>
-    {open && <QrComposer key={shortUrl} shortUrl={shortUrl}/>}
-  </Stack>;
-}
-
-export function LinkQrDialog({shortUrl}:{shortUrl:string}) {
-  const [open,setOpen] = useState(false);
-  return <>
-    <Button aria-label={shortUrl+' のQRコード'} onClick={()=>setOpen(true)}>QR</Button>
-    <Dialog open={open} onClose={()=>setOpen(false)} fullWidth maxWidth="xs" aria-label="QRコード"
-      slotProps={{paper:{sx:{m:{xs:1,sm:4},width:{xs:'calc(100% - 16px)',sm:'calc(100% - 64px)'},maxHeight:{xs:'calc(100% - 16px)',sm:'calc(100% - 64px)'}}}}}>
-      <DialogTitle>QRコード</DialogTitle>
-      <DialogContent>
-        <Typography variant="body2" sx={{overflowWrap:'anywhere',mb:2}}>{shortUrl}</Typography>
-        {open && <QrComposer key={shortUrl} shortUrl={shortUrl}/>}
-      </DialogContent>
-      <DialogActions><Button onClick={()=>setOpen(false)}>閉じる</Button></DialogActions>
-    </Dialog>
-  </>;
+export function LinkQrDialog({ shortUrl, close }: { shortUrl: string; close: () => void }) {
+  return <Dialog open onClose={close} fullWidth maxWidth="xs" aria-label="QRコード">
+    <DialogTitle>QRコード</DialogTitle>
+    <DialogContent>
+      <Typography variant="body2" sx={{overflowWrap:'anywhere',mb:2}}>{shortUrl}</Typography>
+      <QrComposer key={shortUrl} shortUrl={shortUrl} />
+    </DialogContent>
+    <DialogActions><Button onClick={close}>閉じる</Button></DialogActions>
+  </Dialog>;
 }

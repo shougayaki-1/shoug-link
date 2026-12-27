@@ -155,11 +155,11 @@ function Details({selection,choices,close,complete}:{
   </Dialog>;
 }
 
-export function CatalogEditor({choices,refresh}:{choices:Choices;refresh:(notice:string)=>void}) {
+export function CatalogEditor({choices,refresh,managing}:{choices:Choices;managing:boolean;refresh:(notice:string)=>void}) {
   const [selection,setSelection]=useState<Selection>();
   const [open,setOpen]=useState(false);
   if (!choices.folders.length && !choices.tags.length) return null;
-  return <Box component="details" sx={{mt:1}}>
+  return <Box component="details" open={managing || undefined} sx={{mt:1}}>
     <summary style={{lineHeight:'48px',cursor:'pointer'}}>分類を管理</summary>
     <Box component="label">編集・削除する分類
       <Box component="select" sx={selectStyle} value={selection?selection.resource+'/'+selection.id:''} onChange={event=>{

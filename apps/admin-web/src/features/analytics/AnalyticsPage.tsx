@@ -14,9 +14,10 @@ import { errorText, invalidPeriod, japanDate, labels, loadAnalytics, loadRanking
 import { Overview, Results, panel } from './Results.tsx';
 
 const controls={
-  '& label':{display:'flex',gap:1,alignItems:'center',minHeight:48},
-  '& input:not([type=checkbox]), & select':{font:'inherit',minWidth:0,maxWidth:'100%',minHeight:48,
-    borderRadius:2,px:1.5,border:1,borderColor:'text.secondary',color:'text.primary',bgcolor:'background.paper'},
+  '& label':{display:'flex',gap:1,alignItems:'center',minHeight:44,fontSize:14},
+  '& input[type=checkbox]':{width:18,height:18,margin:0,accentColor:'var(--sl-primary)'},
+  '& input:not([type=checkbox]), & select':{font:'inherit',fontSize:16,minWidth:0,maxWidth:'100%',minHeight:46,
+    borderRadius:2,px:1.5,border:1,borderColor:'var(--sl-outline)',color:'text.primary',bgcolor:'background.paper'},
   '& input:focus-visible, & select:focus-visible':{outline:'2px solid',outlineColor:'primary.main',outlineOffset:3},
 };
 function PeriodForm({current,apply}:{current:Filters;apply:(filters:Filters)=>void}) {
@@ -30,10 +31,11 @@ function PeriodForm({current,apply}:{current:Filters;apply:(filters:Filters)=>vo
     if (!problem) apply(draft);
   }}>
     <Typography component="h2" variant="h6">分析期間と内訳</Typography>
-    <Box sx={{display:'flex',flexWrap:'wrap',gap:0.5,my:1}}>
-      {[7,30,90,365].map(n=><Button key={n} type="button" sx={{px:1}}
+    <Box sx={{display:'flex',alignItems:'center',gap:0.5,my:1,flexWrap:'wrap'}}>
+      <Typography variant="body2" color="text.secondary">昨日まで</Typography>
+      {[7,30,90,365].map(n=><Button key={n} type="button" aria-label={'昨日までの'+n+'日'} sx={{px:0.5,minWidth:46,minHeight:44}}
         onClick={()=>edit({from:japanDate(-n),through:japanDate(-1),hourly:n<90 && draft.hourly})}>
-        昨日までの{n}日
+        {n}日間
       </Button>)}
     </Box>
     <Box sx={{display:'flex',flexWrap:'wrap',gap:2,'& label':{flexDirection:'column',alignItems:'stretch'}}}>
@@ -90,10 +92,10 @@ function LinkPicker({filters}:{filters:Filters}) {
     <Typography component="h2" variant="h6">リンク別の分析</Typography>
     <Button onClick={()=>select(true)} variant="outlined" disabled={loading} sx={{my:1}}>転送数の上位を表示</Button>
     <Box component="form" sx={{display:'flex',flexWrap:'wrap',gap:1,
-      '& label':{flexDirection:'column',alignItems:'stretch',maxWidth:'100%',width:270}}}
+      alignItems:'end','& label':{flex:'1 1 150px',flexDirection:'column',alignItems:'stretch',maxWidth:'100%'}}}
       onSubmit={event=>{event.preventDefault();void select(false);}}>
       <label>リンク検索<input type="search" value={search} maxLength={256} autoComplete="off"
-        placeholder="タイトルまたはスラッグ" onChange={e=>setSearch(e.target.value)} /></label>
+        placeholder="名前または短縮名" onChange={e=>setSearch(e.target.value)} /></label>
       <Button type="submit" disabled={loading || !search.trim()}>リンクを探す</Button>
     </Box>
     {loading && <Typography role="status">リンクを確認しています。</Typography>}
@@ -156,10 +158,10 @@ export default function AnalyticsPage() {
     if (path!==location.pathname+location.search) history.pushState(null,'',path);
     setFilters(next);setVersion(n=>n+1);
   }} />;
-  return <Container component="main" maxWidth="lg" sx={{py:{xs:3,sm:5}}}>
+  return <Container component="main" maxWidth="lg" sx={{py:3}}>
     <Stack spacing={2}>
       <Typography component="h1" variant="h4">{id?'リンク別のアクセス分析':'アクセス分析'}</Typography>
-      <Typography color="text.secondary">日本時間（JST）で、転送が成立した回数を集計します。</Typography>
+      <Typography variant="body2" color="text.secondary">転送が成立した回数を日本時間（JST）で集計します。</Typography>
       {id && <Box><Button href={'/analytics'+query(filters)}>すべてのリンクの分析へ</Button></Box>}
       {problem ? <>{form}<Alert severity="warning">{problem}</Alert></> :
         (id!==undefined && !linkId.safeParse(id).success ? <Alert severity="warning">リンクを確認してください。</Alert> :

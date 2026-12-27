@@ -1,3 +1,4 @@
+import { button, rowCommand, startImport } from './ui.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -109,6 +110,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
         }, 'data:' + mime + ';base64,' + file.toString('base64'));
         assert.deepEqual(decoded, [size, size, shortUrl]);
       }
+      await button(page.getByRole('dialog'), '閉じる').click();
       await page.getByRole('button', { name: '別のリンクを作る' }).click();
       assert.equal(await preview.count(), 0);
       assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
@@ -119,7 +121,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     await t.test('a logo on an existing link decodes locally at '+width, async sub=>{
       const page=await pageFor(sub,{viewport:{width,height:800}},'list');
       page.setDefaultTimeout(6000);
-      await page.getByRole('button',{name:'https://short.test/one のQRコード'}).click();
+      await rowCommand(page, page.getByRole('listitem'), 'QRコード');
       const dialog=page.getByRole('dialog',{name:'QRコード'});
       await dialog.getByRole('button',{name:'カード'}).click();
       await dialog.getByRole('button',{name:/背景色・余白/}).click();
@@ -174,11 +176,10 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
       await list.getByText('最初のリンク').waitFor();
       assert.doesNotMatch(await list.innerText(), /token=|#private/);
       await list.getByRole('button', { name: 'https://short.test/one をコピー' }).click();
-      await list.getByText('コピーしました。').waitFor();
+      await page.getByText('コピーしました。').waitFor();
       assert.equal(await page.evaluate(() => window.quickCreateFixture.clipboard), 'https://short.test/one');
-      await list.getByRole('searchbox').fill('検索語');
+      await page.getByRole('searchbox').fill('検索語');
       await list.getByLabel('状態').selectOption('paused');
-      await list.getByRole('button', { name: '検索' }).click();
       await list.getByText('検索語').waitFor();
       assert.equal(new URL(page.url()).searchParams.get('q'), '検索語');
       assert.equal(new URL(page.url()).searchParams.get('status'), 'paused');
@@ -205,7 +206,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     page.setDefaultTimeout(4000);
     const list = page.getByRole('region', { name: 'リンク一覧' });
     async function search(value) {
-      const input = list.getByRole('searchbox');
+      const input = page.getByRole('searchbox');
       await input.fill(value);
       await input.press('Enter');
     }
@@ -222,36 +223,42 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     await list.getByRole('button', { name: '再試行' }).click();
     await list.getByText('失敗', { exact: true }).waitFor();
     await search('https://target.test/?token=hidden');
-    await list.getByRole('heading', { name: 'https://target.test/?token=hidden' }).waitFor();
+    await list.getByText('https://target.test/?token=hidden', { exact: true }).waitFor();
     assert.equal(new URL(page.url()).searchParams.has('q'), false);
     await search('a'.repeat(257));
-    await list.getByText(/256文字以内/).waitFor();
+    await page.getByText(/256文字以内/).waitFor();
     assert.equal(await page.evaluate(() => window.listFixture.queries.at(-1).q), 'https://target.test/?token=hidden');
   });
 
   await t.test('system changes, manual override and reload only persist the theme', async sub => {
     const page = await pageFor(sub, { viewport: { width: 320, height: 650 }, colorScheme: 'light' });
     const picker = page.getByRole('combobox', { name: '外観' });
+    const settings = button(page, '設定');
+    await settings.click();
     assert.equal(await picker.inputValue(), 'system');
     assert.ok((await picker.boundingBox()).height >= 48);
     const background = color => page.waitForFunction(expected =>
       getComputedStyle(document.body).backgroundColor === expected, color);
-    await background('rgb(246, 247, 252)');
+    await background('rgb(248, 250, 253)');
     await page.emulateMedia({ colorScheme: 'dark' });
-    await background('rgb(18, 19, 26)');
+    await background('rgb(19, 21, 23)');
+    await page.keyboard.press('Escape');
     await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
+    await settings.click();
     await picker.selectOption('light');
-    await background('rgb(246, 247, 252)');
+    await page.keyboard.press('Escape');
+    await background('rgb(248, 250, 253)');
     assert.equal(await page.getByRole('textbox', { name: 'リンク先URL' }).inputValue(), destination);
     assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), { 'shoug-link-theme': 'light' });
     await page.reload();
+    await settings.click();
     assert.equal(await picker.inputValue(), 'light');
-    await background('rgb(246, 247, 252)');
+    await background('rgb(248, 250, 253)');
     await picker.selectOption('dark');
-    await background('rgb(18, 19, 26)');
+    await background('rgb(19, 21, 23)');
     await picker.selectOption('system');
     await page.emulateMedia({ colorScheme: 'light' });
-    await background('rgb(246, 247, 252)');
+    await background('rgb(248, 250, 253)');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   });
 
@@ -286,7 +293,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
 
   await t.test('text import reuses ambiguous keys and skips completed rows',async sub=>{
     const page=await pageFor(sub,{viewport:{width:320,height:800}},'interleaved');
-    await page.getByText('URLをまとめて登録',{exact:true}).click();
+    await startImport(page);
     await page.getByLabel('登録するURL').fill('https://one.test/\nhttps://two.test/');
     await page.getByText('登録内容を確認',{exact:true}).click();
     await page.getByText('2件を公開登録',{exact:true}).click();

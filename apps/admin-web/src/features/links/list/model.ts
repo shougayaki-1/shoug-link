@@ -19,7 +19,13 @@ export type ListItem = {
   status: Status;
 };
 export type ListPage = { items: ListItem[]; nextCursor: string | null };
-export type ListLinks = (query: ListQuery) => Promise<ListPage>;
+export type ListLinks = (query: ListQuery, signal?: AbortSignal) => Promise<ListPage>;
+
+// Most quick-created links have no title. Keep them distinguishable without
+// exposing query parameters or fragments in the list or command summaries.
+export function linkName(item: ListItem) {
+  return item.title.trim() || item.destinationUrl.split(/[?#]/, 1)[0] || '無題';
+}
 
 export function isStatus(value: string | null): value is Status {
   return value === 'active' || value === 'paused' || value === 'deleted';
@@ -51,7 +57,7 @@ export function fromLocation(): ListQuery {
   };
 }
 
-export function saveFilters({ q, status, favorite, folderId, tagIds, sort }: ListQuery) {
+export function saveFilters({ q, status, favorite, folderId, tagIds, sort }: ListQuery, replace = false) {
   const url = new URL(location.href);
   // Keep pasted URLs and query strings out of navigation history.
   if (q && !/[:/?#@=&%]/.test(q)) url.searchParams.set('q', q);
@@ -66,7 +72,8 @@ export function saveFilters({ q, status, favorite, folderId, tagIds, sort }: Lis
   else url.searchParams.delete('status');
   if (sort && sort !== 'newest') url.searchParams.set('sort', sort);
   else url.searchParams.delete('sort');
-  if (url.href !== location.href) history.pushState(null, '', url);
+  if (replace) history.replaceState(null, '', url);
+  else if (url.href !== location.href) history.pushState(null, '', url);
 }
 
 export function listError(error: unknown) {

@@ -10,12 +10,12 @@ import { HealthProblem, labels, loadHealth, requestHealth } from './model.ts';
 type View=Awaited<ReturnType<typeof loadHealth>>;
 const time=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'medium'});
 const filters=Object.entries(labels);
-const rowStyle={minWidth:0,bgcolor:'background.paper',borderRadius:3,p:2,border:1,borderColor:'divider',gap:1};
+const rowStyle={minWidth:0,pt:1.75,borderTop:1,borderColor:'divider',gap:0.5};
 const flow={display:'flex',flexWrap:'wrap',alignItems:'center',gap:1};
 
 function Result({status,code,at}:{status:HealthStatus;code:number|null;at:string|null}) {
   return <Box sx={flow}>
-    <Typography sx={{fontWeight:700,color:status==='broken'?'error.main':'text.primary'}}>
+    <Typography sx={{fontWeight:550,fontSize:14,color:status==='broken'?'error.main':'text.primary'}}>
       {labels[status]}{code===null?'':' · HTTP '+code}
     </Typography>
     {at && <Typography component="time" dateTime={at} color="text.secondary" variant="body2">
@@ -26,7 +26,7 @@ function Result({status,code,at}:{status:HealthStatus;code:number|null;at:string
 
 function Summary({item}:{item:HealthSummary}) {
   return <Stack sx={{gap:0.5,minWidth:0}}>
-    <Typography component="h2" variant="h6" sx={{overflowWrap:'anywhere'}}>
+    <Typography component="h2" variant="h6" sx={{overflowWrap:'anywhere',fontSize:16,fontWeight:550}}>
       {item.domain}/{item.slug}
     </Typography>
     <Result status={item.status} code={item.statusCode} at={item.checkedAt} />
@@ -37,15 +37,17 @@ function Summary({item}:{item:HealthSummary}) {
 
 function List({selected,page}:Extract<View,{view:'list'}>) {
   return <>
-    <Box component="nav" aria-label="状態で絞り込む" sx={flow}>
+    <Box component="nav" aria-label="状態で絞り込む" sx={{...flow,'& a':{px:1.5,minHeight:44},'& a[aria-current=page]':{
+      bgcolor:'var(--sl-selected)',color:'var(--sl-on-selected)',
+    }}}>
       <Button href="/health" aria-current={selected===null?'page':undefined}
         variant={selected===null?'contained':'outlined'}>すべて</Button>
       {filters.map(([value,label])=><Button key={value} href={'/health?status='+value}
         aria-current={selected===value?'page':undefined} variant={selected===value?'contained':'outlined'}>{label}</Button>)}
     </Box>
     {!page.items.length && <Typography role="status">該当するリンクはありません。</Typography>}
-    {page.items.map(item=><Stack key={item.linkId} component="article" direction={{xs:'column',sm:'row'}}
-      sx={{...rowStyle,justifyContent:'space-between',alignItems:{sm:'center'}}}>
+    {page.items.map(item=><Stack key={item.linkId} component="article" direction="row"
+      sx={{...rowStyle,justifyContent:'space-between',alignItems:'center'}}>
       <Summary item={item} />
       <Button href={'/links/'+item.linkId+'/health'} sx={{flexShrink:0}}
         aria-label={item.domain+'/'+item.slug+' の確認履歴'}>確認履歴</Button>
@@ -94,13 +96,13 @@ export default function HealthPage() {
     } finally {busy.current=false;setSending(false);}
   }
 
-  return <Container component="main" maxWidth="md" sx={{py:{xs:3,sm:6},display:'grid',gap:2,gridTemplateColumns:'minmax(0,1fr)'}}>
+  return <Container component="main" maxWidth="md" sx={{py:3,display:'grid',gap:2,gridTemplateColumns:'minmax(0,1fr)'}}>
     <Box sx={{...flow,justifyContent:'space-between'}}>
       <Typography component="h1" variant="h4">{detail?'確認履歴':'リンクの状態'}</Typography>
       {detail && <Button href="/health">状態一覧へ</Button>}
     </Box>
-    <Typography color="text.secondary">
-      既定の転送先を確認します。403 や認証画面は判断保留です。結果によって公開を停止することはありません。
+    <Typography variant="body2" color="text.secondary">
+      既定の転送先を確認します。403 や認証画面は判断保留とし、確認結果で公開を自動停止することはありません。
     </Typography>
     {ack && <Typography role="status">{ack}</Typography>}
     {error ? <Box sx={flow}><Typography role="alert">{error}</Typography><Button onClick={reload}>再試行</Button></Box>

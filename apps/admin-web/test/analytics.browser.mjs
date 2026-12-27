@@ -1,3 +1,4 @@
+import { manage, button as uiButton } from './ui.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -66,18 +67,22 @@ test('local HTTPS analytics through a signed session, isolated D1s and desktop/m
         contentType:file.fileName.endsWith('.html')?'text/html':file.fileName.endsWith('.css')?'text/css':'text/javascript'});
     });
     const page=await context.newPage();
+    // Match the fixture's JST day even if the run crosses midnight.
+    await page.clock.setFixedTime(new Date(date(0) + 'T12:00:00+09:00'));
     page.setDefaultTimeout(7000);
     const button=name=>page.getByRole('button',{name,exact:true});
     const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const first=calls.length;
     await page.goto(web.origin);
-    await page.getByText('https://short.test/paper',{exact:true}).waitFor();
+    await page.getByText('short.test/paper',{exact:true}).waitFor();
+    await uiButton(page, '設定').click();
     assert.equal(await page.getByRole('link',{name:'アクセス分析'}).count(),0);
+    await page.keyboard.press('Escape');
     assert.equal(calls.slice(first).some(path=>path.includes('/analytics')),false);
     files=on;
     api=disabled;
     await page.reload();
-    await page.getByRole('link',{name:'アクセス分析'}).click();
+    await manage(page, 'アクセス分析');
     await page.getByText(/分析サービスは現在利用できません/).waitFor();
     await fits();
     api=enabled;

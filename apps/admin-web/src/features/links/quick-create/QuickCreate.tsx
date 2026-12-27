@@ -1,22 +1,18 @@
 import { markCreateReview } from './review.ts';
 import { PasswordField, takePassword } from '../password/PasswordField.tsx';
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { ShortUrlQr } from '../qr/ShortUrlQr.tsx';
-import Checkbox from '@mui/material/Checkbox';
-import FormControlLabel from '@mui/material/FormControlLabel';
+import { defaults, CreateOptions } from './CreateOptions.tsx';
+import { Icon, IconButton } from '../../../ui/Icon.tsx';
+import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
 import Alert from '@mui/material/Alert';
-import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
-import Paper from '@mui/material/Paper';
-import Stack from '@mui/material/Stack';
-import TextField from '@mui/material/TextField';
-import Typography from '@mui/material/Typography';
 import { canRetryCreate, createErrors, parseDestination, parseShortUrl, requestIntent, type CreateInput, type CreateLink } from './model.ts';
 
 const MAX_PENDING_ATTEMPTS = 20;
 type PendingAttempt = Readonly<{ input: CreateInput; firstAttemptAt: number }> | 'expired';
 
 type Props = {
+  onCreated: () => void;
   createLink?: CreateLink;
   writeClipboard?: (text: string) => Promise<void>;
 };
@@ -26,7 +22,7 @@ type State =
   | { kind: 'submitting' }
   | { kind: 'error'; text: string }
   | { kind: 'unknown' }
-  | { kind: 'success'; shortUrl: string };
+  | { kind: 'success'; shortUrl: string; summary: string };
 
 function copyToBrowserClipboard(text: string): Promise<void> {
   if (!navigator.clipboard) return Promise.reject(new Error('Clipboard unavailable'));
@@ -42,13 +38,15 @@ function subscribeToNetwork(update: () => void) {
   };
 }
 
-export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboard }: Props) {
+export function QuickCreate({ createLink, onCreated, writeClipboard = copyToBrowserClipboard }: Props) {
   const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine);
   const [value, setValue] = useState('');
-  const [protect, setProtect] = useState(false);
+  const [options, setOptions] = useState(defaults);
+  const [configuring, setConfiguring] = useState(false);
+  const [qr, setQr] = useState(false);
+  const { title, slug, oneUse, protect } = options;
   const [invalidPassword, setInvalidPassword] = useState(false);
   const passwordInput = useRef<HTMLInputElement>(null);
-  const [oneUse, setOneUse] = useState(false);
   const [fieldError, setFieldError] = useState('');
   const [state, setState] = useState<State>({ kind: 'idle' });
   const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
@@ -60,24 +58,24 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
   const copyButton = useRef<HTMLButtonElement>(null);
 
   const parsedDestination = parseDestination(value);
-  const intentKey = JSON.stringify([parsedDestination, oneUse, protect]);
+  const intentKey = JSON.stringify([parsedDestination, oneUse, protect, title, slug]);
   const attempt = pending.current.get(intentKey);
   const expired = attempt === 'expired';
 
+  const form = useRef<HTMLFormElement>(null);
+  const focusCopy = useRef(false);
   useEffect(() => {
-    if (state.kind === 'success') copyButton.current?.focus();
+    if (state.kind === 'success' && focusCopy.current) copyButton.current?.focus();
   }, [state.kind]);
 
   function startAnother() {
     if (copying.current) return;
     setCopyState('idle');
     setValue('');
-    setOneUse(false);
-    setProtect(false);
+    setOptions(defaults);
     setInvalidPassword(false);
     setFieldError('');
     setState({ kind: 'idle' });
-    // Focus after the newly rendered input exists.
     requestAnimationFrame(() => input.current?.focus());
   }
 
@@ -113,15 +111,20 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
     setFieldError('');
     setState({ kind: 'submitting' });
     try {
-      const intent = requestIntent(destinationUrl, prior?.input ?? null, () => crypto.randomUUID(), oneUse);
+      const intent = requestIntent(destinationUrl, prior?.input ?? null, () => crypto.randomUUID(), oneUse, title, slug);
       if (!prior) pending.current.set(intentKey, { input: intent, firstAttemptAt: now });
       markCreateReview(true);
       const result = await createLink(password === null ? { ...intent } : { ...intent, password });
       if (result.kind === 'created') {
         const shortUrl = parseShortUrl(result.shortUrl);
-        if (shortUrl) {
+        if (shortUrl && (!slug || new URL(shortUrl).pathname === '/' + slug)) {
           pending.current.delete(intentKey);
-          setState({ kind: 'success', shortUrl });
+          focusCopy.current = form.current?.contains(document.activeElement) || document.activeElement === document.body;
+          setState({ kind: 'success', shortUrl, summary: (oneUse ? '（1回限定）' : '') + (protect ? '（パスワード保護）' : '') });
+          setOptions(defaults);
+          setValue('');
+          setInvalidPassword(false);
+          onCreated();
           return;
         }
       } else if (result.kind === 'rejected') {
@@ -155,91 +158,76 @@ export function QuickCreate({ createLink, writeClipboard = copyToBrowserClipboar
     }
   }
 
-  return (
-    <Paper component="section" aria-labelledby="quick-create-title" elevation={0}
-      sx={{ p: { xs: 2.5, sm: 4 }, border: 1, borderColor: 'divider', borderRadius: 5 }}>
-      <Typography id="quick-create-title" component="h1" variant="h4" sx={{ mb: 1 }}>
-        リンクを短縮
-      </Typography>
-      <Typography color="text.secondary" sx={{ mb: 3 }}>
-        リンク先を貼り付けて、共有しやすい短縮URLを作ります。
-      </Typography>
-      {!createLink && (
-        <Alert severity="info" sx={{ mb: 2 }}>
-          管理APIは未接続です。この画面では実際の短縮URLを発行できません。
-        </Alert>
-      )}
-      {state.kind !== 'success' ? (
-        <Stack component="form" onSubmit={submit} noValidate spacing={2}
-          aria-busy={state.kind === 'submitting'} aria-label="短縮リンクの作成">
-          <TextField id="quick-destination" label="リンク先URL" type="url" fullWidth
-            placeholder="https://example.test/article" value={value} required inputRef={input}
-            disabled={!createLink} error={Boolean(fieldError)}
-            helperText={fieldError || '短縮名は自動で選ばれます。'}
+  const busy = state.kind === 'submitting';
+  const summary = [title, slug && '/' + slug, oneUse && '1回限定', protect && 'パスワード保護'].filter(Boolean).join(' ・ ');
+  return <section className="sl-create" aria-label="リンクを短縮">
+    {!createLink && <Alert severity="info">管理APIは未接続です。この画面では実際の短縮URLを発行できません。</Alert>}
+    <form ref={form} onSubmit={submit} noValidate aria-busy={busy} aria-label="短縮リンクの作成">
+      <div className={'sl-create-line' + (attempt ? ' retry' : '')}>
+        <div className="sl-url-field">
+          <Icon name="link" />
+          <input id="quick-destination" aria-label="リンク先URL" type="url" ref={input} required
+            autoCapitalize="none" spellCheck={false} autoComplete="off" inputMode="url" enterKeyHint="go"
+            placeholder="URLを貼り付け" value={value} readOnly={busy || copyState === 'copying'}
+            disabled={!createLink} aria-invalid={!!fieldError} aria-describedby={fieldError ? 'create-error' : undefined}
             onChange={event => {
               setValue(event.target.value);
               setFieldError('');
-              if (state.kind === 'error' || state.kind === 'unknown') setState({ kind: 'idle' });
-            }}
-            slotProps={{ input: { readOnly: state.kind === 'submitting' }, htmlInput: {
-              autoCapitalize: 'none', spellCheck: false, autoComplete: 'off', inputMode: 'url',
-            } }} />
-          {import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' &&
-            <FormControlLabel label="1回限定で作成（転送前に確認画面を表示）"
-              control={<Checkbox checked={oneUse} disabled={!createLink || state.kind === 'submitting'}
-                onChange={event => { setOneUse(event.target.checked); setState({ kind: 'idle' }); }} />} />}
-          {import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_PASSWORD_PROTECTION_ENABLED === 'true' &&
-            <FormControlLabel label="パスワードで保護して作成"
-              control={<Checkbox checked={protect} disabled={!createLink || state.kind === 'submitting'}
-                onChange={event => { setProtect(event.target.checked); setInvalidPassword(false); setState({ kind: 'idle' }); }} />} />}
-          {protect && !expired && <>
-            <PasswordField input={passwordInput} invalid={invalidPassword} clearError={() => setInvalidPassword(false)}
-              disabled={!createLink || state.kind === 'submitting'} />
-            <Typography variant="body2">短縮URLのみを保護します。転送先への直接アクセスは保護できません。</Typography>
-            {attempt && state.kind !== 'submitting' &&
-              <Typography role="status">前回と同じパスワードを再入力して再試行してください。</Typography>}
-          </>}
-          {expired && <Alert severity="warning">
-            再試行期限を過ぎました。重複発行を防ぐため、再送していません。リンク一覧でリンク先URLを検索し、登録状況を確認してください。
-          </Alert>}
-          {(state.kind === 'unknown' || state.kind === 'error') && (
-            <Alert severity="error">{state.kind === 'unknown' ? createErrors.unknown : state.text}</Alert>
-          )}
-          {createLink && !online && !expired && (
-            <Alert severity="warning" role="status">
-              オフラインです。接続が戻ったら、作成ボタンを押してください。自動送信はしません。
-            </Alert>
-          )}
-          <Button type="submit" variant="contained" disabled={!createLink || !online || expired || state.kind === 'submitting'}
-            sx={{ alignSelf: { xs: 'stretch', sm: 'start' } }}>
-            {state.kind === 'submitting' ? '作成中…' : expired ? '再試行期限切れ' : attempt
-              ? '同じ操作を再試行' : '短縮する'}
-          </Button>
-        </Stack>
-      ) : (
-        <Stack spacing={2} aria-label="短縮リンクの結果">
-          <Typography role="status" sx={{ fontWeight: 650 }}>短縮URLを作成しました{oneUse && '（1回限定）'}{protect && '（パスワード保護）'}</Typography>
-          <TextField id="shortened-url" label="短縮URL" value={state.shortUrl} fullWidth inputRef={output}
-            onFocus={event => event.target.select()}
-            slotProps={{
-              input: { readOnly: true },
-              htmlInput: { autoComplete: 'off', style: { fontFamily: 'monospace', fontSize: '1rem' } },
+              setCopyState('idle');
+              setState({ kind: 'idle' });
             }} />
-          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-            <Button ref={copyButton} variant="contained" onClick={copy} disabled={copyState === 'copying'}>
-              URLをコピー
-            </Button>
-            <Button onClick={startAnother} disabled={copyState === 'copying'}>別のリンクを作る</Button>
-          </Stack>
-          <Box aria-live="polite">
-            {copyState === 'copied' && <Typography>コピーしました。</Typography>}
-            {copyState === 'failed' && <Alert severity="warning">
-              自動でコピーできませんでした。選択したURLを手動でコピーしてください。
-            </Alert>}
-          </Box>
-          <ShortUrlQr shortUrl={state.shortUrl} />
-        </Stack>
-      )}
-    </Paper>
-  );
+          {createLink && <IconButton icon="tune" label="作成オプション" aria-haspopup="dialog"
+            disabled={busy || copyState === 'copying'} className={summary ? 'sl-accent' : ''}
+            onClick={() => setConfiguring(true)} />}
+        </div>
+        <Button type="submit" variant="contained" disabled={!createLink || !online || expired || busy || copyState === 'copying'}
+          onClick={event => { if (state.kind === 'success') { event.preventDefault(); input.current?.focus(); } }}>
+          {busy ? '作成中…' : expired ? '再試行期限切れ' : attempt ? '同じ操作を再試行' : '短縮する'}
+        </Button>
+      </div>
+      {summary && <button type="button" className="sl-summary" onClick={() => setConfiguring(true)} disabled={busy}>
+        <span>{summary}</span><Icon name="edit" size={16} />
+      </button>}
+      {fieldError && <p id="create-error" role="alert">{fieldError}</p>}
+      {protect && !expired && <div className="sl-password">
+        <PasswordField input={passwordInput} invalid={invalidPassword} clearError={() => setInvalidPassword(false)}
+          disabled={busy} />
+        <p>短縮URLのみを保護します。転送先への直接アクセスは保護できません。</p>
+        {attempt && !busy && <p role="status">前回と同じパスワードを再入力して再試行してください。</p>}
+      </div>}
+      {expired && <Alert severity="warning">
+        再試行期限を過ぎました。重複発行を防ぐため、再送していません。リンク一覧でリンク先URLを検索し、登録状況を確認してください。
+      </Alert>}
+      {(state.kind === 'unknown' || state.kind === 'error') &&
+        <Alert severity="error">{state.kind === 'unknown' ? createErrors.unknown : state.text}</Alert>}
+      {createLink && !online && !expired && <Alert severity="warning" role="status">
+        オフラインです。接続が戻ったら、短縮するボタンを押してください。自動送信はしません。
+      </Alert>}
+    </form>
+    {configuring && <CreateOptions value={options} close={() => setConfiguring(false)} apply={next => {
+      setConfiguring(false);
+      setOptions(next);
+      if (JSON.stringify(next) !== JSON.stringify(options)) {
+        setInvalidPassword(false);
+        setState({ kind: 'idle' });
+      }
+    }} />}
+    {state.kind === 'success' && <div className="sl-created">
+      <div role="status"><Icon name="check" size={18} />短縮URLを作成しました{state.summary}</div>
+      <input readOnly ref={output} aria-label="短縮URL" value={state.shortUrl} autoComplete="off" dir="ltr"
+        onFocus={event => event.target.select()} />
+      <div className="sl-created-actions">
+        <Button ref={copyButton} variant="outlined" startIcon={<Icon name="copy" size={18} />}
+          onClick={copy} disabled={copyState === 'copying'}>URLをコピー</Button>
+        <Button variant="outlined" startIcon={<Icon name="qr" size={18} />} aria-label="QRコードを表示"
+          onClick={() => setQr(true)}>QRコード</Button>
+        <IconButton label="別のリンクを作る" icon="close" onClick={startAnother} disabled={copyState === 'copying'} />
+      </div>
+      {copyState === 'copied' && <span role="status">コピーしました。</span>}
+      {copyState === 'failed' && <Alert severity="warning">
+        自動でコピーできませんでした。選択したURLを手動でコピーしてください。
+      </Alert>}
+      {qr && <LinkQrDialog shortUrl={state.shortUrl} close={() => setQr(false)} />}
+    </div>}
+  </section>;
 }

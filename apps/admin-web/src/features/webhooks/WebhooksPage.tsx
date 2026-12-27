@@ -8,7 +8,7 @@ import { Editor, type Edit } from './Editor.tsx';
 import { load, apply, HookProblem, root, eventNames, failures, states, type Change } from './model.ts';
 
 const row={display:'flex',flexWrap:'wrap',alignItems:'center',gap:1};
-const panel={gap:1,p:2,minWidth:0,overflowWrap:'anywhere',bgcolor:'background.paper',border:1,borderColor:'divider',borderRadius:3};
+const panel={gap:0.75,pt:2,minWidth:0,overflowWrap:'anywhere',borderTop:1,borderColor:'divider'};
 const time=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'medium'});
 type Pending={change:Change;key:string};
 type View=Awaited<ReturnType<typeof load>>;
@@ -53,9 +53,9 @@ export default function WebhooksPage() {
       setError(cause instanceof HookProblem?cause.message:'受付結果を確認できません。同じ依頼を再送できます。');
     } finally {busy.current=false;setLoading(false);}
   }
-  return <Container component="main" maxWidth="md" sx={{display:'grid',gap:2,py:{xs:3,sm:6},gridTemplateColumns:'minmax(0,1fr)'}}>
+  return <Container component="main" maxWidth="md" sx={{display:'grid',gap:2,py:3,gridTemplateColumns:'minmax(0,1fr)'}}>
     <Typography component="h1" variant="h4">Webhook</Typography>
-    <Typography color="text.secondary">外部送信は停止中です。検証用の配信結果だけを表示します。クリックと転送先 URL は通知に含めません。</Typography>
+    <Typography variant="body2" color="text.secondary">外部送信は停止中です。検証用の配信結果だけを表示します。クリックと転送先 URL は通知に含めません。</Typography>
     {message && <Typography role="status">{message}</Typography>}
     {error && <Box sx={row}>
       <Typography role="alert">{error}</Typography>

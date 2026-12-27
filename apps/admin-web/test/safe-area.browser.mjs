@@ -1,3 +1,4 @@
+import { button, openLink, openTool, rowCommand } from './ui.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -155,15 +156,61 @@ test('same-origin admin safe areas preserve document scroll and portal dialogs',
     assert.ok(banner.x + banner.width <= 844 - landscape.right + 1);
   });
 
+  await t.test('a smaller visual viewport keeps the focused field and action visible together', async sub => {
+    const page = await open(sub, { ...devices['iPhone 13'], viewport: { width: 320, height: 640 } });
+    await setInsets(page, portrait);
+    // Simulate a panned visual viewport above a software keyboard. This does
+    // not emulate an iOS keyboard or change the underlying layout viewport.
+    async function resize(height, offsetTop = 0) {
+      await page.evaluate(([height, offsetTop]) => {
+        Object.defineProperties(visualViewport, {
+          height: { value: height, configurable: true },
+          offsetTop: { value: offsetTop, configurable: true },
+        });
+        visualViewport.dispatchEvent(new Event('resize'));
+        return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      }, [height, offsetTop]);
+    }
+    async function fits(input, action, top, bottom) {
+      const field = await input.boundingBox();
+      const submit = await action.boundingBox();
+      assert.ok(field.y >= top - 1, 'field below the upper inset');
+      assert.ok(field.y + field.height <= submit.y, 'focused field above actions');
+      assert.ok(submit.y + submit.height <= bottom + 1, 'action above the keyboard');
+      assert.ok(await input.evaluate(el => document.activeElement === el));
+    }
+    await button(page, '作成オプション').tap();
+    const slug = page.getByLabel('短縮名', { exact: true });
+    await slug.fill('example');
+    await resize(310, 24);
+    await fits(slug, button(page, '適用'), portrait.top, 334);
+    await resize(640);
+    await page.keyboard.press('Escape');
+    const editor = await openLink(page, page.getByRole('listitem'));
+    const destination = editor.getByLabel('リンク先URL');
+    const save = button(editor, '保存');
+    await destination.fill('https://example.test/path/to/updated');
+    await resize(370, 24);
+    await fits(destination, save, portrait.top, 394);
+    await resize(640);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await setInsets(page, landscape);
+    await resize(226);
+    await fits(destination, save, 0, 226);
+    assert.equal(await destination.inputValue(), 'https://example.test/path/to/updated');
+    await resize(390);
+    await visibleInside(page, editor, landscape);
+  });
+
   await t.test('fullscreen alias dialog and usual QR dialog are inset exactly once outside the body', async sub => {
     const page = await open(sub, { ...devices['iPhone 13'], viewport: {width:390,height:650} });
     const all = {top:47,right:12,bottom:34,left:10};
     await setInsets(page, all);
-    await page.getByRole('button', { name: 'https://short.test/one の別名URLを管理' }).click();
-    const alias = page.getByRole('dialog');
+    await openTool(page, page.getByRole('listitem'), 'https://short.test/one の別名URLを管理');
+    const alias = page.getByRole('dialog', {name:/別名URL/});
     await alias.waitFor();
     await alias.locator('xpath=ancestor::*[contains(@class,"MuiDialog-container")]').waitFor();
-    assert.deepEqual(await paddings(page.locator('.MuiDialog-container')), all);
+    assert.deepEqual(await paddings(alias.locator('xpath=ancestor::*[contains(@class,"MuiDialog-container")]')), all);
     assert.match(await alias.getAttribute('class'), /MuiDialog-paperFullScreen/);
     await visibleInside(page, alias, all);
     const aliasBox = await alias.boundingBox();
@@ -173,12 +220,14 @@ test('same-origin admin safe areas preserve document scroll and portal dialogs',
     }
     await alias.getByRole('button',{name:/^閉じる$|一覧を再取得/}).click();
     await alias.waitFor({state:'hidden'});
+    // This fixture denies the alias read. Closing that error refreshes the list.
+    await page.getByRole('listitem').waitFor();
     await setInsets(page, landscape);
     await page.setViewportSize({width:844,height:390});
-    await page.getByRole('button', { name: 'https://short.test/one のQRコード' }).click();
+    await rowCommand(page, page.getByRole('listitem'), 'QRコード');
     const qr = page.getByRole('dialog', {name:'QRコード'});
     await qr.waitFor();
-    assert.deepEqual(await paddings(page.locator('.MuiDialog-container')), landscape);
+    assert.deepEqual(await paddings(qr.locator('xpath=ancestor::*[contains(@class,"MuiDialog-container")]')), landscape);
     await visibleInside(page, qr, landscape);
     await qr.getByRole('button',{name:'閉じる',exact:true}).click();
     await qr.waitFor({state:'hidden'});
