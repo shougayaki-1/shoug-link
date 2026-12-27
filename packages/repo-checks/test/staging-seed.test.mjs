@@ -151,3 +151,23 @@ test('local D1 metadata survives seeding but an unexpected table or layout still
   assert.equal(verified(), 1);
   assert.equal(db.prepare('SELECT hex(value) AS v FROM _cf_METADATA WHERE key=1').get().v, 'CAFE');
 });
+
+test('only the known hosted D1 metadata layout permits a seed', t => {
+  const {db, apply, verified, counts} = open(t);
+  db.exec('CREATE TABLE _cf_KV (key TEXT PRIMARY KEY, value BLOB, extra TEXT) WITHOUT ROWID');
+  assert.throws(apply, /NOT NULL/);
+  assert.deepEqual(counts(), [0, 0, 0]);
+  db.exec(`DROP TABLE _cf_KV;
+    CREATE TABLE _cf_KV (
+        key TEXT PRIMARY KEY,
+        value BLOB
+      ) WITHOUT ROWID;
+    INSERT INTO _cf_KV VALUES ('fixture', x'CAFE');
+    CREATE TRIGGER unexpected AFTER INSERT ON _cf_KV BEGIN SELECT 1; END`);
+  assert.throws(apply, /NOT NULL/);
+  assert.deepEqual(counts(), [0, 0, 0]);
+  db.exec('DROP TRIGGER unexpected');
+  apply();
+  assert.equal(verified(), 1);
+  assert.equal(db.prepare('SELECT hex(value) AS v FROM _cf_KV').get().v, 'CAFE');
+});

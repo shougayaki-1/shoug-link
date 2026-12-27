@@ -4,8 +4,26 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 
 const schema = `SELECT type,name,tbl_name,sql FROM sqlite_schema
-  WHERE name NOT GLOB 'sqlite_*' AND tbl_name NOT IN ('_cf_METADATA','d1_migrations')
+  WHERE name NOT GLOB 'sqlite_*' AND NOT (type='table' AND name='d1_migrations')
   ORDER BY type,name`;
+
+// Platform tables may differ between the source and an offline restore.
+// Exclude only exact definitions. An attached trigger or index still counts.
+const platformTables = new Map([
+  ['_cf_METADATA', `CREATE TABLE _cf_METADATA (
+        key INTEGER PRIMARY KEY,
+        value BLOB
+      )`],
+  ['_cf_KV', `CREATE TABLE _cf_KV (
+        key TEXT PRIMARY KEY,
+        value BLOB
+      ) WITHOUT ROWID`],
+]);
+
+function coreSchema(db) {
+  return db.prepare(schema).all().filter(row =>
+    row.type !== 'table' || platformTables.get(row.name) !== row.sql);
+}
 
 function openSnapshot(path) {
   const db = new DatabaseSync(path, { readOnly: true });
@@ -41,11 +59,11 @@ function compare([source, restored, ...extra]) {
     for (const file of readdirSync(root).filter(f => f.endsWith('.sql')).sort()) {
       reference.exec(readFileSync(new URL(file, root), 'utf8'));
     }
-    const expected = reference.prepare(schema).all();
+    const expected = coreSchema(reference);
     for (const path of [source, restored]) {
       const db = openSnapshot(path);
       snapshots.push(db);
-      if (!isDeepStrictEqual(db.prepare(schema).all(), expected)) return 'schema mismatch';
+      if (!isDeepStrictEqual(coreSchema(db), expected)) return 'schema mismatch';
       if (db.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok' ||
           db.prepare('PRAGMA foreign_key_check').get()) return 'integrity failure';
     }
