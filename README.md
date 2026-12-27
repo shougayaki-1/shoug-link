@@ -17,15 +17,28 @@ pnpm check
 steps separately: `pnpm typecheck`, `pnpm build`, then `pnpm test`.
 New TypeScript packages go in `apps/*`, `packages/*` or `clients/*`;
 add their build/check scripts when they contain real code. Native clients
-may use a separate toolchain. The first package is repository tooling,
-not a runnable link service. No Cloudflare account, credentials, or deploy
-steps are needed for these checks.
+may use a separate toolchain. The workspace contains Admin, Redirect,
+Jobs and MCP Workers, the management UI, shared packages and clients.
+The checks use synthetic fixtures and require no Cloudflare account.
+
+Run the signed management and redirect flows in Chromium on a clean
+checkout after the checks above. Install Chromium if necessary.
+
+```sh
+pnpm --filter @shoug-link/admin-web exec playwright install chromium
+pnpm --filter @shoug-link/admin-web test:browser
+pnpm build:evidence
+```
+
+See the [PR inventory and acceptance record](docs/verification/integrated-prs.md)
+for dependencies, test scope, rollout constraints and pending owner decisions.
 
 Design baseline: `docs/MASTER_SPEC.md`, `docs/ADR_INDEX.md`, `docs/IMPLEMENTATION_PLAN.md`. Follow `AGENTS.md`. Start with SL-001–003; no production deployment until release gates are verified.
 
 License: MIT.
 
-Status: planning / bootstrap; not yet deployed.
+Status: integration candidate. Production release, live Access/OAuth
+acceptance and hosted D1 recovery remain pending. Keep gated features off.
 
 ## Detailed design
 

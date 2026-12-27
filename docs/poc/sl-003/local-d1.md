@@ -28,4 +28,3 @@ Macの隔離作業環境で、リポジトリのルートから次を実行す�
 上表は初回合格試行の値。再現性確認でも100並行10成功／90非消費、同サイズ・同内容のSQLと復元値を確認した。ミリ秒数はこの端末での計測で、ホストされたWorkerのCPU時間、実サービスの応答時間・過負荷、D1の本番請求額、アカウントの残り枠ではない。合成seedだけでもローカルで8万行相当になったため、将来のホスト検証で無料の日次書き込み枠を実アカウント使用量と照合してから負荷試験を行う。
 
 ホストされたD1の行数や待ち時間、Time Travel、外部証跡との復旧照合、RPO/RTOは未確認。データを戻せたことだけで運用復旧としない。既存の[#3](https://github.com/shougayaki-1/shoug-link/issues/3)で範囲を分ける。[D1のローカル開発](https://developers.cloudflare.com/d1/best-practices/local-development/)／[Usageと料金](https://developers.cloudflare.com/d1/platform/pricing/)／[Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)。
-

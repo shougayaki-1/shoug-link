@@ -29,4 +29,3 @@
 - #1のworkspace、Node・pnpm固定、CIの用意に合わせる。fixtureは製品のWorker/本番migrationsに入れない。
 - [MiniflareのD1 API](https://developers.cloudflare.com/workers/testing/miniflare/storage/d1/) でローカル一時DBのみ。Cloudflareログイン、remote binding、デプロイ、実ID、課金なし。今回のPRにMiniflare本体・実行スクリプトは含まない。隔離環境から公開レジストリへの名前解決ができず、導入・実行はしていない。ランタイムが揃ったら、準備済みSQLの本物のローカル `D1Database.batch`、競合、メタ値、別DB照合を試験する。
 - 100並行での受入はSQLite版でのみ確認済み。D1ローカルとDev/Staging上の実サービス、バックアップ完全性・運用負荷、実稼働制限機能は未検証。#3は開いたまま、重複/ゼロ更新/復旧結果は #4, #10, #11, #21 の設計入力にする。
-

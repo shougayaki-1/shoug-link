@@ -130,4 +130,3 @@ SCRIPT
   /usr/bin/env -i PATH="$node_dir:/usr/bin:/bin" HOME="$d/home" TMPDIR="$d/tmp" XDG_STATE_HOME="$d/cache" XDG_CONFIG_HOME="$d/cache" XDG_CACHE_HOME="$d/cache" \
     WRANGLER_SEND_METRICS=false CLOUDFLARE_CF_FETCH_ENABLED=false CI=true \
   /bin/sh "$d/restore.sh" "$d" "$node_bin" "$wrangler_js" "$wrangler_root"
-

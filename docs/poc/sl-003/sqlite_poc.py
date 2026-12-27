@@ -164,4 +164,3 @@ def run(path):
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="sl003-fixture-") as temp:
         run(Path(temp)/"synthetic.sqlite")
-
