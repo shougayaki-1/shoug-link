@@ -131,3 +131,23 @@ test('reject invalid or out-of-scope inputs without binding or echoing identifie
       {message: 'Invalid Staging seed'});
   }
 });
+
+test('local D1 metadata survives seeding but an unexpected table or layout still blocks it', t => {
+  const {db, apply, verified, counts} = open(t);
+  db.exec('CREATE TABLE _cf_METADATA (key INTEGER PRIMARY KEY, value BLOB, extra TEXT)');
+  assert.throws(apply, /NOT NULL/);
+  assert.deepEqual(counts(), [0, 0, 0]);
+  db.exec(`DROP TABLE _cf_METADATA;
+    CREATE TABLE _cf_METADATA (
+        key INTEGER PRIMARY KEY,
+        value BLOB
+      );
+    INSERT INTO _cf_METADATA VALUES (1, x'CAFE');
+    CREATE TABLE _cf_METADATA_extra (id INTEGER)`);
+  assert.throws(apply, /NOT NULL/);
+  assert.deepEqual(counts(), [0, 0, 0]);
+  db.exec('DROP TABLE _cf_METADATA_extra');
+  apply();
+  assert.equal(verified(), 1);
+  assert.equal(db.prepare('SELECT hex(value) AS v FROM _cf_METADATA WHERE key=1').get().v, 'CAFE');
+});
