@@ -1,0 +1,39 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.55 system-ui, sans-serif;
+  --line: light-dark(#acbac4,#66727a);
+  --accent: light-dark(#075d62,#89dfdc);
+  --muted: light-dark(#44535e,#c5d0d7);
+  --surface: light-dark(#f0f6f7,#1a2c30);
+}
+* { box-sizing:border-box; }
+body { margin:0; width:380px; max-width:100vw; color:CanvasText; background:Canvas; }
+main { padding:16px; }
+header, nav, .row { display:flex; align-items:center; gap:8px; }
+header { margin-bottom:16px; }
+strong { font-size:18px; }
+h1 { font-size:16px; }
+small, p { color:var(--muted); font-size:13px; }
+p { margin:6px 0; }
+nav { border-bottom:1px solid var(--line); margin-bottom:12px; gap:0; }
+nav button { flex:1; border:0; border-radius:0; background:none; }
+nav [aria-pressed=true] { color:var(--accent); box-shadow:inset 0 -3px; font-weight:700; }
+button,input,textarea { font:inherit; border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+input,textarea { display:block; width:100%; min-width:0; }
+textarea { resize:vertical; overflow-wrap:anywhere; }
+label { display:block; margin:12px 0 5px; font-weight:600; }
+button { cursor:pointer; color:CanvasText; background:var(--surface); white-space:nowrap; min-height:38px; }
+button:disabled { cursor:default; opacity:.58; }
+button:enabled:hover { text-decoration:underline; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+.session { margin-left:auto; }
+.main { background:var(--accent); color:Canvas; border-color:var(--accent); font-weight:bold; }
+form > button { width:100%; margin:16px 0 0; }
+.warning,section { background:var(--surface); padding:10px; border-radius:10px; margin:12px 0; }
+section { display:grid; gap:6px; overflow-wrap:anywhere; }
+.url { color:var(--accent); font-weight:600; user-select:all; }
+.qr { width:190px; max-width:100%; margin:0 auto; }
+[role=status]:empty { display:none; }
+[role=status] { color:var(--accent); padding:6px 0; }
+[role=alert] { color:light-dark(#962b21,#ffaea3); }
+@media (max-width:340px) { main { padding:10px; } nav button { padding:8px 4px; } }

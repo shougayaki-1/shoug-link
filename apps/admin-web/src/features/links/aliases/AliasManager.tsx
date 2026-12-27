@@ -1,0 +1,217 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import Alert from '@mui/material/Alert';
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import Dialog from '@mui/material/Dialog';
+import DialogActions from '@mui/material/DialogActions';
+import DialogContent from '@mui/material/DialogContent';
+import DialogTitle from '@mui/material/DialogTitle';
+import Stack from '@mui/material/Stack';
+import TextField from '@mui/material/TextField';
+import Typography from '@mui/material/Typography';
+import useMediaQuery from '@mui/material/useMediaQuery';
+import {createAliasInput,type LinkAlias} from '@shoug-link/admin-contract/links';
+import type {ListItem} from '../list/model.ts';
+import {AliasFailure,changeAlias,loadAliases,notices,type AliasAction,type AliasData} from './requests.ts';
+
+type Props={item:ListItem;badge:ReactNode;reload:()=>void};
+type Existing=Extract<AliasAction,{alias:LinkAlias}>;
+type Attempt={action:AliasAction;key:string};
+const names={create:'追加',pause:'停止',resume:'再開',retire:'削除'};
+const urlStyle={fontFamily:'monospace',overflowWrap:'anywhere',userSelect:'all'} as const;
+const actionUrl=(action:AliasAction)=>action.kind==='create'
+  ? 'https://'+action.domain.hostname+'/'+action.slug : action.alias.shortUrl;
+
+function AliasRow({alias,available,disabled,choose}:{
+  alias:LinkAlias;available:boolean;disabled:boolean;choose:(action:Existing)=>void;
+}) {
+  const text=useRef<HTMLParagraphElement>(null);
+  const [status,setStatus]=useState('');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(alias.shortUrl);
+      setStatus('コピーしました。');
+    } catch {
+      if (text.current) window.getSelection()?.selectAllChildren(text.current);
+      setStatus('別名URLを選択してコピーしてください。');
+    }
+  }
+  return <Box role="group" aria-label={alias.shortUrl} sx={{borderTop:1,borderColor:'divider',py:1.5}}>
+    <Typography color="text.secondary" variant="body2">
+      {alias.enabled?'別名の設定は有効':'別名は停止中'}{!available && ' ・ ドメイン利用不可'}
+    </Typography>
+    <Typography ref={text} dir="ltr" sx={urlStyle}>{alias.shortUrl}</Typography>
+    <Stack direction="row" sx={{flexWrap:'wrap',gap:0.5,mt:0.5,'& button':{px:1.5}}}>
+      <Button variant="outlined" onClick={copy}>コピー</Button>
+      <Button disabled={disabled || (!alias.enabled && !available)}
+        onClick={()=>choose({kind:alias.enabled?'pause':'resume',alias})}>{alias.enabled?'停止':'再開'}</Button>
+      <Button color="error" disabled={disabled} onClick={()=>choose({kind:'retire',alias})}>削除</Button>
+    </Stack>
+    {status && <Typography role="status" variant="body2">{status}</Typography>}
+  </Box>;
+}
+
+function ManagerDialog({item,badge,reload,close}:Props & {close:()=>void}) {
+  const small=useMediaQuery('(max-width:599px)');
+  const title=useId();
+  const [attempt,retry]=useState(0);
+  const [data,setData]=useState<AliasData>();
+  const [error,setError]=useState<keyof typeof notices>();
+  const [saved,setSaved]=useState('');
+  const [domainId,setDomainId]=useState('');
+  const [slug,setSlug]=useState('');
+  const [confirm,setConfirm]=useState<Existing>();
+  const [pending,setPending]=useState<Attempt>();
+  const [conflict,setConflict]=useState<{revision:number;action?:AliasAction}>();
+  const [busy,setBusy]=useState(false);
+  const sending=useRef(false);
+  const dirty=useRef(false);
+  useEffect(()=>{
+    const controller=new AbortController();
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+    setData(undefined);
+    setError(undefined);
+    loadAliases(item.id,signal).then(result=>{
+      if (controller.signal.aborted) return;
+      if (result.revision!==item.revision || result.etag!==item.etag) {
+        setConflict(previous=>previous??{revision:item.revision});
+      }
+      setData(result);
+      setDomainId(result.domains.find(d=>d.isDefault)?.id??result.domains[0]?.id??'');
+    }).catch(reason=>{
+      if (!controller.signal.aborted) setError(reason instanceof AliasFailure?reason.reason:'load');
+    });
+    return ()=>controller.abort();
+  },[item.id,item.revision,item.etag,attempt]);
+
+  function dismiss() {
+    if (sending.current) return;
+    close();
+    if (dirty.current || pending || conflict || error==='denied') reload();
+  }
+  const blocked=busy || !!pending || !!conflict || error==='denied';
+  const domain=data?.domains.find(entry=>entry.id===domainId);
+  const valid=createAliasInput.shape.slug.safeParse(slug).success;
+  const create:AliasAction|undefined=domain && valid ? {kind:'create',domain,slug:slug.toLowerCase()} : undefined;
+
+  async function submit(request:Attempt) {
+    if (!data || sending.current || conflict || error==='denied') return;
+    sending.current=true;
+    setBusy(true);
+    setSaved('');
+    setError(undefined);
+    const {action,key}=request;
+    try {
+      const result=await changeAlias(item.id,data,action,key);
+      dirty.current=true;
+      setData(result);
+      setPending(undefined);
+      setConfirm(undefined);
+      if (action.kind==='create') setSlug('');
+      setSaved('別名URLを'+names[action.kind]+'しました。');
+    } catch (reason) {
+      const code=reason instanceof AliasFailure?reason.reason:'unknown';
+      if (code==='stale') {
+        setConflict({revision:data.revision,action});
+        setPending(undefined);
+        setConfirm(undefined);
+        retry(n=>n+1);
+      } else {
+        setError(code);
+        setPending(code==='unknown'||code==='wait'?request:undefined);
+        if (code==='denied') { setConfirm(undefined);setData(undefined); }
+      }
+    } finally {
+      sending.current=false;
+      setBusy(false);
+    }
+  }
+  const send=(action:AliasAction)=>void submit({action,key:crypto.randomUUID()});
+  function choose(action?:Existing) {
+    setConfirm(action);
+    setError(undefined);
+    setSaved('');
+  }
+
+  return <Dialog open onClose={dismiss} fullScreen={small} fullWidth maxWidth="sm" aria-labelledby={title}>
+    <DialogTitle id={title}>{confirm?'別名URLの'+names[confirm.kind]:'別名URLの管理'}</DialogTitle>
+    <DialogContent dividers sx={{overflowWrap:'anywhere'}}>
+      {confirm ? <Stack spacing={2}>
+        <Typography dir="ltr" sx={urlStyle}>{confirm.alias.shortUrl}</Typography>
+        <Typography>{confirm.kind==='retire'
+          ?'この別名を削除すると元に戻せません。同じURLは今後も予約され、再利用できません。'
+          :confirm.kind==='pause'?'この別名からの転送を停止します。後から再開できます。'
+          :'この別名を再び有効にします。リンクの公開状態と期間に従って転送します。'}</Typography>
+        <Typography>主URLとほかの別名は変わりません。</Typography>
+      </Stack> : <Stack spacing={2}>
+        <Box>
+          <Stack direction="row" sx={{gap:1,alignItems:'center',mb:0.5}}>
+            <Typography variant="subtitle2">主リンク</Typography>{!conflict && badge}
+          </Stack>
+          <Typography dir="ltr" sx={urlStyle}>{item.shortUrl}</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{mt:1}}>
+            別名も同じ転送先を使います。主リンクの停止中・期間外や、ドメインが無効な場合は転送されません。
+            主リンクの履歴を復元しても、別名の設定は戻りません。
+          </Typography>
+        </Box>
+        {conflict && <Alert severity="warning">
+          {notices.stale} 操作時は第{conflict.revision}版{data?'、現在は第'+data.revision+'版':''}です。
+          {conflict.action && <Box>未反映の操作　{names[conflict.action.kind]}<Box dir="ltr" sx={urlStyle}>{actionUrl(conflict.action)}</Box></Box>}
+        </Alert>}
+        {!data && !error && <Typography role="status">ドメインと別名を読み込み中…</Typography>}
+        {data && <>
+          {!conflict && (data.domains.length>0 ? <Stack component="form" spacing={1.5}
+            sx={{bgcolor:'action.hover',p:2,borderRadius:3,minWidth:0}}
+            onSubmit={event=>{event.preventDefault();if (create && !blocked) send(create);}}>
+            <Typography component="h3" variant="subtitle1" sx={{fontWeight:700}}>別名を追加</Typography>
+            <Box component="label" sx={{display:'grid',gap:0.5,minWidth:0,fontSize:'0.875rem'}}>
+              確認済みドメイン
+              <Box component="select" disabled={blocked} value={domainId} onChange={event=>{
+                setDomainId(event.target.value);setSaved('');setError(undefined);
+              }} sx={{width:'100%',minWidth:0,minHeight:48,px:1,border:1,borderRadius:2,borderColor:'divider',
+                  color:'text.primary',bgcolor:'background.paper',font:'inherit'}}>
+                {data.domains.map(option=><option key={option.id} value={option.id}>
+                  {option.hostname}{option.isDefault?'（既定）':''}
+                </option>)}
+              </Box>
+            </Box>
+            <TextField label="短縮名" autoComplete="off" disabled={blocked} value={slug} required
+              onChange={event=>{setSlug(event.target.value);setSaved('');setError(undefined);}}
+              error={!!slug && !valid} helperText="先頭は半角英数字。英数字と - _ を64文字まで使えます。英字は小文字で保存します。"
+              slotProps={{htmlInput:{autoCapitalize:'off',spellCheck:false}}} />
+            {create && <Typography variant="body2" dir="ltr" sx={urlStyle}>{actionUrl(create)}</Typography>}
+            <Button variant="contained" type="submit" disabled={blocked||!create}>別名を追加する</Button>
+          </Stack> : <Alert severity="info">新しい別名を追加できるドメインがありません。</Alert>)}
+          <Box>
+            <Typography component="h3" variant="subtitle1" sx={{fontWeight:700}}>登録済みの別名（{data.aliases.length}件）</Typography>
+            {data.aliases.map(alias=><AliasRow key={alias.id} alias={alias} disabled={blocked} choose={choose}
+              available={data.domains.some(d=>d.id===alias.domainId && alias.shortUrl==='https://'+d.hostname+'/'+alias.slug)} />)}
+          </Box>
+        </>}
+      </Stack>}
+    </DialogContent>
+    {error && <Alert role="alert" severity="warning" sx={{overflowWrap:'anywhere'}}>{notices[error]}</Alert>}
+    {saved && <Alert role="status" severity="success">{saved}</Alert>}
+    <DialogActions sx={{flexWrap:'wrap',gap:0.5}}>
+      {confirm && !pending ? <>
+        <Button autoFocus disabled={busy} onClick={()=>choose()}>キャンセル</Button>
+        <Button variant="contained" color={confirm.kind==='resume'?'primary':'error'}
+          disabled={busy} onClick={()=>send(confirm)}>{names[confirm.kind]}する</Button>
+      </> : <>
+        <Button disabled={busy} onClick={dismiss}>
+          {conflict || pending || error==='denied'?'一覧を再取得':'閉じる'}
+        </Button>
+        {!data && error && error!=='denied' && <Button onClick={()=>retry(n=>n+1)}>再読み込み</Button>}
+        {pending && <Button variant="contained" disabled={busy} onClick={()=>void submit(pending)}>同じ操作を再試行</Button>}
+      </>}
+    </DialogActions>
+  </Dialog>;
+}
+
+export function AliasManager(props:Props) {
+  const [open,setOpen]=useState(false);
+  return <>
+    <Button aria-haspopup="dialog" aria-label={props.item.shortUrl+' の別名URLを管理'} onClick={()=>setOpen(true)}>別名URL</Button>
+    {open && <ManagerDialog {...props} close={()=>setOpen(false)} />}
+  </>;
+}

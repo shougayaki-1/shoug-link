@@ -1,0 +1,149 @@
+{
+  "schema": "shoug-link-local-mcp-rehearsal/v1",
+  "mode": "offline-normal-flow-recording",
+  "base_issue": "#2/#29",
+  "environment": "synthetic-staging",
+  "allowed_network_calls": 0,
+  "endpoint": "https://mcp-dev.link.home.test/mcp",
+  "expected_production_shape": "https://mcp.link.home.test/mcp",
+  "expected_management_shape": "https://link.home.test",
+  "metadata_fixture": "https://mcp-dev.link.home.test/.well-known/oauth-protected-resource/mcp",
+  "issuer_fixture": "https://issuer.home.test",
+  "callback_fixture": "https://client.home.test/oauth/callback",
+  "expected_protected_audience_label": "fixture-staging-mcp-audience",
+  "expected_protocol_revision": "2026-07-28",
+  "expected_tool": "read_rehearsal_status",
+  "request_fixture": {
+    "method": "POST",
+    "media_type": "application/json",
+    "response_media_type": "application/json"
+  },
+  "normal_cases": [
+    {
+      "event": "challenge",
+      "url": "https://mcp-dev.link.home.test/mcp",
+      "status": 401,
+      "scheme": "Bearer",
+      "resource_metadata": "https://mcp-dev.link.home.test/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+      "event": "resource-metadata",
+      "url": "https://mcp-dev.link.home.test/.well-known/oauth-protected-resource/mcp",
+      "status": 200,
+      "media_type": "application/json",
+      "document": {
+        "resource": "https://mcp-dev.link.home.test/mcp",
+        "authorization_servers": [
+          "https://issuer.home.test"
+        ],
+        "bearer_methods_supported": [
+          "header"
+        ]
+      }
+    },
+    {
+      "event": "issuer-metadata",
+      "url": "https://issuer.home.test/.well-known/oauth-authorization-server",
+      "status": 200,
+      "document": {
+        "issuer": "https://issuer.home.test",
+        "authorization_endpoint": "https://issuer.home.test/authorize",
+        "token_endpoint": "https://issuer.home.test/token",
+        "response_types_supported": [
+          "code"
+        ],
+        "code_challenge_methods_supported": [
+          "S256"
+        ]
+      }
+    },
+    {
+      "event": "authorization-request",
+      "endpoint": "https://issuer.home.test/authorize",
+      "response_type": "code",
+      "resource": "https://mcp-dev.link.home.test/mcp",
+      "redirect_uri": "https://client.home.test/oauth/callback",
+      "pkce": "S256"
+    },
+    {
+      "event": "token-exchange-record",
+      "endpoint": "https://issuer.home.test/token",
+      "grant_type": "authorization_code",
+      "resource": "https://mcp-dev.link.home.test/mcp",
+      "status": 200,
+      "result_marker": "opaque-credential-was-issued-by-mock"
+    },
+    {
+      "event": "worker-identity-result",
+      "status": "mock-platform-assertion-verified",
+      "audience_label": "fixture-staging-mcp-audience"
+    },
+    {
+      "event": "rpc-list",
+      "url": "https://mcp-dev.link.home.test/mcp",
+      "status": 200,
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "headers": {
+          "MCP-Protocol-Version": "2026-07-28",
+          "Mcp-Method": "tools/list"
+        },
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "offline-rehearsal",
+              "version": "1"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "result": {
+        "tools": [
+          {
+            "name": "read_rehearsal_status",
+            "annotations": {
+              "readOnlyHint": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "rpc-read",
+      "url": "https://mcp-dev.link.home.test/mcp",
+      "status": 200,
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "headers": {
+          "MCP-Protocol-Version": "2026-07-28",
+          "Mcp-Method": "tools/call",
+          "Mcp-Name": "read_rehearsal_status"
+        },
+        "params": {
+          "name": "read_rehearsal_status",
+          "arguments": {},
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "offline-rehearsal",
+              "version": "1"
+            },
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "result": {
+        "structuredContent": {
+          "mode": "synthetic-rehearsal",
+          "status": "ok"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import jsQR from 'jsqr';
+import { origin } from '@shoug-link/quick-links/profile';
+
+const issuer='https://synthetic.cloudflareaccess.com';
+const shortUrl='https://short.test/demo';
+const selected='https://chosen.test/selected';
+const current='https://source.test/page';
+
+// Only the disposable build copy gets these host fakes. No test routes or flags in a shipped entrypoint.
+function syntheticHost() {
+  const host=globalThis.browser ?? globalThis.chrome;
+  globalThis.trace=[];
+  host.tabs.query=async()=>[{id:42,windowId:11,url:'https://source.test/page'}];
+  const register=host.contextMenus.onClicked.addListener.bind(host.contextMenus.onClicked);
+  host.contextMenus.onClicked.addListener=listener=>{
+    globalThis.choose=value=>listener({menuItemId:'shorten',linkUrl:value},{id:42,windowId:11});
+    register(listener);
+  };
+  host.action.openPopup=async()=>{};
+  host.identity.launchWebAuthFlow=async({interactive,url})=>{
+    const auth=new URL(url);
+    globalThis.trace.push(['authorize',interactive,auth.searchParams.get('code_challenge_method'),auth.searchParams.get('resource')]);
+    return auth.searchParams.get('redirect_uri')+'?code=synthetic&state='+auth.searchParams.get('state');
+  };
+  globalThis.fetch=async request=>{
+    const url=new URL(request.url);
+    if (url.pathname==='/token') {
+      const fields=await request.formData();
+      globalThis.trace.push(['token',fields.get('resource'),fields.get('grant_type')]);
+      return Response.json({access_token:'fake-access',refresh_token:'fake-refresh',token_type:'Bearer',expires_in:900});
+    }
+    if (url.pathname==='/revoke') {
+      globalThis.trace.push(['revoke',(await request.formData()).get('token_type_hint')]);
+      return new Response(null);
+    }
+    if(url.pathname!=='/api/v1/links' || request.headers.get('Authorization')!=='Bearer fake-access') throw Error();
+    const item={id:'01940000-0000-7000-8000-000000000001',slug:'demo',shortUrl:'https://short.test/demo',
+      destinationUrl:'https://chosen.test/selected',status:'active',revision:1,createdAt:'2026-12-01T00:00:00.000Z'};
+    if(request.method==='POST') {
+      globalThis.trace.push(['POST',await request.json(),!!request.headers.get('Idempotency-Key')]);
+      return Response.json(item,{status:201,headers:{ETag:'"1"'}});
+    }
+    const q=url.searchParams.get('q');
+    globalThis.trace.push(['GET',q]);
+    if (q==='失敗') return new Response('private provider diagnostics',{status:403});
+    return Response.json({items:q==='空'?[]:[{...item,title:'記事 <script>',description:'private',etag:'"1"'}],nextCursor:null});
+  };
+}
+
+async function launch(dir) {
+  const context=await chromium.launchPersistentContext('',{
+    channel:'chromium', headless:true, viewport:{width:380,height:590},
+    args:['--disable-extensions-except='+dir,'--load-extension='+dir,'--host-resolver-rules=MAP * ~NOTFOUND'],
+  });
+  try {
+    const blocked=[];
+    await context.route(/^https?:/,route=>{blocked.push(route.request().url());return route.abort();});
+    const worker=context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker',{timeout:10000});
+    const base=new URL(worker.url()).host;
+    const page=await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.addInitScript(()=>{
+      Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{globalThis.copied=value;}}});
+    });
+    await page.goto('chrome-extension://'+base+'/popup.html');
+    return {context,page,worker,base,errors,blocked};
+  } catch(e) {await context.close();throw e;}
+}
+
+test('real Chromium MV3 popup, synthetic host adapters, no network or OS clipboard',async t=>{
+  mkdirSync('private',{recursive:true});
+  const root=mkdtempSync(resolve('private/popup-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const dir=resolve(root,'.output/chrome-mv3');
+  cpSync('.output/chrome-mv3',dir,{recursive:true});
+  const disabled=await launch(dir);
+  const id=disabled.base;
+  try {
+    await disabled.page.getByText(/接続設定がありません/).waitFor();
+    assert.equal(await disabled.page.getByRole('button',{name:'短縮URLを作成'}).isDisabled(),true);
+    assert.deepEqual(disabled.blocked,[]);
+    assert.deepEqual(disabled.errors,[]);
+  } finally {await disabled.context.close();}
+
+  for(const file of ['entrypoints','lib','public','wxt.config.ts','tsconfig.json','package.json'])
+    cpSync(file,resolve(root,file),{recursive:true});
+  const config=JSON.parse(readFileSync('tsconfig.json','utf8'));
+  config.extends=resolve(config.extends);
+  writeFileSync(resolve(root,'tsconfig.json'),JSON.stringify(config));
+  const profile={issuer,clientId:'synthetic-client',resource:origin+'/api/v1',
+    redirectUri:'https://'+id+'.chromiumapp.org/oauth',
+    authorizationEndpoint:issuer+'/authorize',tokenEndpoint:issuer+'/token',revocationEndpoint:issuer+'/revoke'};
+  execFileSync(resolve('node_modules/.bin/wxt'),['build','-b','chrome'],{
+    cwd:root,env:{...process.env,SHOUG_LINK_BROWSER_PUBLIC_METADATA:JSON.stringify(profile)},
+  });
+  const manifest=JSON.parse(readFileSync(resolve(dir,'manifest.json'),'utf8'));
+  assert.deepEqual(manifest.permissions.sort(),['activeTab','contextMenus','identity','storage']);
+  assert.deepEqual(manifest.host_permissions.sort(),[origin+'/*',issuer+'/*'].sort());
+  const script=resolve(dir,manifest.background.service_worker);
+  writeFileSync(script,'('+syntheticHost.toString()+')();\n'+readFileSync(script,'utf8'));
+  const {worker,page,context,errors,blocked,base}=await launch(dir);
+  t.after(()=>context.close());
+  assert.equal(base,id);
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const trace=()=>worker.evaluate(()=>globalThis.trace);
+  await button('接続').waitFor();
+  assert.equal(await page.getByLabel('現在のページのURL').inputValue(),current);
+  assert.deepEqual(await trace(),[]);
+  await button('接続').click();
+  await button('ログアウト').waitFor();
+  assert.deepEqual(await trace(),[['authorize',true,'S256',profile.resource],['token',profile.resource,'authorization_code']]);
+  await worker.evaluate(url=>globalThis.choose(url),selected);
+  await page.reload();
+  assert.equal(await page.getByLabel('選択したリンクのURL').inputValue(),selected);
+  await page.getByLabel('スラッグ').fill('bad slug');
+  await button('短縮URLを作成').click();
+  assert.equal((await trace()).length,2);
+  await page.getByLabel('スラッグ').fill('demo');
+  await button('短縮URLを作成').click();
+  await page.getByText(shortUrl).waitFor();
+  assert.equal(await button('短縮URLを作成').count(),0);
+  assert.deepEqual((await trace()).at(-1),['POST',{destinationUrl:selected,slug:'demo'},true]);
+  await button('コピー').click();
+  await page.getByRole('status').filter({hasText:'コピーしました'}).waitFor();
+  assert.equal(await page.evaluate(()=>globalThis.copied),shortUrl);
+  await button('QRコード').click();
+  const pixels=await page.getByAltText('短縮URLのQRコード').evaluate(async img=>{
+    await img.decode();
+    const rect=img.getBoundingClientRect();
+    if (rect.bottom>innerHeight || rect.top<0 || document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)!==img)
+      throw Error('QR must remain in view and unobscured');
+    const canvas=document.createElement('canvas');
+    canvas.width=canvas.height=img.naturalWidth;
+    const ctx=canvas.getContext('2d');
+    ctx.drawImage(img,0,0);
+    return {width:canvas.width,pixels:[...ctx.getImageData(0,0,canvas.width,canvas.height).data]};
+  });
+  assert.equal(jsQR(Uint8ClampedArray.from(pixels.pixels),pixels.width,pixels.width)?.data,shortUrl);
+  await page.setViewportSize({width:320,height:550});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+  await button('検索・最近のリンク').click();
+  await page.getByText('記事 <script>').waitFor();
+  const query=page.getByRole('searchbox');
+  for(const [term,expected] of [['空','該当するリンクはありません'],['失敗','許可されていません'],['記事','記事 <script>']]) {
+    await query.fill(term);
+    await button('検索').click();
+    await page.getByText(expected,{exact:false}).waitFor();
+    assert.deepEqual((await trace()).at(-1),['GET',term]);
+  }
+  assert.doesNotMatch(await page.locator('body').innerText(),/fake-|private/);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+  await button('ログアウト').click();
+  await button('接続').waitFor();
+  assert.deepEqual((await trace()).slice(-2),[['revoke','refresh_token'],['revoke','access_token']]);
+  assert.deepEqual(await worker.evaluate(async()=>[await chrome.storage.session.get(),await chrome.storage.local.get()]),[{},{}]);
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(blocked,[]);
+});

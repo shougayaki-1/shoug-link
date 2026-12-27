@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "Shoug Link",
+  "short_name": "Shoug Link",
+  "lang": "ja",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#3859C8",
+  "background_color": "#F6F7FC",
+  "icons": [
+    { "src": "/link-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/link-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

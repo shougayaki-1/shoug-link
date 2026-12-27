@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>ja</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>KeychainPrefix</key>
+	<string>$(AppIdentifierPrefix)</string>
+	<key>PublicOAuth</key>
+	<dict>
+		<key>issuerHost</key>
+		<string>$(SL_MAC_ISSUER_HOST)</string>
+		<key>clientID</key>
+		<string>$(SL_MAC_PUBLIC_CLIENT_ID)</string>
+		<key>resourcePath</key>
+		<string>$(SL_MAC_RESOURCE_PATH)</string>
+		<key>authorizationPath</key>
+		<string>$(SL_MAC_AUTHORIZATION_PATH)</string>
+		<key>tokenPath</key>
+		<string>$(SL_MAC_TOKEN_PATH)</string>
+		<key>revocationPath</key>
+		<string>$(SL_MAC_REVOCATION_PATH)</string>
+	</dict>
+	<key>CFBundleDisplayName</key>
+	<string>shoug-link</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>org.shoug.link.macos.staging.oauth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>org.shoug.link.macos.staging</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>shoug-link で URL を短縮</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>shortenSelection</string>
+			<key>NSPortName</key>
+			<string>$(EXECUTABLE_NAME)</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.utf8-plain-text</string>
+				<string>public.url</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

@@ -1,0 +1,146 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		000000000000000000000014 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+		000000000000000000000015 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Features;
+			sourceTree = "<group>";
+		};
+		000000000000000000000020 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "text.plist.entitlements";
+			path = "App.entitlements";
+			sourceTree = "<group>";
+		};
+		000000000000000000000021 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "text.plist.xml";
+			path = "AppInfo.plist";
+			sourceTree = "<group>";
+		};
+		00000000000000000000001F = {
+			isa = PBXGroup;
+			path = Config;
+			sourceTree = "<group>";
+			children = ( 000000000000000000000020, 000000000000000000000021, );
+		};
+		000000000000000000000004 = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../apple-core";
+		};
+		000000000000000000000032 = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.application";
+			includeInIndex = 0;
+			path = "ShougLinkMenu.app";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		000000000000000000000065 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 000000000000000000000004;
+			productName = ShougLinkCore;
+		};
+		000000000000000000000066 = {
+			isa = PBXBuildFile;
+			productRef = 000000000000000000000065;
+		};
+		000000000000000000000067 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ( );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000068 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ( 000000000000000000000066, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000069 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ( );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00000000000000000000006F = {
+			isa = XCBuildConfiguration;
+			buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = "org.shoug.link.macos.staging"; INFOPLIST_FILE = "Config/AppInfo.plist"; CODE_SIGN_ENTITLEMENTS = "Config/App.entitlements"; ENABLE_APP_SANDBOX = YES; ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES; };
+			name = Debug;
+		};
+		000000000000000000000070 = {
+			isa = XCBuildConfiguration;
+			buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = "org.shoug.link.macos.staging"; INFOPLIST_FILE = "Config/AppInfo.plist"; CODE_SIGN_ENTITLEMENTS = "Config/App.entitlements"; ENABLE_APP_SANDBOX = YES; ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES; };
+			name = Release;
+		};
+		00000000000000000000006E = {
+			isa = XCConfigurationList;
+			buildConfigurations = ( 00000000000000000000006F, 000000000000000000000070, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		000000000000000000000064 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 00000000000000000000006E;
+			buildPhases = ( 000000000000000000000067, 000000000000000000000068, 000000000000000000000069, );
+			buildRules = ( );
+			dependencies = ( );
+			fileSystemSynchronizedGroups = ( 000000000000000000000014, 000000000000000000000015, );
+			name = ShougLinkMenu;
+			productName = ShougLinkMenu;
+			packageProductDependencies = ( 000000000000000000000065, );
+			productReference = 000000000000000000000032;
+			productType = "com.apple.product-type.application";
+		};
+		000000000000000000000003 = {
+			isa = PBXGroup;
+			name = Products;
+			children = ( 000000000000000000000032, );
+			sourceTree = "<group>";
+		};
+		000000000000000000000002 = {
+			isa = PBXGroup;
+			children = ( 000000000000000000000014, 000000000000000000000015, 00000000000000000000001F, 000000000000000000000003, );
+			sourceTree = "<group>";
+		};
+		00000000000000000000000B = {
+			isa = XCBuildConfiguration;
+			buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = "15.0"; SWIFT_VERSION = "6.0"; SWIFT_STRICT_CONCURRENCY = complete; MARKETING_VERSION = "0.1.0"; CURRENT_PROJECT_VERSION = 1; CODE_SIGNING_ALLOWED = NO; CODE_SIGNING_REQUIRED = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; ENABLE_USER_SCRIPT_SANDBOXING = YES; ONLY_ACTIVE_ARCH = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; DEBUG_INFORMATION_FORMAT = dwarf; ENABLE_TESTABILITY = YES; };
+			name = Debug;
+		};
+		00000000000000000000000C = {
+			isa = XCBuildConfiguration;
+			buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = "15.0"; SWIFT_VERSION = "6.0"; SWIFT_STRICT_CONCURRENCY = complete; MARKETING_VERSION = "0.1.0"; CURRENT_PROJECT_VERSION = 1; CODE_SIGNING_ALLOWED = NO; CODE_SIGNING_REQUIRED = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; ENABLE_USER_SCRIPT_SANDBOXING = YES; ONLY_ACTIVE_ARCH = YES; SWIFT_OPTIMIZATION_LEVEL = "-O"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = ""; DEBUG_INFORMATION_FORMAT = dwarf; ENABLE_TESTABILITY = NO; };
+			name = Release;
+		};
+		00000000000000000000000A = {
+			isa = XCConfigurationList;
+			buildConfigurations = ( 00000000000000000000000B, 00000000000000000000000C, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		000000000000000000000001 = {
+			isa = PBXProject;
+			attributes = { BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; };
+			buildConfigurationList = 00000000000000000000000A;
+			developmentRegion = ja;
+			hasScannedForEncodings = 0;
+			knownRegions = ( ja, en, Base, );
+			mainGroup = 000000000000000000000002;
+			packageReferences = ( 000000000000000000000004, );
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 000000000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = ( 000000000000000000000064, );
+		};
+	};
+	rootObject = 000000000000000000000001;
+}
