@@ -212,6 +212,14 @@ test('memo and tag searches combine with filters, and continuation is bound to t
   }
   const before=effects(db);
   const matches=async filters=>(await api.listLinks(filters)).items.map(row=>row.id).sort();
+  assert.deepEqual(await matches({q:'EM-1'}),[ids[1]]);
+  assert.deepEqual(await matches({q:'https://target.test/2'}),[ids[2]]);
+  const memoPage=await api.listLinks({q:'読書メモ',limit:1,sort:'oldest'});
+  assert.equal(memoPage.items[0].id,ids[0]);
+  assert.ok(memoPage.nextCursor);
+  const lastMemo=await api.listLinks({q:'読書メモ',limit:1,sort:'oldest',cursor:memoPage.nextCursor});
+  assert.deepEqual(lastMemo.items.map(row=>row.id),[ids[2]]);
+  assert.equal(lastMemo.nextCursor,null);
   assert.deepEqual(await matches({q:'読書メモ'}),[ids[0],ids[2]].sort());
   assert.deepEqual(await matches({q:'%_'}),[ids[0],ids[2]].sort());
   assert.deepEqual(await matches({q:'REVIEW 共有'}),ids.slice(1).sort());
@@ -243,6 +251,7 @@ test('memo and tag searches combine with filters, and continuation is bound to t
   assert.deepEqual(effects(db),before);
   db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
   await problem(await get('/links?q=Review&sort=updated'),403,'links_read_denied');
+  await problem(await get('/links?'+new URLSearchParams({q:'存在しない'})),403,'links_read_denied');
 });
 
 test('favorite edits preserve revision, replay, history and filtered continuation semantics', async t => {
