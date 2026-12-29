@@ -28,6 +28,18 @@ SDK が `GET /api/v1/links/:id/analytics` に日付の両端だけを渡し、�
 
 Context7 は月間上限のため [Raycast Actions](https://developers.raycast.com/api-reference/user-interface/actions)、[Form.Description](https://developers.raycast.com/api-reference/user-interface/form)、[React の応答破棄](https://react.dev/reference/react/useEffect) と固定した型定義を確認した。
 
+## 作成に成功した入力を見分ける（2026-12-29、基点 7acfd8e）
+
+同じ転送先と自動生成のスラッグで、名前だけが違う2件の結果が不明になった。変更前はどちらを再試行しても、拡張と Raycast の成功画面に今回の名前が出なかった。
+
+成功時に、今回の送信内容の名前を短縮URLと一緒に画面内に保持する。作成APIの応答に名前は含まれないため「送信した名前」と表示する。前後の空白は送信時に除かれる。名前が空ならこの欄は表示しない。拡張では長い名前の先頭と末尾を示し、「名前の全文」で展開できる。コピーと QR には短縮URLだけを使う。
+
+合成データで2件の再試行と別の下書きを切り替え、2件の名前と発行されたURL、続く名前なしの結果を確認した。拡張は 320 × 550、文字サイズ125%で512文字の名前を展開しても横にあふれず、検索欄に別の語を入力して作成画面に戻っても送信時の名前が残った。コピー前後の QR を読み取り、両方とも選択した短縮URLに一致した。Raycast は合成ホストで名前の全文とコピー対象を照合した。
+
+共通処理・拡張・Raycast の型検査とビルド、Edge 向けビルド、通常試験26件が成功。`clients/browser-extension` で `node --test --test-concurrency=1 test/popup.browser.mjs test/raycast.browser.mjs` の9件が成功した。一時 Chromium と合成ホストを使用し、実際の Raycast の折り返しやキー操作、実認可、実API、一般クリップボードは未検証。API、権限、接続設定、配布に変更はない。
+
+Context7 は月間上限に達していたため、[Raycast の Form.Description](https://developers.raycast.com/api-reference/user-interface/form) と [React のイベントと状態](https://react.dev/learn/state-as-a-snapshot) を公式資料で確認した。
+
 ## 未確認の作成に戻る（2026-12-29、基点 30ba58b）
 
 同じ転送先の2件を別の名前・スラッグで作成し、どちらも応答を失うと、従来は前の入力を自分で再現するまで再試行できなかった。初回の明確な拒否にもキーが残り、23時間後は同じ入力が結果不明として扱われていた。

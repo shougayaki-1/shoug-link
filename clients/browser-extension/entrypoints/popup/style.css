@@ -36,6 +36,7 @@ form > button { width:100%; margin:12px 0 0; }
 section { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; overflow-wrap:anywhere; }
 .resume button { white-space:normal; text-align:start; overflow-wrap:anywhere; background:Canvas; }
 .url { color:var(--accent); font-weight:600; user-select:all; }
+.sent-title { white-space:pre-wrap; }
 .period { font-size:14px; }
 summary { cursor:pointer; min-height:44px; display:flex; align-items:center; gap:8px; }
 details, summary bdi { min-width:0; }

@@ -111,3 +111,86 @@ export async function verifyResume(page,worker) {
   assert.deepEqual(await writes(),[...pair,...pair,[4,same,'new','別件'],[5,same,'new','別件']]);
   assert.equal(await menu.getByRole('button',{name:/別件/}).count(),0);
 }
+
+export async function verifyNamedResults(page,worker,decodeQR) {
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const menu=page.getByRole('region',{name:'入力を戻す'});
+  const name=page.locator('#title');
+  const label=page.getByText(/^送信した名前/);
+  const destination='https://chosen.test/selected';
+  const east='会場案内'+'X'.repeat(506)+'東口';
+  const west='会場案内  <西口>';
+  const slugs=[null,null,'meet02','meet03','meet04'];
+  const url=slug=>'https://short.test/'+slug;
+  await name.waitFor();
+  if (worker) {
+    await worker.evaluate(slugs=>{globalThis.createdSlugs=slugs;},slugs);
+    await page.setViewportSize({width:320,height:550});
+  } else await page.evaluate(slugs=>{
+    window.replies=slugs.map(slug=>slug ? {kind:'created',shortUrl:'https://short.test/'+slug}
+      : {kind:'error',error:'未確認',uncertain:true});
+  },slugs);
+  const retry=button('同じ内容で再試行');
+  const create=button('短縮URLを作成');
+  await page.locator('#url').fill(destination);
+  await page.locator('#slug').fill('');
+  for (const title of [east,west]) {
+    await name.fill(' '+title+' ');
+    await create.click();
+    await retry.waitFor();
+    assert.equal(await label.count(),0);
+  }
+  await name.fill('書きかけの別件');
+  for (const [title,slug,suffix] of [[east,'meet02',/未確認.*東口/],[west,'meet03',/未確認.*西口/]]) {
+    await menu.getByRole('button',{name:suffix}).click();
+    assert.equal(await name.inputValue(),title);
+    assert.equal(await label.count(),0);
+    await retry.click();
+    await button('別のURLを短縮').waitFor();
+    assert.equal(await label.count(),1);
+    if (worker) {
+      const result=page.locator('section').filter({has:label});
+      assert.equal(await result.locator('.url').innerText(),url(slug));
+      if (title===east) {
+        await page.evaluate(()=>{document.documentElement.style.fontSize='17.5px';});
+        assert.ok(await result.locator('summary bdi').evaluate(el=>
+          el.innerText.endsWith('東口') && el.scrollWidth<=el.clientWidth));
+        await result.locator('summary').click();
+        assert.equal(await result.locator('details > bdi').innerText(),title);
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+        await result.locator('summary').click();
+        await button('検索・最近のリンク').click();
+        await page.getByRole('searchbox').fill('検索中の別件');
+        assert.equal(await label.count(),0);
+        await button('リンクを短縮').click();
+        await label.waitFor();
+        assert.equal(await result.locator('details > bdi').textContent(),title);
+      } else assert.equal(await result.locator('.sent-title').innerText(),title);
+      assert.doesNotMatch(await result.innerText(),/書きかけの別件|検索中の別件/);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+      await button('QRコード').click();
+      assert.equal(await decodeQR(page),url(slug));
+      await button('コピー').click();
+      await page.getByText('短縮URLをコピーしました。').waitFor();
+      assert.equal(await page.evaluate(()=>globalThis.copied),url(slug));
+      assert.equal(await decodeQR(page),url(slug));
+    } else {
+      assert.equal(await label.textContent(),'送信した名前 '+title);
+      await button('短縮URLをコピー').click();
+      assert.equal(await page.evaluate(()=>window.copies.at(-1)),url(slug));
+    }
+  }
+  await button('別のURLを短縮').click();
+  if (worker) await page.evaluate(()=>{document.documentElement.style.fontSize='';});
+  await page.locator('#url').fill(destination);
+  await name.fill('   ');
+  await create.click();
+  await button('別のURLを短縮').waitFor();
+  assert.equal(await label.count(),0);
+  assert.ok((await page.locator('body').innerText()).includes(url('meet04')));
+  const sent=await (worker ?? page).evaluate(()=>{
+    const writes=globalThis.calls?.filter(c=>c.kind==='create') ?? globalThis.trace.filter(c=>c[0]==='POST').map(c=>c[1]);
+    return writes.slice(-5).map(c=>[c.destinationUrl,c.slug,c.title]);
+  });
+  assert.deepEqual(sent,[east,west,east,west,undefined].map(value=>[destination,undefined,value]));
+}

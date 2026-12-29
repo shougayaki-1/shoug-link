@@ -13,18 +13,19 @@ function QR({value,message}: {value:string;message:string}) {
   } catch { return <p role="alert">QRコードを生成できませんでした。</p>; }
 }
 
-function Name({item}: {item:Item}) {
-  const title = item.title.trim();
-  return <>
-    {title.length > 32 ? <details>
-      <summary><bdi>{title}</bdi><small>名前の全文</small></summary>
-      <bdi>{title}</bdi>
-    </details> : title && <bdi>{title}</bdi>}
-    <small>{item.favorite && '★ お気に入り ・ '}<bdi>{item.site}</bdi></small>
-  </>;
+function Name({title,submitted}: {title:string;submitted?:boolean}) {
+  if (!title) return null;
+  const full = <bdi className={submitted?'sent-title':undefined}>{title}</bdi>;
+  if (title.length <= 32) return full;
+  const chars = submitted && [...title];
+  const preview = chars ? chars.slice(0,5).join('')+'…'+chars.slice(-4).join('') : title;
+  return <details>
+    <summary><bdi>{preview}</bdi><small>名前の全文</small></summary>
+    {full}
+  </details>;
 }
 
-export function LinkActions({url,item}: {url:string;item?:Item}) {
+export function LinkActions({url,item,sentTitle}: {url:string;item?:Item;sentTitle?:string}) {
   const [message,notify] = useState('');
   const [show,setShow] = useState(false);
   const [confirmed,setConfirmed] = useState(false);
@@ -51,7 +52,11 @@ export function LinkActions({url,item}: {url:string;item?:Item}) {
   }
   return <>
     <bdi ref={text} className="url" dir="ltr">{url}</bdi>
-    {item && <Name item={item} />}
+    {sentTitle && <><small>送信した名前</small><Name title={sentTitle} submitted /></>}
+    {item && <>
+      <Name title={item.title.trim()} />
+      <small>{item.favorite && '★ お気に入り ・ '}<bdi>{item.site}</bdi></small>
+    </>}
     {label && <strong className="period" role="status">{label}</strong>}
     {state === 'expired' ? <p>このリンクの公開期間は終了しました。</p>
       : state === 'scheduled' && !confirmed

@@ -12,7 +12,7 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
   const {url,slug,title} = fields;
   const current = useRef(fields);
   const [busy,setBusy] = useState(clipboard);
-  const [result,setResult] = useState('');
+  const [result,setResult] = useState<{shortUrl:string; sentTitle?:string}>();
   const [issue,setIssue] = useState<CreateIssue>();
   const [options,setOptions] = useState<ResumeOption[]>([]);
   const request = useRef(createRequest());
@@ -42,7 +42,7 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
 
   function edit(next:CreateFields) {
     if (!active()) return;
-    display(next); setResult('');
+    display(next); setResult(undefined);
     setIssue(request.current.retry(next.url,next.slug,next.title));
     setOptions(request.current.options(next));
   }
@@ -60,7 +60,10 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
       const response = await execute(intent).catch(()=>uncertainCreate);
       // Old native actions must not be able to resubmit this snapshot.
       display({...fields});
-      if (response.kind === 'created') { request.current.complete(intent); setResult(response.shortUrl); }
+      if (response.kind === 'created') {
+        request.current.complete(intent);
+        setResult({shortUrl:response.shortUrl,sentTitle:intent.title});
+      }
       else setIssue(request.current.reject(intent,response));
       setOptions(request.current.options(response.kind==='created' ? undefined : fields));
     } finally { writing.current=false; setBusy(false); }
@@ -76,11 +79,12 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
   const hint = options.length>0 && <Form.Description title="入力を戻す"
     text={'⌘K から選択できます（'+options.length+'件）。選んでも送信されません。この画面を閉じると消えます。'} />;
   if (result) return <Form actions={<ActionPanel>
-    <Action.CopyToClipboard title="短縮URLをコピー" content={result} />
+    <Action.CopyToClipboard title="短縮URLをコピー" content={result.shortUrl} />
     <Action title="別のURLを短縮" onAction={()=>edit({url:'',slug:'',title:''})} />
     {resume}
   </ActionPanel>}>
-    <Form.Description title="作成した短縮URL" text={result} />
+    <Form.Description title="作成した短縮URL" text={result.shortUrl} />
+    {result.sentTitle && <Form.Description title="送信した名前" text={result.sentTitle} />}
     {hint}
   </Form>;
   return <Form isLoading={busy} actions={busy ? undefined : <ActionPanel>

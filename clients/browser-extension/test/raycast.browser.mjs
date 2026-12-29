@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { build } from 'vite';
-import { verifyResume } from './fixtures/resume.mjs';
+import { verifyNamedResults, verifyResume } from './fixtures/resume.mjs';
 
 // Use this workspace's existing Chromium and React DOM to exercise the sibling
 // command's React state. The native host and all network I/O are replaced.
@@ -47,6 +47,15 @@ test('Raycast create restores the selected request without an implicit write or 
   await verifyResume(page);
   assert.deepEqual(await page.evaluate(()=>[window.calls.map(c=>c.kind),window.replies.length,window.copies]),
     [['status',...Array(6).fill('create')],0,[]]);
+  assert.deepEqual(errors,[]);
+});
+
+test('Raycast distinguishes retries for the same destination by the submitted name',async t=>{
+  const {page,errors,script}=await host(t,'create');
+  await page.evaluate(()=>{window.expectStatus=true;window.replies=[{kind:'status',connected:true}];});
+  await page.addScriptTag({content:script});
+  await page.evaluate(()=>window.renderCreate(window.Client.CreateLink));
+  await verifyNamedResults(page);
   assert.deepEqual(errors,[]);
 });
 

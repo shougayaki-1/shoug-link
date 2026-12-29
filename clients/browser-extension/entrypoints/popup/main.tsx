@@ -34,7 +34,7 @@ function Popup() {
   const [connected,setConnected] = useState(false);
   const [busy,setBusy] = useState(true);
   const [note,notify] = useState('');
-  const [result,setResult] = useState('');
+  const [result,setResult] = useState<{shortUrl:string; sentTitle?:string}>();
   const [search,setSearch] = useState(recent);
   const request = useRef(createRequest());
   const sending = useRef(false);
@@ -47,7 +47,7 @@ function Popup() {
   },[url,slug,title,result]);
 
   function clearDraft() {
-    setUrl(''); setSlug(''); setTitle(''); setSource('manual'); setResult(''); setProblem(undefined);
+    setUrl(''); setSlug(''); setTitle(''); setSource('manual'); setResult(undefined); setProblem(undefined);
     setOptions(request.current.options());
   }
 
@@ -93,7 +93,8 @@ function Popup() {
       if (action.kind === 'create') {
         if (response.kind === 'created') {
           request.current.complete(action);
-          setResult(response.shortUrl); setSearch(recent); setProblem(undefined);
+          setResult({shortUrl:response.shortUrl,sentTitle:action.title});
+          setSearch(recent); setProblem(undefined);
           setOptions(request.current.options());
         } else {
           const failure = request.current.reject(action,response);
@@ -114,7 +115,7 @@ function Popup() {
     const next = request.current.restore(id,result ? undefined : {url,slug,title});
     if (!next) return;
     focusInput.current = true;
-    setResult(''); setSource('manual');
+    setResult(undefined); setSource('manual');
     edit(next.url,next.slug,next.title);
   }
   const invalid = createProblem(url,slug,title);
@@ -133,7 +134,7 @@ function Popup() {
     {!busy && !connected && <p className="warning">{configured?'接続するとリンクを作成・検索できます。':notConfigured}</p>}
     {mode==='create' && result ? <>
       <h1>短縮URLを作成しました。</h1>
-      <section><LinkActions key={result} url={result} /></section>
+      <section><LinkActions key={result.shortUrl} url={result.shortUrl} sentTitle={result.sentTitle} /></section>
       <button type="button" disabled={busy} onClick={clearDraft}>別のURLを短縮</button>
     </> : mode==='create' ? <>
       <form onSubmit={e=>{

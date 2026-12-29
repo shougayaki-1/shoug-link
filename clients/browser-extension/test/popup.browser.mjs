@@ -6,7 +6,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import jsQR from 'jsqr';
 import { origin } from '@shoug-link/quick-links/profile';
-import { verifyResume } from './fixtures/resume.mjs';
+import { verifyNamedResults, verifyResume } from './fixtures/resume.mjs';
 
 const issuer='https://synthetic.cloudflareaccess.com';
 const shortUrl='https://short.test/demo';
@@ -52,6 +52,13 @@ function syntheticHost() {
       const key=request.headers.get('Idempotency-Key');
       globalThis.trace.push(['POST',await request.json(),!!key]);
       globalThis.writeKeys.push(key);
+      if (globalThis.createdSlugs?.length) {
+        const slug=globalThis.createdSlugs.shift();
+        if (!slug) return new Response(null,{status:503});
+        const id=item.id.slice(0,-1)+slug.at(-1);
+        const created={...item,id,slug,shortUrl:'https://short.test/'+slug};
+        return Response.json(created,{status:201,headers:{ETag:'"sl-'+id+'-v1"'}});
+      }
       if (globalThis.holdWrite) {
         globalThis.holdWrite.started.resolve();
         await globalThis.holdWrite.finished.promise;
@@ -332,6 +339,9 @@ test('real Chromium MV3 popup, synthetic host adapters, no network or OS clipboa
   await t.test('restore the chosen pending creation and the draft from the popup',async()=>{
     await button('リンクを短縮').click();
     await verifyResume(page,worker);
+  });
+  await t.test('distinguish retries for the same destination by the submitted name',async()=>{
+    await verifyNamedResults(page,worker,decodeQR);
   });
   await button('ログアウト').click();
   await button('接続').waitFor();
