@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react';
 
 // Local, 24-unit strokes. No icon font or external requests on the Access origin.
 const paths = {
+  keyboard: 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8',
   link: 'M10 8H7a4 4 0 0 0 0 8h3m4-8h3a4 4 0 0 1 0 8h-3M8 12h8',
   search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0ZM15.3 15.3 21 21',
   star: 'm12 3 2.79 5.85 6.48.86-4.76 4.46 1.23 6.41L12 17.42l-5.74 3.16 1.23-6.41-4.76-4.46 6.48-.86Z',

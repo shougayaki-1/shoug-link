@@ -2,7 +2,7 @@ import { useImperativeHandle, useLayoutEffect, type Ref, useRef, useState } from
 import { Icon, IconButton } from '../../../ui/Icon.tsx';
 import { validSearch } from './model.ts';
 
-export type SearchDraft = { cancel: () => void; read: () => string };
+export type SearchDraft = { cancel: () => void; read: () => string; focus: () => void };
 type Props = {
   ref: Ref<SearchDraft>;
   value: string;
@@ -20,6 +20,11 @@ export function Search({ value, search, ref }: Props) {
   const latest = useRef(search);
   useLayoutEffect(() => { latest.current = search; });
   useImperativeHandle(ref, () => ({
+    focus: () => {
+      if (composing.current) return;
+      input.current?.focus();
+      input.current?.select();
+    },
     cancel: () => { window.clearTimeout(timer.current); setDraft(value); },
     read: () => !composing.current && !invalid ? draft.trim() : value,
   }));

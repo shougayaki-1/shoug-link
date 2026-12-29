@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import Container from '@mui/material/Container';
@@ -29,6 +29,7 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
   const [review, setReview] = useState(needsCreateReview);
   const [generation, setGeneration] = useState(0);
   const [importing, setImporting] = useState<boolean>();
+  const destination = useRef<HTMLInputElement>(null);
   const refresh = () => setGeneration(value => value + 1);
   const importLinks = createLink && !review ? () => setImporting(true) : undefined;
 
@@ -40,11 +41,11 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
       markCreateReview(false, 'import');
       setReview(false);
     }}>一覧を確認しました</Button>
-  </Alert> : <QuickCreate createLink={createLink} writeClipboard={writeClipboard} onCreated={refresh} />;
+  </Alert> : <QuickCreate destination={destination} createLink={createLink} writeClipboard={writeClipboard} onCreated={refresh} />;
 
   return <>
     {listLinks ? <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard}
-      create={create} importLinks={importLinks} /> : <>
+      destination={createLink && !review ? destination : undefined} create={create} importLinks={importLinks} /> : <>
       <Header importLinks={importLinks} />
       <Container component="main" maxWidth="md" className="sl-standalone"><h1>リンクを短縮</h1>{create}</Container>
     </>}

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import Alert from '@mui/material/Alert';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import Button from '@mui/material/Button';
@@ -17,15 +17,17 @@ import { PageExport } from './PageExport.tsx';
 import { Search, type SearchDraft } from './Search.tsx';
 import { useClassificationChoices } from './useClassificationChoices.ts';
 import { useDetail } from './useDetail.tsx';
+import { useLinkCommands } from './useLinkCommands.tsx';
 import { useLinkFeedback } from './useLinkFeedback.tsx';
 import { useLinkPage } from './useLinkPage.ts';
 import { fromLocation, saveFilters, type ListItem, type ListLinks, type ListQuery } from './model.ts';
 
 type Props = ManagementProps & {
   generation: number; listLinks: ListLinks; writeClipboard?: (text: string) => Promise<void>; create: ReactNode;
+  destination?: RefObject<HTMLInputElement | null>;
 };
 
-export function LinkList({ generation, listLinks, writeClipboard, create, importLinks }: Props) {
+export function LinkList({ generation, listLinks, writeClipboard, create, importLinks, destination }: Props) {
   const list = useLinkPage(listLinks, generation);
   const { filters, cursors, page, loading } = list;
   const [selection, select] = useState<string[] | null>(null);
@@ -183,8 +185,13 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     setPanel(mode);
   };
   const scope = viewName(filters, catalog);
+  const commands = useLinkCommands({
+    modal: detail.modal, navigate: apply, manage: () => classify('manage'), importLinks,
+    search: () => search.current?.focus(),
+    create: destination && (() => destination.current?.focus()),
+  });
   return <div className={'sl-shell' + (current ? ' has-detail' : '')}>
-    <Header inert={detail.modal} importLinks={importLinks}>
+    <Header inert={detail.modal} importLinks={importLinks} commands={commands.show}>
       <Search ref={search} value={filters.q ?? ''} search={(value, replace, cancel) =>
         apply({ ...filters, q: value || undefined }, replace, cancel)} />
     </Header>
@@ -270,6 +277,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       {star.failure.uncertain && <Button onClick={() => favorite(starTarget)}>同じ操作を再試行</Button>}
       <Button onClick={reloadFavorite}>一覧を再取得</Button>
     </Panel>}
+    {commands.dialog}
     {detail.confirmation}
     {feedback.feedback}
   </div>;

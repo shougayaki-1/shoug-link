@@ -77,6 +77,14 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
   }, [message, failure]);
 
   return <form className="sl-editor" aria-label="リンクを編集" autoComplete="off"
+    onKeyDown={event => {
+      if (event.key !== 'Enter' || event.metaKey === event.ctrlKey || event.altKey || event.shiftKey ||
+          event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+          !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) ||
+          event.target.form !== event.currentTarget) return;
+      event.preventDefault();
+      if (!locked && !event.repeat) event.currentTarget.requestSubmit();
+    }}
     onChange={() => setMessage('')} onSubmit={async event => {
       event.preventDefault();
       if (failure?.stale || busy || starring) return;
@@ -129,7 +137,8 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
     <div className="sl-save">
       {dirty && !failure && <span>未保存の変更</span>}
       {(failure?.stale || failure?.uncertain) && <Button onClick={() => complete()}>一覧を再取得</Button>}
-      {!failure?.stale && <Button type="submit" variant="contained" disabled={busy || starring}>
+      {!failure?.stale && <Button type="submit" variant="contained" disabled={busy || starring}
+        aria-keyshortcuts={locked ? undefined : 'Meta+Enter Control+Enter'} title={locked ? undefined : '保存（⌘Enter / Ctrl+Enter）'}>
         {busy ? '保存中…' : failure?.uncertain ? '同じ内容で再試行' : '保存'}
       </Button>}
     </div>

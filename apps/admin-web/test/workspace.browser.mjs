@@ -662,3 +662,134 @@ test('an open alias draft survives a create receipt replacing the underlying cur
   assert.equal(await page.getByLabel('短縮URL', { exact: true }).inputValue(), 'https://s.example.test/another');
   assert.deepEqual(writes, []);
 });
+
+test('command menu filters locally, handles IME, and respects editing and navigation guards', async t => {
+  const { page, reads, writes } = await workspace(t, 1440, 900);
+  const first = detailButton(rows(page).first());
+  const commands = page.getByRole('dialog', { name: '操作メニュー' });
+  const query = commands.getByRole('textbox', { name: '操作を絞り込む' });
+  await first.focus();
+  await page.keyboard.press('Control+k');
+  await query.waitFor();
+  assert.ok(await focused(query));
+  assert.equal(await button(commands, 'アクセス分析').count(), 0);
+  await query.fill('https://example.test/?internal=1');
+  await commands.getByText('該当する操作はありません。').waitFor();
+  await query.press('Enter');
+  await query.fill('お気');
+  await query.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await query.press('ArrowDown');
+  assert.ok(await focused(button(commands, 'お気に入り')));
+  await page.keyboard.press('ArrowUp');
+  assert.ok(await focused(query));
+  assert.deepEqual(reads, [{}]);
+  assert.doesNotMatch(page.url(), /internal/);
+  await query.press('Escape');
+  await commands.waitFor({ state: 'detached' });
+  assert.ok(await focused(first));
+
+  await page.keyboard.press('Meta+k');
+  await query.fill('お気');
+  await query.press('Enter');
+  await page.getByRole('heading', { name: 'お気に入り' }).waitFor();
+  await first.waitFor();
+  assert.deepEqual(reads.at(-1), { favorite: 'true' });
+  await first.press('g');
+  await page.keyboard.press('l');
+  await page.getByRole('heading', { name: 'すべてのリンク' }).waitFor();
+  await first.waitFor();
+
+  await first.press('n');
+  await frame(page);
+  const url = page.getByLabel('リンク先URL', { exact: true });
+  assert.ok(await focused(url));
+  await page.keyboard.type('https://example.test/gln');
+  assert.equal(await url.inputValue(), 'https://example.test/gln');
+  await url.press('Control+k');
+  assert.equal(await commands.count(), 0);
+  await first.press('/');
+  await frame(page);
+  assert.ok(await focused(search(page)));
+  await search(page).fill('週報');
+  await page.getByText(/1ページ目・5件/).waitFor();
+  await first.press('/');
+  await frame(page);
+  assert.deepEqual(await search(page).evaluate(el => [el.selectionStart, el.selectionEnd]), [0, 2]);
+
+  await openLink(page, rows(page).first());
+  const title = pane(page).getByLabel('名前', { exact: true });
+  await title.fill('下書き');
+  await button(page, '操作メニュー').click();
+  await button(commands, 'ごみ箱').click();
+  await button(page, '編集を続ける').click();
+  assert.equal(await title.inputValue(), '下書き');
+  assert.equal(await search(page).inputValue(), '週報');
+  assert.deepEqual(writes, []);
+});
+
+test('small screen menus keep shortcut scope, persist only the preference, and leave a modal detail alone', async t => {
+  const { page, reads, writes } = await workspace(t, 320, 640, 'dark');
+  const first = detailButton(rows(page).first());
+  await openLink(page, rows(page).first());
+  await pane(page).focus();
+  await page.keyboard.press('Control+k');
+  await page.keyboard.press('/');
+  assert.ok(await focused(pane(page)));
+  assert.equal(await page.getByRole('dialog').count(), 1);
+  await closeLink(page);
+  await button(page, '設定').tap();
+  await button(sheet(page), '操作メニュー・キー設定').tap();
+  const commands = page.getByRole('dialog', { name: '操作メニュー' });
+  const letters = commands.getByRole('checkbox', { name: '文字キーを使う' });
+  await letters.waitFor();
+  assert.ok(await noOverflow(commands));
+  await letters.uncheck();
+  await button(commands, 'インポート').tap();
+  const importer = page.getByRole('dialog', { name: 'インポート' });
+  await button(importer, '閉じる').click();
+  await importer.waitFor({ state: 'hidden' });
+  await first.press('Control+k');
+  await commands.waitFor();
+  assert.equal(await letters.isChecked(), false);
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await first.waitFor();
+  await first.press('n');
+  await page.keyboard.press('/');
+  await frame(page);
+  assert.ok(await focused(first));
+  await page.keyboard.press('Meta+k');
+  await letters.check();
+  await button(commands, 'リンクを検索').tap();
+  await frame(page);
+  assert.ok(await focused(search(page)));
+  assert.deepEqual(reads, [{}, {}]);
+  assert.deepEqual(writes, []);
+});
+
+test('edit submit shortcut is scoped to the editor, skips composition and repeat, and waits for the receipt', async t => {
+  const { page, items, writes, holdNextPatch } = await workspace(t, 1280, 800);
+  const first = rows(page).first();
+  const detail = await openLink(page, first);
+  await detail.getByText('説明・タグ・公開期間', { exact: true }).click();
+  const note = detail.getByLabel('説明', { exact: true });
+  await note.fill('保存するメモ');
+  await note.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true });
+  await note.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, repeat: true });
+  await note.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, metaKey: true });
+  await search(page).press('Control+Enter');
+  assert.deepEqual(writes, []);
+  const hold = holdNextPatch(items[0]);
+  try {
+    await note.press('Meta+Enter');
+    await detail.getByText('保存中…').waitFor();
+    await note.press('Control+Enter');
+    await hold.sent;
+  } finally {
+    hold.release();
+  }
+  await detail.waitFor({ state: 'detached' });
+  await first.waitFor();
+  assert.deepEqual(writes.map(write => write.body), [{ description: '保存するメモ' }]);
+  assert.equal(items[0].description, '保存するメモ');
+});

@@ -1,6 +1,6 @@
 import { markCreateReview } from './review.ts';
 import { PasswordField, takePassword } from '../password/PasswordField.tsx';
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from 'react';
 import { defaults, CreateOptions } from './CreateOptions.tsx';
 import { Icon, IconButton } from '../../../ui/Icon.tsx';
 import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
@@ -13,6 +13,7 @@ type PendingAttempt = Readonly<{ input: CreateInput; firstAttemptAt: number }> |
 
 type Props = {
   onCreated: () => void;
+  destination: RefObject<HTMLInputElement | null>;
   createLink?: CreateLink;
   writeClipboard?: (text: string) => Promise<void>;
 };
@@ -38,7 +39,7 @@ function subscribeToNetwork(update: () => void) {
   };
 }
 
-export function QuickCreate({ createLink, onCreated, writeClipboard = copyToBrowserClipboard }: Props) {
+export function QuickCreate({ destination: input, createLink, onCreated, writeClipboard = copyToBrowserClipboard }: Props) {
   const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine);
   const [value, setValue] = useState('');
   const [options, setOptions] = useState(defaults);
@@ -53,7 +54,6 @@ export function QuickCreate({ createLink, onCreated, writeClipboard = copyToBrow
   const pending = useRef(new Map<string, PendingAttempt>());
   const submitting = useRef(false);
   const copying = useRef(false);
-  const input = useRef<HTMLInputElement>(null);
   const output = useRef<HTMLInputElement>(null);
   const copyButton = useRef<HTMLButtonElement>(null);
 

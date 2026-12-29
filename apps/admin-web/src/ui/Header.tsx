@@ -38,8 +38,9 @@ function Appearance() {
   </label>;
 }
 
-export function Header({ children, importLinks, management, inert }: ManagementProps & {
+export function Header({ children, importLinks, management, inert, commands }: ManagementProps & {
   children?: ReactNode; management?: boolean; inert?: boolean;
+  commands?: () => void;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const close = () => setAnchor(null);
@@ -48,12 +49,18 @@ export function Header({ children, importLinks, management, inert }: ManagementP
     {children}
     <div className="sl-header-actions">
       {management && <a href="/" className="sl-back-link"><Icon name="back" size={20} />リンク管理</a>}
+      {commands && <button type="button" className="sl-command-trigger" title="操作メニュー（⌘K / Ctrl+K）"
+        aria-label="操作メニュー" aria-keyshortcuts="Meta+k Control+k" aria-haspopup="dialog" onClick={commands}>
+        <Icon name="keyboard" size={20} />操作
+      </button>}
       <IconButton icon="settings" label="設定" aria-haspopup="dialog" aria-expanded={!!anchor}
         onClick={event => setAnchor(event.currentTarget)} />
     </div>
     {anchor && <Panel title="設定" close={close} anchor={anchor}>
       <Appearance />
       <div className="sl-commands">
+        {commands && <button type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k"
+          onClick={() => { close(); commands(); }}><Icon name="keyboard" />操作メニュー・キー設定</button>}
         <ManagementLinks importLinks={importLinks && (() => { close(); importLinks(); })} />
       </div>
     </Panel>}
