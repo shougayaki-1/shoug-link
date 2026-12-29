@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -8,6 +8,7 @@ import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
+import { StyleControls } from './StyleControls.tsx';
 import {
   borders, checkedPng, inks, levels, logoBox, logoFromPng, makeQr,
   papers, presets, sizes, svgUrl, type Style,
@@ -34,8 +35,13 @@ function Choice<T extends string|number>({ label, options, value, change, disabl
   </Stack>;
 }
 
-function QrComposer({ shortUrl }: {shortUrl:string}) {
+export function QrComposer({ shortUrl, beforeDownload }: {
+  shortUrl:string;
+  beforeDownload?:(signal:AbortSignal)=>Promise<boolean>;
+}) {
   const [style,setStyle] = useState<Style>(presets.標準);
+  const pending = useRef<AbortController | null>(null);
+  const [verifying,setVerifying] = useState(false);
   const fileInput=useRef<HTMLInputElement>(null);
   const [logo,setLogo] = useState<string>();
   const [expanded,setExpanded] = useState(false);
@@ -46,6 +52,11 @@ function QrComposer({ shortUrl }: {shortUrl:string}) {
   const ecc = logo ? 'H' : style.ecc;
   const qr = useMemo(()=>makeQr(shortUrl,border,ecc),[shortUrl,border,ecc]);
   const svg = useMemo(()=>qr ? svgUrl(qr,pixels,ink,paper,logo) : '',[qr,pixels,ink,paper,logo]);
+  // A delayed check must never save a previous style or a dismissed alias.
+  useLayoutEffect(()=>{
+    setVerifying(false);
+    return ()=>{ pending.current?.abort(); pending.current=null; };
+  },[svg,loading]);
   useEffect(()=>{
     if (!svg) return;
     let current = true;
@@ -74,77 +85,90 @@ function QrComposer({ shortUrl }: {shortUrl:string}) {
     }
   }
 
-  function download(format:'png'|'svg') {
-    if (!canSave || !checked?.png) return;
+  async function download(format:'png'|'svg') {
+    if (pending.current || !canSave || !checked?.png) return;
+    if (beforeDownload) {
+      const controller = pending.current = new AbortController();
+      setVerifying(true);
+      const allowed = await beforeDownload(controller.signal);
+      if (controller.signal.aborted) return;
+      pending.current=null;
+      setVerifying(false);
+      if (!allowed) return;
+    }
     const link = document.createElement('a');
     link.download = 'shoug-link.'+format;
     link.href = format==='svg' ? checked.svg : checked.png;
     link.click();
   }
 
-  return <Stack spacing={2} sx={{minWidth:0}}>
-    <svg role="img" aria-label="短縮URLのQRコード" viewBox={`0 0 ${qr.size} ${qr.size}`}
-      width="100%" style={{ maxWidth:256, alignSelf:'center' }}>
-      <rect width="100%" height="100%" fill={paper} />
-      <path shapeRendering="crispEdges" fill={ink} d={qr.path} />
-      {logo && <>
-        <rect x={start} y={start} width={width} height={width} fill={paper} />
-        <image href={logo} x={start+0.5} y={start+0.5} width={width-1} height={width-1} />
-      </>}
-    </svg>
-    <Stack direction="row" sx={{flexWrap:'wrap',gap:0.5,justifyContent:'center'}} role="group" aria-label="プリセット">
-      {Object.entries(presets).map(([name,preset])=>
-        <Button key={name} aria-pressed={style===preset} sx={{ px:1.5 }}
-          variant={style===preset?'contained':'outlined'} onClick={()=>setStyle(preset)}>{name}</Button>)}
+  return <Box sx={{ display:'grid', alignItems:'start', gap:2,
+    gridTemplateColumns:{xs:'minmax(0,1fr)',sm:'minmax(0,1fr) minmax(236px,1fr)'} }}>
+    <Stack spacing={1.5} sx={{ minWidth:0 }}>
+      <svg role="img" aria-label="短縮URLのQRコード" viewBox={`0 0 ${qr.size} ${qr.size}`}
+        width="100%" style={{ maxWidth:256, alignSelf:'center' }}>
+        <rect width="100%" height="100%" fill={paper} />
+        <path shapeRendering="crispEdges" fill={ink} d={qr.path} />
+        {logo && <>
+          <rect x={start} y={start} width={width} height={width} fill={paper} />
+          <image href={logo} x={start+0.5} y={start+0.5} width={width-1} height={width-1} />
+        </>}
+      </svg>
+      {ready && !canSave ? <Alert severity="warning">画像を読み取れません。ロゴを外すか保存サイズを大きくしてください。</Alert>
+        : <Typography role="status" variant="body2" color="text.secondary" sx={{ minHeight:'3em' }}>
+            {verifying ? '別名URLの登録状態を確認中…' : canSave ?
+              '短縮URLとの一致を確認しました。印刷前に実機でも読み取ってください。' : '読み取りを確認中…'}
+          </Typography>}
+      <Stack direction="row" sx={{gap:1,flexWrap:'wrap',justifyContent:'center','& button':{px:1.5,flexGrow:1}}}>
+        <Button disabled={!canSave || verifying} variant="contained" onClick={()=>download('png')}>PNGで保存</Button>
+        <Button disabled={!canSave || verifying} variant="outlined" onClick={()=>download('svg')}>SVGで保存</Button>
+      </Stack>
     </Stack>
-    <Box sx={{display:'grid',gap:1.5,gridTemplateColumns:'repeat(2,minmax(0,1fr))'}}>
-      <Choice label="保存サイズ" value={pixels} options={sizes.map(n=>[n,n+' px'] as const)}
-        change={pixels=>setStyle({...style,pixels})} />
-      <Choice label="コードの色" value={ink} options={Object.entries(inks) as [Style['ink'],string][]}
-        change={ink=>setStyle({...style,ink})} />
-    </Box>
-    <Button aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
-      {expanded ? '詳細設定を閉じる' : '背景色・余白・誤り訂正・ロゴ'}
-    </Button>
-    {expanded && <>
+    <StyleControls style={style} ecc={ecc} change={setStyle} canSave={canSave}>
       <Box sx={{display:'grid',gap:1.5,gridTemplateColumns:'repeat(2,minmax(0,1fr))'}}>
-        <Choice label="背景色" value={paper} options={Object.entries(papers) as [Style['paper'],string][]}
-          change={paper=>setStyle({...style,paper})} />
-        <Choice label="余白" value={border} options={borders.map(n=>[n,n+' セル'] as const)}
-          change={border=>setStyle({...style,border})} />
-        <Choice label="誤り訂正" value={ecc} disabled={!!logo} options={levels.map(n=>[n,n] as const)}
-          change={ecc=>setStyle({...style,ecc})} />
+        <Choice label="保存サイズ" value={pixels} options={sizes.map(n=>[n,n+' px'] as const)}
+          change={pixels=>setStyle({...style,pixels})} />
+        <Choice label="コードの色" value={ink} options={Object.entries(inks) as [Style['ink'],string][]}
+          change={ink=>setStyle({...style,ink})} />
       </Box>
-      <Box>
-        <Typography variant="body2">中央のロゴはPNG形式、1 MB・縦横各2048 pxまで。ロゴ使用時の誤り訂正は H です。</Typography>
-        <input hidden type="file" accept="image/png" ref={fileInput} disabled={loading}
-          onChange={event=>{
-            const file=event.target.files?.[0];
-            event.target.value='';
-            if (file) void chooseLogo(file);
-          }} />
-        <Button disabled={loading} onClick={()=>fileInput.current?.click()}>{logo ? 'ロゴを変更' : 'ロゴを選択'}</Button>
-        {logo && <Button disabled={loading} onClick={()=>{setLogo(undefined);setInvalidFile(false);}}>ロゴを外す</Button>}
-        {invalidFile && <Alert severity="error">この画像は使用できません。PNG形式とサイズを確認してください。</Alert>}
-      </Box>
-    </>}
-    {ready && !canSave ? <Alert severity="warning">画像を読み取れません。ロゴを外すか保存サイズを大きくしてください。</Alert>
-      : <Typography role="status" variant="body2" color="text.secondary">
-          {canSave ? '短縮URLとの一致を確認しました。印刷前に実機でも読み取ってください。' : '読み取りを確認中…'}
-        </Typography>}
-    <Stack direction="row" sx={{gap:1,flexWrap:'wrap',justifyContent:'center'}}>
-      <Button disabled={!canSave} variant="contained" onClick={()=>download('png')}>PNGで保存</Button>
-      <Button disabled={!canSave} variant="outlined" onClick={()=>download('svg')}>SVGで保存</Button>
-    </Stack>
-  </Stack>;
+      <Button aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+        {expanded ? '詳細設定を閉じる' : '背景色・余白・誤り訂正・ロゴ'}
+      </Button>
+      {expanded && <>
+        <Box sx={{display:'grid',gap:1.5,gridTemplateColumns:'repeat(2,minmax(0,1fr))'}}>
+          <Choice label="背景色" value={paper} options={Object.entries(papers) as [Style['paper'],string][]}
+            change={paper=>setStyle({...style,paper})} />
+          <Choice label="余白" value={border} options={borders.map(n=>[n,n+' セル'] as const)}
+            change={border=>setStyle({...style,border})} />
+          <Choice label="誤り訂正" value={ecc} disabled={!!logo} options={levels.map(n=>[n,n] as const)}
+            change={ecc=>setStyle({...style,ecc})} />
+        </Box>
+        <Box>
+          <Typography variant="body2">中央のロゴはPNG形式、1 MB・縦横各2048 pxまで。ロゴ使用時の誤り訂正は H です。</Typography>
+          <input hidden type="file" accept="image/png" ref={fileInput} disabled={loading}
+            onChange={event=>{
+              const file=event.target.files?.[0];
+              event.target.value='';
+              if (file) void chooseLogo(file);
+            }} />
+          <Button disabled={loading} onClick={()=>fileInput.current?.click()}>{logo ? 'ロゴを変更' : 'ロゴを選択'}</Button>
+          {logo && <Button disabled={loading} onClick={()=>{setLogo(undefined);setInvalidFile(false);}}>ロゴを外す</Button>}
+          {invalidFile && <Alert severity="error">この画像は使用できません。PNG形式とサイズを確認してください。</Alert>}
+        </Box>
+      </>}
+    </StyleControls>
+  </Box>;
 }
 
 export function LinkQrDialog({ shortUrl, close }: { shortUrl: string; close: () => void }) {
-  return <Dialog open onClose={close} fullWidth maxWidth="xs" aria-label="QRコード">
+  return <Dialog open onClose={close} fullWidth maxWidth="sm" aria-label="QRコード">
     <DialogTitle>QRコード</DialogTitle>
     <DialogContent>
       <Typography variant="body2" sx={{overflowWrap:'anywhere',mb:2}}>{shortUrl}</Typography>
       <QrComposer key={shortUrl} shortUrl={shortUrl} />
+      {import.meta.env.VITE_WEB_API_ENABLED === 'true' && <Typography variant="body2" color="text.secondary" sx={{ mt:1 }}>
+        別名のQRコードは、リンクの詳細で「その他の操作」から「別名URL」を開くと作成できます。
+      </Typography>}
     </DialogContent>
     <DialogActions><Button onClick={close}>閉じる</Button></DialogActions>
   </Dialog>;

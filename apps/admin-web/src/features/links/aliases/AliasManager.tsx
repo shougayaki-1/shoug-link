@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -12,7 +12,9 @@ import Typography from '@mui/material/Typography';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import {createAliasInput,type LinkAlias} from '@shoug-link/admin-contract/links';
 import type {ListItem} from '../list/model.ts';
-import {AliasFailure,changeAlias,loadAliases,notices,type AliasAction,type AliasData} from './requests.ts';
+import {usePublicationState} from '../list/PublicationStatus.tsx';
+import {AliasQr} from './AliasQr.tsx';
+import {AliasFailure,changeAlias,eligibleAlias,loadAliases,notices,type AliasAction,type AliasData} from './requests.ts';
 
 type Props={item:ListItem;badge:ReactNode;reload:()=>void};
 type Existing=Extract<AliasAction,{alias:LinkAlias}>;
@@ -22,8 +24,9 @@ const urlStyle={fontFamily:'monospace',overflowWrap:'anywhere',userSelect:'all'}
 const actionUrl=(action:AliasAction)=>action.kind==='create'
   ? 'https://'+action.domain.hostname+'/'+action.slug : action.alias.shortUrl;
 
-function AliasRow({alias,available,disabled,choose}:{
+function AliasRow({alias,available,disabled,choose,qr}:{
   alias:LinkAlias;available:boolean;disabled:boolean;choose:(action:Existing)=>void;
+  qr?: (trigger:HTMLButtonElement)=>void;
 }) {
   const text=useRef<HTMLParagraphElement>(null);
   const [status,setStatus]=useState('');
@@ -41,8 +44,9 @@ function AliasRow({alias,available,disabled,choose}:{
       {alias.enabled?'別名の設定は有効':'別名は停止中'}{!available && ' ・ ドメイン利用不可'}
     </Typography>
     <Typography ref={text} dir="ltr" sx={urlStyle}>{alias.shortUrl}</Typography>
-    <Stack direction="row" sx={{flexWrap:'wrap',gap:0.5,mt:0.5,'& button':{px:1.5}}}>
-      <Button variant="outlined" onClick={copy}>コピー</Button>
+    <Stack direction="row" sx={{flexWrap:'wrap',gap:0.5,mt:0.5,'& button':{px:{xs:1,sm:1.5},minWidth:48}}}>
+      <Button variant="outlined" disabled={disabled} onClick={copy}>コピー</Button>
+      <Button variant="outlined" disabled={disabled || !qr} onClick={event=>qr?.(event.currentTarget)}>QRコード</Button>
       <Button disabled={disabled || (!alias.enabled && !available)}
         onClick={()=>choose({kind:alias.enabled?'pause':'resume',alias})}>{alias.enabled?'停止':'再開'}</Button>
       <Button color="error" disabled={disabled} onClick={()=>choose({kind:'retire',alias})}>削除</Button>
@@ -54,6 +58,20 @@ function AliasRow({alias,available,disabled,choose}:{
 export function AliasManager({item,badge,reload,close}:Props & {close:()=>void}) {
   const small=useMediaQuery('(max-width:599px)');
   const title=useId();
+  const heading=useRef<HTMLHeadingElement>(null);
+  const trigger=useRef<HTMLButtonElement | null>(null);
+  const [qr,setQr]=useState<LinkAlias>();
+  const [invalidated,setInvalidated]=useState<keyof typeof notices>();
+  // A legacy list may omit the period. Only an explicit null means open-ended.
+  const datesKnown=item.startsAt!==undefined && item.expiresAt!==undefined;
+  const published=usePublicationState(item)==='active' && datesKnown;
+  useLayoutEffect(()=>{
+    if (qr) heading.current?.focus();
+    else if (trigger.current) {
+      (trigger.current.disabled || !trigger.current.isConnected ? heading.current : trigger.current)?.focus();
+      trigger.current=null;
+    }
+  },[qr,published]);
   const [attempt,retry]=useState(0);
   const [data,setData]=useState<AliasData>();
   const [error,setError]=useState<keyof typeof notices>();
@@ -84,12 +102,13 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
     return ()=>controller.abort();
   },[item.id,item.revision,item.etag,attempt]);
 
+  const needsReload=!!pending || !!conflict || error==='denied' || !!invalidated;
   function dismiss() {
     if (sending.current) return;
     close();
-    if (dirty.current || pending || conflict || error==='denied') reload();
+    if (dirty.current || needsReload) reload();
   }
-  const blocked=busy || !!pending || !!conflict || error==='denied';
+  const blocked=busy || needsReload;
   const domain=data?.domains.find(entry=>entry.id===domainId);
   const valid=createAliasInput.shape.slug.safeParse(slug).success;
   const create:AliasAction|undefined=domain && valid ? {kind:'create',domain,slug:slug.toLowerCase()} : undefined;
@@ -133,9 +152,23 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
     setSaved('');
   }
 
-  return <Dialog open onClose={dismiss} fullScreen={small} fullWidth maxWidth="sm" aria-labelledby={title}>
-    <DialogTitle id={title}>{confirm?'別名URLの'+names[confirm.kind]:'別名URLの管理'}</DialogTitle>
-    <DialogContent dividers sx={{overflowWrap:'anywhere'}}>
+  function back() {
+    if (invalidated) {
+      setData(undefined);
+      setSaved('');
+      setError(invalidated);
+    }
+    setQr(undefined);
+  }
+  return <Dialog open onClose={qr ? back : dismiss} fullScreen={small} fullWidth maxWidth="sm" aria-labelledby={title}>
+    <DialogTitle id={title} tabIndex={-1} ref={heading}>
+      {qr?'別名URLのQRコード':confirm?'別名URLの'+names[confirm.kind]:'別名URLの管理'}
+    </DialogTitle>
+    {qr && <DialogContent dividers>
+      {data && published ? <AliasQr item={item} data={data} alias={qr} invalidate={setInvalidated} />
+        : <Alert severity="warning">公開中の別名URLを確認できません。別名一覧に戻ってください。</Alert>}
+    </DialogContent>}
+    <DialogContent dividers sx={{overflowWrap:'anywhere',display:qr?'none':'block'}}>
       {confirm ? <Stack spacing={2}>
         <Typography dir="ltr" sx={urlStyle}>{confirm.alias.shortUrl}</Typography>
         <Typography>{confirm.kind==='retire'
@@ -146,7 +179,7 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
       </Stack> : <Stack spacing={2}>
         <Box>
           <Stack direction="row" sx={{gap:1,alignItems:'center',mb:0.5}}>
-            <Typography variant="subtitle2">主リンク</Typography>{!conflict && badge}
+            <Typography variant="subtitle2">主リンク</Typography>{!conflict && !invalidated && badge}
           </Stack>
           <Typography dir="ltr" sx={urlStyle}>{item.shortUrl}</Typography>
           <Typography variant="body2" color="text.secondary" sx={{mt:1}}>
@@ -184,24 +217,30 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
           </Stack> : <Alert severity="info">新しい別名を追加できるドメインがありません。</Alert>)}
           <Box>
             <Typography component="h3" variant="subtitle1" sx={{fontWeight:700}}>登録済みの別名（{data.aliases.length}件）</Typography>
+            {!datesKnown && data.aliases.length>0 &&
+              <Typography variant="body2">公開期間を確認できないため、別名のQRコードは作成できません。</Typography>}
             {data.aliases.map(alias=><AliasRow key={alias.id} alias={alias} disabled={blocked} choose={choose}
+              qr={published && eligibleAlias(data,alias,item.shortUrl) ? button=>{
+                trigger.current=button;
+                setQr(alias);
+              } : undefined}
               available={data.domains.some(d=>d.id===alias.domainId && alias.shortUrl==='https://'+d.hostname+'/'+alias.slug)} />)}
           </Box>
         </>}
       </Stack>}
     </DialogContent>
-    {error && <Alert role="alert" severity="warning" sx={{overflowWrap:'anywhere'}}>{notices[error]}</Alert>}
-    {saved && <Alert role="status" severity="success">{saved}</Alert>}
+    {!qr && error && <Alert role="alert" severity="warning" sx={{overflowWrap:'anywhere'}}>{notices[error]}</Alert>}
+    {!qr && saved && <Alert role="status" severity="success">{saved}</Alert>}
     <DialogActions sx={{flexWrap:'wrap',gap:0.5}}>
-      {confirm && !pending ? <>
+      {qr ? <Button onClick={back}>別名一覧に戻る</Button> : confirm && !pending ? <>
         <Button autoFocus disabled={busy} onClick={()=>choose()}>キャンセル</Button>
         <Button variant="contained" color={confirm.kind==='resume'?'primary':'error'}
           disabled={busy} onClick={()=>send(confirm)}>{names[confirm.kind]}する</Button>
       </> : <>
         <Button disabled={busy} onClick={dismiss}>
-          {conflict || pending || error==='denied'?'一覧を再取得':'閉じる'}
+          {needsReload?'一覧を再取得':'閉じる'}
         </Button>
-        {!data && error && error!=='denied' && <Button onClick={()=>retry(n=>n+1)}>再読み込み</Button>}
+        {!data && error && !needsReload && <Button onClick={()=>retry(n=>n+1)}>再読み込み</Button>}
         {pending && <Button variant="contained" disabled={busy} onClick={()=>void submit(pending)}>同じ操作を再試行</Button>}
       </>}
     </DialogActions>

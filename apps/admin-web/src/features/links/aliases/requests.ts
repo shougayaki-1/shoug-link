@@ -1,5 +1,5 @@
 import {
-  aliasPage, aliasReceipt, domainPage, linkId, type LinkAlias, type PublicDomain,
+  aliasPage, aliasReceipt, domainPage, linkId, usageView, type LinkAlias, type PublicDomain,
 } from '@shoug-link/admin-contract/links';
 import { webMutation } from '../quick-create/internal.ts';
 
@@ -15,6 +15,7 @@ export const notices = {
   stale:'ほかの変更が保存されました。一覧を再取得してから変更内容を確認してください。',
   taken:'このURLは予約済みです。別の短縮名かドメインを選んでください。',
   limit:'別名の上限は200件です。不要な別名を削除してから追加してください。',
+  exhausted:'主リンクと別名で共有する利用上限に達しています。',
   invalid:'ドメインまたは短縮名を確認してください。利用可能なドメインが変わった可能性があります。',
   wait:'操作が集中しています。時間をおいてから再試行してください。',
   unknown:'変更結果を確認できません。同じ操作を再試行するか、一覧を再取得してください。',
@@ -31,10 +32,8 @@ const aliasPath=(id:string)=>{
   return '/internal/api/links/'+id+'/aliases';
 };
 
-async function read(path:string,cursor:string|null,signal:AbortSignal) {
-  const params=new URLSearchParams({limit:'200'});
-  if (cursor) params.set('cursor',cursor);
-  const response=await fetch(path+'?'+params,{signal,mode:'same-origin',credentials:'same-origin',
+async function read(path:string,signal:AbortSignal) {
+  const response=await fetch(path,{signal,mode:'same-origin',credentials:'same-origin',
     headers:{'X-Shoug-Web':'1'},redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'});
   if (response.status===401 || response.status===403) throw new AliasFailure('denied');
   if (response.status===404) throw new AliasFailure('unavailable');
@@ -47,7 +46,9 @@ async function domains(signal:AbortSignal) {
   const result:PublicDomain[]=[];
   let cursor:string|null=null;
   do {
-    const response=await read('/internal/api/domains',cursor,signal);
+    const params=new URLSearchParams({limit:'200'});
+    if (cursor) params.set('cursor',cursor);
+    const response=await read('/internal/api/domains?'+params,signal);
     const page=domainPage.parse(await response.json());
     for (const item of page.items) {
       if (item.id<=(result.at(-1)?.id??'')) throw new AliasFailure('load');
@@ -62,7 +63,7 @@ async function domains(signal:AbortSignal) {
 export async function loadAliases(id:string,signal:AbortSignal):Promise<AliasData> {
   // A link can have at most 200 non-retired aliases. Never enable edits with
   // only part of a set or a revision belonging to a different parent.
-  const [options,response]=await Promise.all([domains(signal),read(aliasPath(id),null,signal)]);
+  const [options,response]=await Promise.all([domains(signal),read(aliasPath(id)+'?limit=200',signal)]);
   const page=aliasPage.parse(await response.json());
   const etag=response.headers.get('ETag');
   if (page.linkId!==id || page.nextCursor!==null || etag!==`"sl-${id}-v${page.revision}"` ||
@@ -70,6 +71,36 @@ export async function loadAliases(id:string,signal:AbortSignal):Promise<AliasDat
     throw new AliasFailure('load');
   }
   return {domains:options,aliases:page.items,revision:page.revision,etag};
+}
+
+// The list and mutation receipts already enforce the canonical short URL
+// contract. Require one matching domain and reservation for a printable alias.
+export function eligibleAlias(data:AliasData, selected:LinkAlias, primary:string) {
+  const { id, domainId, slug, shortUrl } = selected;
+  if (shortUrl === primary || !selected.enabled || selected.deletedAt !== null) return false;
+  const domains = data.domains.filter(d=>d.id === domainId || shortUrl === 'https://'+d.hostname+'/'+slug);
+  if (domains.length !== 1 || domains[0]!.id !== domainId ||
+      shortUrl !== 'https://'+domains[0]!.hostname+'/'+slug) return false;
+  const found = data.aliases.filter(a=>a.id === id || a.shortUrl === shortUrl ||
+    (a.domainId === domainId && a.slug === slug));
+  const alias = found[0];
+  return found.length === 1 && alias?.id === id && alias.shortUrl === shortUrl &&
+    alias.domainId === domainId && alias.slug === slug && alias.enabled && alias.deletedAt === null;
+}
+
+export async function confirmAliasQr(id:string, primary:string, current:AliasData, selected:LinkAlias,
+  checkLimit:boolean, signal:AbortSignal) {
+  const latest = await loadAliases(id, signal);
+  if (current.etag !== latest.etag || current.revision !== latest.revision ||
+      !eligibleAlias(latest, selected, primary)) throw new AliasFailure('stale');
+  if (!checkLimit) return;
+  // Consumption can change without changing the parent revision.
+  const response = await read('/internal/api/links/'+id+'/usage-limit', signal);
+  const usage = usageView.parse(await response.json());
+  if (usage.linkId !== id || usage.revision !== latest.revision || response.headers.get('ETag') !== latest.etag) {
+    throw new AliasFailure('stale');
+  }
+  if (usage.usageLimit && usage.usedCount >= usage.usageLimit.maxCount) throw new AliasFailure('exhausted');
 }
 
 export async function changeAlias(id:string,current:AliasData,action:AliasAction,key:string):Promise<AliasData> {

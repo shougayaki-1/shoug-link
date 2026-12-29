@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test, before, after } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { chromium, webkit } from 'playwright';
+import { createServer } from 'vite';
+import { button, openTool, rowCommand } from './ui.mjs';
+import { styleKey } from '../src/features/links/qr/saved-style.ts';
+
+let server, browser, origin;
+before(async ()=>{
+  server = await createServer({
+    root:fileURLToPath(new URL('../', import.meta.url)), envFile:false,
+    define:{ 'import.meta.env.VITE_WEB_API_ENABLED':'"true"', 'import.meta.env.VITE_STRICT_LIMITS_ENABLED':'"true"' },
+    server:{ host:'127.0.0.1', port:0, strictPort:true, hmr:false }, logLevel:'error',
+  });
+  await server.listen(0);
+  origin = 'http://127.0.0.1:' + server.httpServer.address().port;
+  browser = await (process.env.SHOUG_WORKSPACE_BROWSER === 'webkit' ? webkit : chromium).launch();
+});
+after(async ()=>{ await browser?.close(); await server?.close(); });
+
+const id = n=>'019c181a-0000-7000-8000-' + String(n).padStart(12,'0');
+const createdAt = '2026-01-01T00:00:00.000Z';
+const primary = 'https://main.test/poster';
+const target = 'https://print.test/poster';
+const waitForDecode = dialog=>dialog.getByText(/短縮URLとの一致を確認/).waitFor();
+const slot = dialog=>dialog.locator('summary').filter({ hasText:'この端末のスタイル' });
+
+async function workspace(t, width, period = {}) {
+  const context = await browser.newContext({ viewport:{width,height:800}, colorScheme:width === 320 ? 'dark' : 'light',
+    isMobile:width === 320, hasTouch:width === 320, serviceWorkers:'block', acceptDownloads:true });
+  const page = await context.newPage();
+  const errors = [], downloads = [];
+  page.setDefaultTimeout(8000);
+  page.on('pageerror', error=>errors.push(error.message));
+  page.on('download', download=>downloads.push(download));
+  t.after(async ()=>{ await context.close(); assert.deepEqual(errors, []); });
+  const item = { id:id(1), slug:'poster', title:'合成テスト', status:'active', createdAt,
+    destinationUrl:'https://destination.test/article?private=1', shortUrl:primary, description:null,
+    etag:'"sl-'+id(1)+'-v1"', revision:1, startsAt:null, expiresAt:null, ...period };
+  const alias = { id:id(3), domainId:id(2), createdAt, slug:'poster', shortUrl:target, enabled:true, deletedAt:null };
+  const domain = { id:id(2), hostname:'print.test', isDefault:true };
+  const state = { aliases:[alias], domains:[domain], read:0, lists:0, usedCount:0 };
+  await context.route('**/*', async route=>{
+    const request = route.request(), url = new URL(request.url());
+    if (url.origin !== origin || request.method() !== 'GET') {
+      errors.push('Unexpected external request or write');
+      return route.abort();
+    }
+    if (!url.pathname.startsWith('/internal/api/')) return route.continue();
+    const list = items=>({items,nextCursor:null});
+    const owner = { linkId:item.id, revision:item.revision };
+    const headers = { ETag:item.etag };
+    switch (url.pathname.slice('/internal/api/'.length)) {
+      case 'folders': case 'tags': return route.fulfill({ json:list([]) });
+      case 'links': state.lists++; return route.fulfill({ json:list([item]) });
+      case 'domains': return route.fulfill({ json:list(state.domains) });
+      case 'links/'+item.id+'/aliases':
+        state.read++;
+        if (state.hold) await state.hold;
+        if (state.denied) return route.fulfill({ status:403 });
+        return route.fulfill({ headers, json:{...owner,...list(state.aliases)} });
+      case 'links/'+item.id+'/usage-limit':
+        return route.fulfill({ headers, json:{...owner, usedCount:state.usedCount,
+          usageLimit:{maxCount:1, requiresConfirmation:true}} });
+      default: errors.push(url.pathname); return route.abort();
+    }
+  });
+  if (period.startsAt) await page.clock.install({ time:new Date(createdAt) });
+  await page.goto(origin);
+  const row = page.getByRole('listitem');
+  const dialog = page.getByRole('dialog');
+  await openTool(page, row, primary+' の別名URLを管理');
+  const show = button(dialog.getByRole('group',{ name:target, exact:true }), 'QRコード');
+  await show.waitFor();
+  return { page, row, dialog, state, alias, show, downloads };
+}
+
+async function downloadQr(page, dialog, format, size, expected) {
+  const event = page.waitForEvent('download');
+  await button(dialog,format.toUpperCase()+'で保存').click();
+  const download = await event;
+  const bytes = await readFile(await download.path());
+  if (format === 'svg') assert.doesNotMatch(bytes.toString(), /destination\.test|private|<script|href="https?:/);
+  const mime = format === 'svg' ? 'image/svg+xml' : 'image/png';
+  const decoded = await page.evaluate(async src=>{
+    const image = new Image();
+    image.src = src;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    const w = canvas.width = image.naturalWidth, h = canvas.height = image.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image,0,0);
+    const pixels = ctx.getImageData(0,0,w,h).data;
+    return [w,h,window.jsQR(pixels,w,h)?.data];
+  }, 'data:'+mime+';base64,'+bytes.toString('base64'));
+  assert.deepEqual(decoded,[size,size,expected]);
+}
+
+for (const width of [1280,320]) test('save the selected alias and reuse only its style at '+width,async t=>{
+  const { page, row, dialog, state, show } = await workspace(t, width);
+  const draft = dialog.getByRole('textbox',{name:'短縮名'});
+  await draft.fill('new-draft');
+  await show.click();
+  await dialog.getByRole('heading',{name:'別名URLのQRコード'}).waitFor();
+  await waitForDecode(dialog);
+  for (const name of ['PNGで保存','SVGで保存']) {
+    assert.ok(await button(dialog,name).evaluate(el=>{
+      const box = el.getBoundingClientRect(), content = el.closest('.MuiDialogContent-root').getBoundingClientRect();
+      return box.height >= 48 && box.top >= content.top && box.bottom <= content.bottom;
+    }));
+  }
+  await dialog.getByLabel('コードの色').selectOption('#00483D');
+  await dialog.getByLabel('保存サイズ').selectOption('256');
+  await dialog.getByRole('button',{name:/背景色・余白/}).click();
+  await dialog.getByLabel('背景色').selectOption('#FFF7E3');
+  await dialog.getByLabel('余白').selectOption('6');
+  await dialog.locator('input[type=file]').setInputFiles({name:'synthetic-name.png', mimeType:'image/png',
+    buffer:await readFile(new URL('../public/link-180.png',import.meta.url))});
+  await dialog.locator('svg image').waitFor();
+  await waitForDecode(dialog);
+  assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
+  await slot(dialog).click();
+  await button(dialog,'スタイルを保存').click();
+  const style = { ink:'#00483D', paper:'#FFF7E3', pixels:256, border:6, ecc:'H' };
+  assert.deepEqual(await page.evaluate(()=>({...localStorage})), { [styleKey]:JSON.stringify(style) });
+  assert.ok(await dialog.evaluate(el=>[el,...el.querySelectorAll('.MuiDialogContent-root')].every(e=>e.scrollWidth<=e.clientWidth)));
+  await page.addScriptTag({path:fileURLToPath(import.meta.resolve('jsqr'))});
+  for (const format of ['png','svg']) await downloadQr(page, dialog, format, 256, target);
+  assert.equal(state.read,4);
+  await button(dialog,'別名一覧に戻る').click();
+  assert.equal(await draft.inputValue(),'new-draft');
+  assert.ok(await show.evaluate(el=>el===document.activeElement));
+  await button(dialog,'閉じる').click();
+
+  await page.reload();
+  await rowCommand(page,row,'QRコード');
+  assert.equal(await dialog.getByLabel('保存サイズ').inputValue(),'512');
+  await button(dialog,'マイスタイル').click();
+  await waitForDecode(dialog);
+  assert.equal(await dialog.getByLabel('コードの色').inputValue(),style.ink);
+  assert.equal(await dialog.locator('svg image').count(),0);
+  await page.addScriptTag({path:fileURLToPath(import.meta.resolve('jsqr'))});
+  await downloadQr(page, dialog,'png',256,primary);
+  assert.equal(state.read,4);
+  await slot(dialog).click();
+  await button(dialog,'スタイルを上書き').click();
+  assert.equal(await button(dialog,'マイスタイル').getAttribute('aria-pressed'),'true');
+  await button(dialog,'保存を削除').click();
+  assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
+  assert.equal(await button(dialog,'マイスタイル').count(),0);
+});
+
+test('a stale reservation closes the old alias controls until the list is fetched again',async t=>{
+  const { page, dialog, state, alias, show, downloads } = await workspace(t, 320);
+  state.aliases = [alias,{...alias,id:id(4)}];
+  await show.click();
+  await dialog.getByText(/登録状態が一致しません/).waitFor();
+  assert.equal(await dialog.getByRole('img').count(),0);
+  await page.keyboard.press('Escape');
+  await dialog.getByText(/ほかの変更が保存されました/).waitFor();
+  assert.equal(await show.count(),0);
+  assert.equal(await button(dialog,'コピー').count(),0);
+  assert.equal(await button(dialog,'停止').count(),0);
+  const lists = state.lists;
+  state.aliases = [alias];
+  await button(dialog,'一覧を再取得').click();
+  await page.getByRole('listitem').waitFor();
+  assert.equal(state.lists,lists+1);
+  assert.equal(downloads.length,0);
+});
+
+test('lost access during a download prevents copying from an obsolete alias page',async t=>{
+  const { page, dialog, state, show, downloads } = await workspace(t, 1280);
+  await show.click();
+  await waitForDecode(dialog);
+  state.denied = true;
+  await button(dialog,'PNGで保存').click();
+  await dialog.getByText(/ログイン状態と操作権限/).waitFor();
+  await button(dialog,'別名一覧に戻る').click();
+  await dialog.getByText(/ログイン状態と操作権限/).waitFor();
+  assert.equal(await show.count(),0);
+  assert.equal(await button(dialog,'コピー').count(),0);
+  assert.equal(await dialog.getByText(/別名の設定は有効/).count(),0);
+  const lists = state.lists;
+  await page.keyboard.press('Escape');
+  await page.getByRole('listitem').waitFor();
+  assert.equal(state.lists,lists+1);
+  assert.equal(downloads.length,0);
+});
+
+test('newly consumed limits and removed domains block downloads',async t=>{
+  const { page, dialog, state, show, downloads } = await workspace(t, 320);
+  await show.click();
+  await waitForDecode(dialog);
+  state.usedCount = 1;
+  await button(dialog,'SVGで保存').click();
+  await dialog.getByText(/利用上限に達して/).waitFor();
+  assert.equal(await button(dialog,'PNGで保存').count(),0);
+  assert.ok(await dialog.getByRole('alert').evaluate(el=>el===document.activeElement));
+  await page.keyboard.press('Escape');
+  state.usedCount = 0;
+  await show.click();
+  await waitForDecode(dialog);
+  state.domains = [];
+  await button(dialog,'PNGで保存').click();
+  await dialog.getByText(/登録状態が一致しません/).waitFor();
+  assert.equal(downloads.length,0);
+});
+
+test('an omitted publication setting is not permission to distribute an alias',async t=>{
+  const { dialog, show, downloads } = await workspace(t,320,{expiresAt:undefined});
+  await dialog.getByText(/公開期間を確認できない/).waitFor();
+  assert.ok(await show.isDisabled());
+  assert.equal(downloads.length,0);
+});
+
+test('the publication window changes while open and cancelled checks cannot download',async t=>{
+  const { page, dialog, state, show, downloads } = await workspace(t,1280,{
+    startsAt:'2026-01-01T00:01:00.000Z', expiresAt:'2026-01-01T00:02:00.000Z',
+  });
+  assert.ok(await show.isDisabled());
+  await page.clock.fastForward(60000);
+  await show.click();
+  await waitForDecode(dialog);
+  const hold = Promise.withResolvers();
+  state.hold = hold.promise;
+  await button(dialog,'PNGで保存').click();
+  await dialog.getByText(/登録状態を確認中/).waitFor();
+  await dialog.getByLabel('コードの色').selectOption('#00483D');
+  hold.resolve();
+  await waitForDecode(dialog);
+  await page.clock.fastForward(60000);
+  await dialog.getByText(/公開中の別名URLを確認できません/).waitFor();
+  await page.keyboard.press('Escape');
+  assert.ok(await show.isDisabled());
+  assert.equal(downloads.length,0);
+});
+
+test('blocked storage leaves the editor and downloads usable',async t=>{
+  const { page, dialog, show } = await workspace(t,320);
+  await page.evaluate(()=>Object.defineProperty(window,'localStorage',{
+    get(){ throw new DOMException('blocked','SecurityError'); },
+  }));
+  await show.click();
+  await waitForDecode(dialog);
+  await slot(dialog).click();
+  await button(dialog,'スタイルを保存').click();
+  await dialog.getByText(/端末に変更を保存できません/).waitFor();
+  assert.equal(await button(dialog,'マイスタイル').count(),0);
+  assert.ok(await button(dialog,'PNGで保存').isEnabled());
+});

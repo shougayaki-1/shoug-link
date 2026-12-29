@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { makeQr, svgUrl } from '../src/features/links/qr/qr.ts';
+import { makeQr, presets, svgUrl } from '../src/features/links/qr/qr.ts';
+import { readStyle, writeStyle } from '../src/features/links/qr/saved-style.ts';
+
+test('only supported visual settings round trip through the local style slot', () => {
+  const style = presets.カード;
+  assert.equal(readStyle(null), undefined);
+  const privateFields = { name:'draft', logo:'private.png', url:'https://short.test/example' };
+  assert.deepEqual(JSON.parse(writeStyle({ ...style, ...privateFields })), style);
+  assert.deepEqual(readStyle(writeStyle(style)), style);
+  for (const patch of [privateFields, { ink:[style.ink] }, { paper:'constructor' }, { ink:'red' },
+    { border:3 }, { ecc:'q' }, { pixels:'1024' }, { pixels:16384 }]) {
+    assert.throws(()=>readStyle(JSON.stringify({ ...style, ...patch })));
+  }
+  assert.throws(()=>readStyle('broken'));
+  assert.throws(()=>writeStyle({ ...style, ink:'private' }));
+});
 
 test('QR rejects credentialed, noncanonical and unbounded inputs', () => {
   for (const input of [
