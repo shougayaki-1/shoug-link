@@ -35,6 +35,9 @@ for dependencies, test scope, rollout constraints and pending owner decisions.
 
 ## Recovery and capacity
 
+Start with the [incident guide](docs/operations/README.md) to identify
+the affected service, decide when to stop, and check readiness to resume.
+
 Run `node packages/core-db/scripts/drill-recovery.mjs` for a self-contained
 recovery rehearsal with synthetic Core and Analytics data. See the
 [operations guide](docs/operations/recovery.md) for daily backup checks,
