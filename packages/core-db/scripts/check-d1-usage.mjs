@@ -40,8 +40,17 @@ export function checkD1Usage(input) {
   if (!Array.isArray(active) || active.some(name => !activities.some(([, , id]) => name === id))) {
     throw Error('Unknown activity');
   }
-  return Object.fromEntries(Object.entries(scopes).map(([name, scope]) =>
+  const report = Object.fromEntries(Object.entries(scopes).map(([name, scope]) =>
     [name, reading(input[name], scope, active)]));
+  // The account includes these databases and may include more. Even if one
+  // reading is missing, a known subtotal is a lower bound on account usage.
+  const subtotal = [input.coreBytes, input.analyticsBytes]
+    .reduce((bytes, db) => db?.used == null ? bytes : bytes + BigInt(db.used), 0n);
+  if (input.accountBytes?.used != null && BigInt(input.accountBytes.used) < subtotal) {
+    if (report.accountBytes.level === 'below-warning') report.accountBytes = { level:'unknown' };
+    report.accountBytes.inconsistent = true;
+  }
+  return report;
 }
 
 if (import.meta.main) {

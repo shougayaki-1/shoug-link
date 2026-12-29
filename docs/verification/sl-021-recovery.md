@@ -64,6 +64,14 @@ Core と Analytics の容量はそれぞれ P2 で、DB ごとに異なる確認
 node --test packages/core-db/test/d1-usage.test.mjs
 ```
 
+## 入力の取り違えを想定した追試
+
+2026-12-29、Node.js 24.12.0 の一時領域で合成訓練と20件の試験（復旧9、台帳5、使用量6）が成功した。Context7 は月間上限のため、以下の公式資料を確認した。
+
+合成台帳で同じ世代に `externalVerified` を先に偽、次に真の順で記入すると、初版では終了値0になった。日次書込でも同じ `used` に 97,000 と 12,000 を併記すると、10万行に対する P1 が消えた。[ECMAScript の JSON.parse](https://tc39.es/ecma262/multipage/structured-data.html#sec-json.parse) では後の値が残るため、[RFC 8259 のオブジェクト名の一意性](https://www.rfc-editor.org/rfc/rfc8259.html#section-4)を両コマンドで検査する。[UTF-8 の復号エラー](https://nodejs.org/download/release/v24.12.0/docs/api/util.html#textdecoderdecodeinput-options)も拒否する。重複は入れ子やエスケープ表記でも終了値2となり、入力を出力しなかった。
+
+総容量の使用量 999 バイト、Core 600 バイト、Analytics 400 バイトで各使用率が警告未満でも、終了値1で総容量の再計測を求めるようにした。総容量の警告がすでに P1 の場合はそれを維持し、片方が欠測でも判明した部分だけで不整合が分かれば表示する。現行の照合コマンドに移行 0005 までの合成 Core を2つ渡した場合は、旧版同士でも `schema mismatch` と終了値1を確認した。
+
 ## 未検証の範囲
 
 この訓練は各 SQLite データベースを順番に取得する。実際の D1 で同じ時点を保証する仕組み、

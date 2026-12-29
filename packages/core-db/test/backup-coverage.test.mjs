@@ -65,3 +65,17 @@ test('the offline command distinguishes gaps from malformed or private input wit
     assert.doesNotMatch(result.stderr, /private-marker|capturedAt/);
   }
 });
+
+test('the inventory rejects duplicate verification flags, including escaped names', () => {
+  const valid = JSON.stringify(history(Date.now()));
+  const flag = '"externalVerified":true';
+  const escaped = '"external\\u0056erified":true';
+  const run = input => spawnSync(process.execPath, [checker], { input, encoding:'utf8' });
+  assert.equal(run(valid.replace(flag, escaped)).status, 0);
+  for (const duplicate of [flag, escaped]) {
+    const result = run(valid.replace(flag, '"externalVerified":false,' + duplicate));
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, '');
+    assert.doesNotMatch(result.stderr, /external|capturedAt/);
+  }
+});

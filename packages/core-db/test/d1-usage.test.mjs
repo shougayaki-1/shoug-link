@@ -66,3 +66,37 @@ test('reject invalid counts, limits and unrecognized fields without exposing inp
   const oversized = spawnSync(process.execPath, [checker], { input:' '.repeat(1024 * 1024) + '{}' });
   assert.equal(oversized.status, 2);
 });
+
+test('duplicate resource or measurement names cannot hide a high reading', () => {
+  for (const input of [
+    '{"dailyRowsRead":{"used":97,"limit":100},"dailyRows\\u0052ead":{"used":0,"limit":100}}',
+    '{"dailyRowsWritten":{"used":97000,"used":12000,"limit":100000}}',
+    '{"coreBytes":{"used":"private-marker","\\u0075sed":0,"limit":100}}',
+    '{"active":["metadata"],"active":[]}',
+  ]) {
+    const result = spawnSync(process.execPath, [checker], { input, encoding:'utf8' });
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, '');
+    assert.doesNotMatch(result.stderr, /private-marker|97000|dailyRows|coreBytes|metadata/);
+  }
+});
+
+test('an account total below known database usage needs remeasurement and preserves warnings', () => {
+  const pair = {
+    dailyRowsRead:sample(0), dailyRowsWritten:sample(0), accountBytes:sample(1000),
+    coreBytes:sample(600), analyticsBytes:sample(400),
+  };
+  assert.equal(run(pair).status, 0);
+  const result = run({ ...pair, accountBytes:sample(999) });
+  assert.equal(result.status, 1);
+  assert.deepEqual(JSON.parse(result.stdout).accountBytes, { level:'unknown', inconsistent:true });
+
+  const partial = checkD1Usage({ accountBytes:sample(1000), coreBytes:{used:1001} });
+  assert.equal(partial.accountBytes.inconsistent, true);
+  assert.equal(partial.coreBytes.level, 'unknown');
+  assert.equal(partial.analyticsBytes.level, 'unknown');
+  const high = checkD1Usage({ ...pair, accountBytes:sample(9500), coreBytes:sample(9600), active });
+  assert.deepEqual(high.accountBytes, { level:'P1', percent:95, threshold:95, review:active, inconsistent:true });
+  assert.equal(high.coreBytes.level, 'P1');
+  assert.equal(high.analyticsBytes.level, 'below-warning');
+});
