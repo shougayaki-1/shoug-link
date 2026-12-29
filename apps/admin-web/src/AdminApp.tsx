@@ -13,6 +13,7 @@ import type { ListLinks } from './features/links/list/model.ts';
 import { TextImport } from './features/links/TextImport.tsx';
 import { QuickCreate } from './features/links/quick-create/QuickCreate.tsx';
 import type { OpenCreated } from './features/links/quick-create/created-detail.ts';
+import type { CreatedPublication } from './features/links/quick-create/useCreatedPublication.ts';
 import type { CreateLink } from './features/links/quick-create/model.ts';
 import { markCreateReview, needsCreateReview } from './features/links/quick-create/review.ts';
 import styles from './ui/admin.css?inline';
@@ -34,7 +35,7 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
   const refresh = () => setGeneration(value => value + 1);
   const importLinks = createLink && !review ? () => setImporting(true) : undefined;
 
-  const create = (openCreated?: OpenCreated, canRead = false) => review && createLink ? <Alert severity="warning">
+  const create = (openCreated?: OpenCreated, canRead = false, publication?: CreatedPublication) => review && createLink ? <Alert severity="warning">
     <strong>前回の作成結果を確認してください</strong>
     <div>短縮URLが発行済みの可能性があります。重複を防ぐため、一覧で登録状況を確認してください。</div>
     <Button onClick={() => {
@@ -43,7 +44,7 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
       setReview(false);
     }}>一覧を確認しました</Button>
   </Alert> : <QuickCreate destination={destination} createLink={createLink} writeClipboard={writeClipboard}
-    onCreated={refresh} openCreated={openCreated} canRead={canRead} />;
+    onCreated={refresh} openCreated={openCreated} canRead={canRead} publication={publication} />;
 
   return <>
     {listLinks ? <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard}

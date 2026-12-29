@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type
 import { defaults, CreateOptions, type UnavailableSetting } from './CreateOptions.tsx';
 import { CreatedDetailButton } from './CreatedDetailButton.tsx';
 import type { OpenCreated } from './created-detail.ts';
+import type { CreatedPublication } from './useCreatedPublication.ts';
+import { PublicationNotice, usePublicationWarning } from '../list/PublicationStatus.tsx';
 import { Icon, IconButton } from '../../../ui/Icon.tsx';
 import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
 import Alert from '@mui/material/Alert';
@@ -18,6 +20,7 @@ type Props = {
   onCreated: () => void;
   canRead: boolean;
   openCreated?: OpenCreated;
+  publication?: CreatedPublication;
   destination: RefObject<HTMLInputElement | null>;
   createLink?: CreateLink;
   writeClipboard?: (text: string) => Promise<void>;
@@ -44,7 +47,7 @@ function subscribeToNetwork(update: () => void) {
   };
 }
 
-export function QuickCreate({ destination: input, createLink, onCreated, openCreated, canRead, writeClipboard = copyToBrowserClipboard }: Props) {
+export function QuickCreate({ destination: input, createLink, onCreated, openCreated, canRead, publication, writeClipboard = copyToBrowserClipboard }: Props) {
   const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine);
   const [value, setValue] = useState('');
   const [options, setOptions] = useState(defaults);
@@ -64,6 +67,17 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
   const copying = useRef(false);
   const output = useRef<HTMLInputElement>(null);
   const copyButton = useRef<HTMLButtonElement>(null);
+  const latest = state.kind === 'success' && publication?.latest?.id === state.receipt.id
+    && publication.latest.shortUrl === state.receipt.shortUrl ? publication.latest : undefined;
+  const shareTarget = state.kind === 'success' && { shortUrl:state.receipt.shortUrl, publication:latest };
+  const deleted = latest?.status === 'deleted';
+  const warning = usePublicationWarning(latest);
+  useEffect(() => {
+    if (deleted) {
+      setQr(false);
+      setCopyState('idle');
+    }
+  }, [deleted]);
 
   const parsedDestination = parseDestination(value);
   const intentKey = createIntentKey(parsedDestination, options, protect);
@@ -88,6 +102,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
 
   function startAnother() {
     if (copying.current) return;
+    publication?.track();
     setUnavailable(undefined);
     setCopyState('idle');
     setValue('');
@@ -139,6 +154,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
         if (receipt) {
           pending.current.delete(intentKey);
           focusCopy.current = form.current?.contains(document.activeElement) || document.activeElement === document.body;
+          publication?.track(receipt);
           setState({ kind: 'success', receipt, summary: (oneUse ? '（1回限定）' : '') + (protect ? '（パスワード保護）' : '') });
           setOptions(defaults);
           setUnavailable(undefined);
@@ -167,7 +183,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
   }
 
   async function copy() {
-    if (state.kind !== 'success' || copying.current) return;
+    if (state.kind !== 'success' || deleted || copying.current) return;
     copying.current = true;
     setCopyState('copying');
     try {
@@ -202,6 +218,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
             placeholder="URLを貼り付け" value={value} readOnly={busy || copyState === 'copying'}
             disabled={!createLink} aria-invalid={!!fieldError} aria-describedby={fieldError ? 'create-error' : undefined}
             onChange={event => {
+              if (state.kind === 'success') publication?.track();
               setValue(event.target.value);
               setFieldError('');
               setCopyState('idle');
@@ -245,29 +262,34 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
       setConfiguring(false);
       setOptions(next);
       if (JSON.stringify(next) !== JSON.stringify(options)) {
+        if (state.kind === 'success') publication?.track();
         setInvalidPassword(false);
         setState({ kind: 'idle' });
       }
     }} />}
     {state.kind === 'success' && <div className="sl-created">
       <div className="sl-created-heading">
-        <div role="status"><Icon name="check" size={18} />短縮URLを作成しました{state.summary}</div>
+        <div role="status">{deleted ? '作成したリンクはごみ箱にあります。' :
+          <><Icon name="check" size={18} />短縮URLを作成しました{state.summary}</>}</div>
         <IconButton label="別のリンクを作る" icon="close" onClick={startAnother} disabled={copyState === 'copying'} />
       </div>
-      <input readOnly ref={output} aria-label="短縮URL" value={state.receipt.shortUrl} autoComplete="off" dir="ltr"
-        onFocus={event => event.target.select()} />
-      <div className="sl-created-actions">
-        <Button ref={copyButton} variant="outlined" startIcon={<Icon name="copy" size={18} />}
-          onClick={copy} disabled={copyState === 'copying'}>URLをコピー</Button>
-        <Button variant="outlined" startIcon={<Icon name="qr" size={18} />} aria-label="QRコードを表示"
-          onClick={() => setQr(true)}>QRコード</Button>
-        {openCreated && <CreatedDetailButton receipt={state.receipt} open={openCreated} />}
-      </div>
-      {copyState === 'copied' && <span role="status">コピーしました。</span>}
-      {copyState === 'failed' && <Alert severity="warning">
-        自動でコピーできませんでした。選択したURLを手動でコピーしてください。
-      </Alert>}
-      {qr && <LinkQrDialog shortUrl={state.receipt.shortUrl} close={() => setQr(false)} />}
+      {!deleted && <>
+        <PublicationNotice warning={warning} />
+        <input readOnly ref={output} aria-label="短縮URL" value={state.receipt.shortUrl} autoComplete="off" dir="ltr"
+          onFocus={event => event.target.select()} />
+        <div className="sl-created-actions">
+          <Button ref={copyButton} variant="outlined" startIcon={<Icon name="copy" size={18} />}
+            onClick={copy} disabled={copyState === 'copying'}>URLをコピー</Button>
+          <Button variant="outlined" startIcon={<Icon name="qr" size={18} />} aria-label="QRコードを表示"
+            onClick={() => setQr(true)}>QRコード</Button>
+          {openCreated && <CreatedDetailButton receipt={latest ?? state.receipt} open={openCreated} />}
+        </div>
+        {copyState === 'copied' && <span role="status">コピーしました。</span>}
+        {copyState === 'failed' && <Alert severity="warning">
+          自動でコピーできませんでした。選択したURLを手動でコピーしてください。
+        </Alert>}
+        {qr && shareTarget && <LinkQrDialog {...shareTarget} close={() => setQr(false)} />}
+      </>}
     </div>}
   </section>;
 }

@@ -43,7 +43,8 @@ const actions = {
   },
 };
 
-async function submit({item,key,change}:Job):Promise<Job['result']> {
+type Committed = (item: ListItem) => void;
+async function submit({item,key,change}:Job, onCommitted: Committed):Promise<Job['result']> {
   if (!change) return 'unavailable';
   try {
     const {sent,response}=await webMutation('/internal/api/links/'+item.id,
@@ -53,7 +54,7 @@ async function submit({item,key,change}:Job):Promise<Job['result']> {
     if (!sent) return 'unknown';
     if ([404,409,412].includes(response.status)) return 'conflict';
     if (response.status===422) return 'failed';
-    await readLinkReceipt(item,response,change);
+    onCommitted(await readLinkReceipt(item,response,change));
     return 'done';
   } catch {
     return 'unknown';
@@ -69,7 +70,7 @@ function displayEnd(value: string | null | undefined) {
   return value ? japanTime(value).replace('T', ' ').replace(/(:00)?\.000$/, '') : '期限なし';
 }
 
-function Batch({items,initial,dismiss}:{items:ListItem[];initial:Action;dismiss:(refresh:boolean)=>void}) {
+function Batch({items,initial,dismiss,onCommitted}:{items:ListItem[];initial:Action;dismiss:(refresh:boolean)=>void;onCommitted:Committed}) {
   const [action,setAction]=useState(initial);
   const [id,setId]=useState('');
   const [end,setEnd]=useState('');
@@ -134,7 +135,7 @@ function Batch({items,initial,dismiss}:{items:ListItem[];initial:Action;dismiss:
           expired=true;
           break;
         }
-        const result=await submit(job);
+        const result=await submit(job,onCommitted);
         // A later rejection does not settle an earlier ambiguous response.
         const unconfirmed=result==='unknown' || (job.unconfirmed && result!=='done');
         setJobs(previous=>previous?.map(row=>row.key===job.key?{...row,result,unconfirmed}:row));
@@ -239,13 +240,14 @@ function Batch({items,initial,dismiss}:{items:ListItem[];initial:Action;dismiss:
 
 // Keep the submitted page and keys alive even if a history navigation or an
 // unrelated creation refreshes the list while a batch is running.
-export function BulkActions({ items, dismiss }: {
-  items: ListItem[]; dismiss: (refresh: boolean) => void;
+export function BulkActions({ items, dismiss, onCommitted }: {
+  items: ListItem[]; dismiss: (refresh: boolean) => void; onCommitted: Committed;
 }) {
   const [action, setAction] = useState<Action>();
   const active = items.filter(item => item.status === 'active');
   const paused = items.filter(item => item.status === 'paused');
-  if (action) return <Batch initial={action} items={action === 'pause' ? active : action === 'resume' ? paused : items} dismiss={dismiss} />;
+  if (action) return <Batch initial={action} items={action === 'pause' ? active : action === 'resume' ? paused : items}
+    dismiss={dismiss} onCommitted={onCommitted} />;
   return <Panel title="一括操作" close={() => dismiss(false)}>
     <div className="sl-bulk-actions">
       <Button onClick={() => setAction('add')}>選択したリンクを分類（{items.length}件）</Button>

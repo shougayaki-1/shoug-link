@@ -213,6 +213,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await editor.getByRole('combobox',{name:'公開設定'}).selectOption('paused');
     await save();
     await row.getByText('試験用',{exact:true}).waitFor();
+    const creation = page.getByRole('region',{name:'リンクを短縮'});
+    await creation.getByText(/停止中のため転送されません/).waitFor();
     for (const method of ['GET','HEAD']) {
       const stopped = await redirect.fetch(new Request(short,{method}),{CORE_DB:binding});
       assert.equal(stopped.status,410);
@@ -252,8 +254,17 @@ test('isolated web build → signed session → SQLite → public redirect', asy
       await row.waitFor({state:'detached'});
     };
     await confirm('ごみ箱に移動');
+    await creation.getByText('作成したリンクはごみ箱にあります。').waitFor();
+    for (const action of ['URLをコピー','QRコードを表示','詳細を開く']) {
+      assert.equal(await button(creation,action).count(),0);
+    }
+    assert.equal(await creation.getByRole('textbox',{name:'短縮URL',exact:true}).count(),0);
+    assert.ok(await button(creation,'別のリンクを作る').isEnabled());
     await button(page.getByRole('navigation',{name:'メイン'}),'ごみ箱').click();
     await confirm('復元');
+    await creation.getByText(/停止中のため転送されません/).waitFor();
+    assert.equal(await creation.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue(),short);
+    assert.ok(await button(creation,'URLをコピー').isEnabled());
     await page.getByText('条件に合うリンクがありません。').waitFor();
     assert.deepEqual({...db.prepare('SELECT status,revision FROM links').get()},{status:'paused',revision:5});
     await page.getByRole('combobox',{name:'状態'}).selectOption('paused');

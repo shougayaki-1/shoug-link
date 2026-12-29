@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { internalCreate } from '../src/features/links/quick-create/internal.ts';
 import { findCreatedLink } from '../src/features/links/quick-create/created-detail.ts';
+import { observedPublication } from '../src/features/links/quick-create/useCreatedPublication.ts';
 
 const id = '019c181a-0000-7000-8000-000000000099';
 const second = '019c181a-0000-7000-8000-000000000098';
@@ -13,6 +14,22 @@ const body = {
   status: 'active', createdAt: '2026-01-01T00:00:00.000Z', folderId: null, tagIds: [],
 };
 const row = { ...body, etag, title: '作成後', description: null };
+
+test('a created result only follows the same ID and primary URL forward, retaining no editor data', () => {
+  const one = { ...receipt, status:'active', startsAt:null, expiresAt:null };
+  const next = { ...row, revision:2, status:'deleted', etag:'"sl-'+id+'-v2"', startsAt:null, expiresAt:null };
+  for (const page of [[], [row], [{ ...next, id:second, etag:'"sl-'+second+'-v2"' }],
+    [{ ...next, shortUrl:'https://other.test/abc123' }], [{ ...next, etag }]]) {
+    assert.equal(observedPublication(one,page),one);
+  }
+  const deleted = observedPublication(one,[next]);
+  assert.deepEqual(deleted,{...one, revision:2, etag:next.etag, status:'deleted'});
+  assert.equal(observedPublication(deleted,[row]),deleted);
+  assert.equal(observedPublication(deleted,[{...next,status:'active'}]),deleted);
+  const restored = {...next, revision:3, etag:'"sl-'+id+'-v3"', status:'paused'};
+  assert.equal(observedPublication(deleted,[restored]).status,'paused');
+  assert.equal(observedPublication(undefined,[restored]),undefined);
+});
 
 test('only a complete matching 201 yields a minimal receipt, including optional protection settings', async t => {
   let reply;

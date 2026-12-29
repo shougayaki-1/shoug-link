@@ -567,6 +567,41 @@ test('created details preserve a cursor and an unrelated draft, then save the la
   assert.equal(attempts.length, 1);
 });
 
+test('the created result follows a committed batch even when a later list is older or filtered', async t => {
+  const { page, items } = await workspace(t, 320, 640, 'dark');
+  const { created, create, open, attempts } = await issueLink(page,items);
+  const old = { ...created };
+  await button(page, '複数選択').tap();
+  await rows(page).first().getByRole('checkbox').check();
+  await rows(page).nth(1).getByRole('checkbox').check();
+  await button(page, '一括操作').tap();
+  await button(sheet(page), '選択した公開設定のリンクを停止（2件）').tap();
+  await button(sheet(page), '停止する').tap();
+  await sheet(page).getByText('停止済み 2 / 2 件').waitFor();
+  // Deliberately serve a page that is behind the committed edit.
+  await page.route('**/internal/api/links*', route => {
+    const query = new URL(route.request().url()).searchParams.get('q');
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({json:{items:query === '非表示' ? [] : [old],nextCursor:null}});
+  });
+  await button(sheet(page), '一覧を再取得').tap();
+  await page.locator('.sl-results[aria-busy=false]').waitFor();
+  await create.getByText(/停止中のため転送されません/).waitFor();
+  await open.tap();
+  await create.getByText(/詳細を取得できません/).waitFor();
+  assert.equal(await pane(page).count(),0);
+  await search(page).fill('非表示');
+  await search(page).press('Enter');
+  await page.getByText('条件に合うリンクがありません。').waitFor();
+  await create.getByText(/停止中のため転送されません/).waitFor();
+  await button(create, 'URLをコピー').tap();
+  assert.deepEqual(await page.evaluate(() => window.copies),[created.shortUrl]);
+  assert.ok(await noOverflow(create));
+  assert.equal(attempts.length,1);
+  await button(create, '別のリンクを作る').tap();
+  assert.equal(await create.getByText(/停止中のため転送されません/).count(),0);
+});
+
 test('created details keep an off-list draft while toggling favorites under a folder filter', async t => {
   const { page, items, reads, writes } = await workspace(t, 768, 960);
   const folder = { id: id(100), name: '保存先', parentId: null, sortOrder: 0 };

@@ -23,7 +23,7 @@ const labels = { delete: 'ごみ箱に移動', restore: '復元', duplicate: '�
 export function LinkCommand({ action, close, completed }: {
   action: LinkAction;
   close: () => void;
-  completed: (notice?: string) => void;
+  completed: (notice?: string, updated?: ListItem) => void;
 }) {
   const { item } = action;
   const [command, setCommand] = useState(action.command);
@@ -84,7 +84,7 @@ export function LinkCommand({ action, close, completed }: {
           const result = await save(item, command);
           if (!result) return;
           if ('duplicate' in result) setCopyUrl(result.duplicate);
-          else completed(command.kind === 'delete' ? 'ごみ箱に移動しました。' : '復元しました。');
+          else completed(command.kind === 'delete' ? 'ごみ箱に移動しました。' : '復元しました。', result.updated);
         }}>{failure?.uncertain ? '同じ操作を再試行' : label}</Button>}
     </DialogActions>
   </Dialog>;

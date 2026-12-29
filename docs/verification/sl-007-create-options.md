@@ -37,3 +37,11 @@ POST の 201 には説明とドメイン ID が含まれない。説明か短縮
 リンク先と説明の両方が各欄の文字数制限内でも、管理 API の本文上限を超えることがある。送信前にエスケープ後の JSON を [UTF-8 でバイトに変換](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder/encode)して確認する。16,384バイトちょうどは送信し、1バイト超過では作成も事前のトークン取得も行わない。管理 API が 413 と `body_too_large` を返したときも、入力を短くするよう案内する。
 
 主URL検索と作成後の詳細を含む通常試験334件、Chromium 80件、WebKit 45件が成功。幅320pxの両ブラウザーで、送信できなかった日本語の説明を修正して続けられること、ホスト変更の検出後に閉じて Enter を押しても送信されないこと、同じキーで新しい選択を照合できることを確認した。
+
+### WebKit の再現手順
+
+リポジトリのルートで `pnpm check` 後に次の指定で実行した。検索・一覧39件、署名付きの個別操作1件、セーフエリア5件。作成後の一括操作の確認を追加した版では検索・一覧が40件になる。追加オプションを含む署名付きの試験 `worker.browser.mjs` は Chromium 固定で、WebKit では基本操作用の別ファイルを指定する。
+
+```sh
+SHOUG_WORKSPACE_BROWSER=webkit SHOUG_SAFE_AREA_BROWSER=webkit pnpm --filter @shoug-link/admin-web exec node --test test/primary-search.browser.mjs test/workspace.browser.mjs test/webkit-origin.webkit.mjs test/safe-area.browser.mjs
+```

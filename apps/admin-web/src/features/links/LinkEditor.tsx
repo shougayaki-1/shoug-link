@@ -16,7 +16,7 @@ import { useLinkMutation } from './useLinkMutation.ts';
 type Props = {
   item: ListItem;
   close: () => void;
-  complete: (notice?: string) => void;
+  complete: (notice?: string, updated?: ListItem) => void;
   guard: RefObject<EditGuard>;
   copy: () => void;
   qr: () => void;
@@ -92,7 +92,7 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
       if (!dirty) { setMessage('変更はありません。'); return; }
       setMessage('');
       const saved = await save(item, { kind: 'edit', patch: changes });
-      if (saved) complete('変更を保存しました。');
+      if (saved && 'updated' in saved) complete('変更を保存しました。', saved.updated);
     }}>
     <div className="sl-form-fields">
       {failure?.conflict && <h3>入力内容</h3>}

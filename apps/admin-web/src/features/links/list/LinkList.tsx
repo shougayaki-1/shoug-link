@@ -9,6 +9,7 @@ import { Panel } from '../../../ui/Panel.tsx';
 import { LinkCommand, type LinkAction } from '../LinkCommand.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
 import { findCreatedLink, type OpenCreated } from '../quick-create/created-detail.ts';
+import { useCreatedPublication, type CreatedPublication } from '../quick-create/useCreatedPublication.ts';
 import { useLinkMutation } from '../useLinkMutation.ts';
 import { confirmDiscardRetry } from '../retry-window.ts';
 import { BulkActions } from './BulkActions.tsx';
@@ -27,13 +28,14 @@ import { fromLocation, saveFilters, type ListItem, type ListLinks, type ListQuer
 
 type Props = ManagementProps & {
   generation: number; listLinks: ListLinks; writeClipboard?: (text: string) => Promise<void>;
-  create: (openCreated: OpenCreated, canRead: boolean) => ReactNode;
+  create: (openCreated: OpenCreated, canRead: boolean, publication: CreatedPublication) => ReactNode;
   destination?: RefObject<HTMLInputElement | null>;
 };
 
 export function LinkList({ generation, listLinks, writeClipboard, create, importLinks, destination }: Props) {
   const list = useLinkPage(listLinks, generation);
   const { filters, cursors, page, loading } = list;
+  const publication = useCreatedPublication(page?.items);
   const [selection, select] = useState<string[] | null>(null);
   const [batch, setBatch] = useState<ListItem[]>();
   const [panel, setPanel] = useState<'export' | 'filters' | 'folders' | 'manage'>();
@@ -152,6 +154,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       setStarTarget(item);
       const result = await star.save(item, { kind: 'edit', patch: { isFavorite: !item.isFavorite } });
       if (!result || !('updated' in result)) return;
+      publication.committed(result.updated);
       setStarTarget(undefined);
       // The detail may have been opened *after* this request began.
       if (same && removes && !detail.fromCreation) detail.close(false);
@@ -191,7 +194,10 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     try {
       const item = await findCreatedLink(receipt, listLinks, signal);
       if (typeof item === 'string') return item;
-      if (!signal.aborted) detail.open(item, target, 'created');
+      if (!signal.aborted) {
+        publication.committed(item);
+        detail.open(item, target, 'created');
+      }
     } finally {
       setLookup(previous => previous === signal ? undefined : previous);
     }
@@ -229,7 +235,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
           <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" onClick={() => setPanel('export')} />
         </>}
       </div>
-      {create(openCreated, !!page)}
+      {create(openCreated, !!page, publication)}
       <section aria-label="リンク一覧" className={'sl-list' + (selection ? ' selecting' : '')}>
         {selection && page?.items.length ? <div className="sl-selection">
           <Checkbox checked={chosen.length === page.items.length} indeterminate={!!chosen.length && chosen.length < page.items.length}
@@ -271,23 +277,27 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     </main>
     {current && <>
       {detail.modal && <div className="sl-scrim" onClick={() => detail.guardLeave(() => detail.close())} />}
-      <aside className="sl-detail" ref={detail.pane} onKeyDown={detail.trapTab} tabIndex={-1} aria-labelledby="detail-heading"
+      <aside key={detail.editorKey} className="sl-detail" ref={detail.pane} onKeyDown={detail.trapTab} tabIndex={-1} aria-labelledby="detail-heading"
         role={detail.modal ? 'dialog' : 'region'} aria-modal={detail.modal || undefined}>
-        <LinkEditor key={detail.editorKey} item={current} close={() => detail.guardLeave(() => detail.close())}
+        <LinkEditor key={current.id} item={current} close={() => detail.guardLeave(() => detail.close())}
           guard={detail.guard} copy={() => feedback.copy(current.shortUrl)} qr={() => feedback.qr(current.shortUrl)}
           starring={star.busy && starTarget?.id === current.id} favoriteBusy={star.busy || lockedId === current.id} lockFavorite={lockFavorite}
-          toggleFavorite={() => favorite(current)} command={setAction} complete={refresh} />
+          toggleFavorite={() => favorite(current)} command={setAction} complete={(notice, updated) => {
+            if (updated) publication.committed(updated);
+            refresh(notice);
+          }} />
       </aside>
     </>}
     {menu && <RowActions {...rowActions(menu.item)} anchor={menu.anchor} close={() => setMenu(undefined)}
       qr={() => feedback.qr(menu.item.shortUrl)}
       trash={() => beginRelated([menu.item], () => setAction({ item: menu.item, command: { kind: 'delete' } }))}
       restore={() => setAction({ item: menu.item, command: { kind: 'restore' } })} />}
-    {batch && <BulkActions items={batch} dismiss={changed => {
+    {batch && <BulkActions items={batch} onCommitted={publication.committed} dismiss={changed => {
       setBatch(undefined);
       if (changed) refresh(undefined, false);
     }} />}
-    {action && <LinkCommand action={action} close={() => setAction(undefined)} completed={notice => {
+    {action && <LinkCommand action={action} close={() => setAction(undefined)} completed={(notice, updated) => {
+      if (updated) publication.committed(updated);
       setAction(undefined);
       refresh(notice, action.item.id === current?.id);
     }} />}
