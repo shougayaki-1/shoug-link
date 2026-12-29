@@ -33,10 +33,10 @@ pnpm check 95件、Chromium 親含む26件が成功。幅320と1280のローカ�
 ```sh
 corepack pnpm check
 corepack pnpm --filter @shoug-link/admin-web test:browser
-SHOUG_WORKSPACE_BROWSER=webkit corepack pnpm --filter @shoug-link/admin-web exec node --test test/import-export.browser.mjs test/worker.browser.mjs
+SHOUG_WORKSPACE_BROWSER=webkit corepack pnpm --filter @shoug-link/admin-web exec node --test test/import-export.browser.mjs test/webkit-origin.webkit.mjs
 ```
 
-通常試験324件、Chromium 69件、WebKit 15件が成功。合成署名とメモリーSQLiteで、名前と完全な転送先、停止・期間設定と登録済みの行の除外、登録件数を確認した。別の合成試験では、同じ短縮URLを異なる行で受け取った場合、応答喪失後の拒否、時計変更、中断・再開、ファイル読込失敗、手動コピー、権限喪失を確認した。幅320・375・844・1280で20件の選択から結果表示まで操作し、行と操作ボタンが重ならないようにスクロール領域を分けた。
+初回の通常試験324件、Chromium 69件、WebKit の入出力14件が成功。Chromium の合成署名とメモリーSQLiteで、名前と完全な転送先、停止・期間設定と登録済みの行の除外、登録件数を確認した。別の合成試験では、同じ短縮URLを異なる行で受け取った場合、応答喪失後の拒否、時計変更、中断・再開、ファイル読込失敗、手動コピー、権限喪失を確認した。幅320・375・844・1280で20件の選択から結果表示まで操作し、行と操作ボタンが重ならないようにスクロール領域を分けた。
 
 Context7 は月間上限のため [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180)、[RFC 8259 §4](https://www.rfc-editor.org/rfc/rfc8259#section-4)、MDN の [Performance.now](https://developer.mozilla.org/en-US/docs/Web/API/Performance/now) と [beforeunload](https://developer.mozilla.org/en-US/docs/Web/API/Window/beforeunload_event) を参照した。
 
@@ -45,3 +45,5 @@ Context7 は月間上限のため [RFC 4180](https://www.rfc-editor.org/rfc/rfc4
 一覧上部で短縮の応答を待っている間は、インポートの入力や行選択を続けられる。登録済みの照合と登録・再試行は応答後に手動で行う。自動的には進めない。照合はその時点で取得できた一覧に限られる。結果不明の操作や別タブからの登録、照合後の変更による重複までは防げない。
 
 幅320pxで短縮の応答を保留し、同じ転送先を含む2行を入力した。応答前は照合・登録の送信がなく、応答後に照合すると先に発行した1行だけが除外され、残る1行を登録できた。上記と同じ条件で通常324件、Chromium 70件、WebKit 16件が成功した。
+
+WebKit の内訳は入出力の合成画面15件と、別途 WebKit 専用の署名付き個別操作1件。初回の手順で併記した `worker.browser.mjs` は Chromium 固定のため、コマンドを訂正して WebKit 専用試験で再確認した。署名付きインポートの統合試験は Chromium のみ。
