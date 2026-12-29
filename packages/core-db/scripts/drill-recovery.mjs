@@ -70,6 +70,7 @@ async function seal(dir, key, generation) {
     writeOnce(join(dir, 'sealed', stream), Buffer.concat([iv, Buffer.from(ciphertext)]));
   }
   writeOnce(join(dir, 'sealed', 'manifest.json'), manifest);
+  return Object.fromEntries(streams.map(stream => [stream, metadata[stream].migration.slice(0, 4)]));
 }
 
 async function openPair(key, generation, manifest, records) {
@@ -134,18 +135,41 @@ function checkReservationsAndGrants(dir) {
 }
 
 async function drill() {
-  const dir = mkdtempSync(join(tmpdir(), 'shoug-link-drill-'));
+  const started = performance.now();
+  const report = {
+    synthetic:true, startedAt:new Date().toISOString(), migrations:null, failedStage:null, cleanup:'not-created',
+  };
+  let stage = 'prepare';
+  let dir;
   try {
+    dir = mkdtempSync(join(tmpdir(), 'shoug-link-drill-'));
     mkdirSync(join(dir, 'sealed'));
     mkdirSync(join(dir, 'restored'));
     const key = await newKey();
     const generation = randomUUID();
-    await seal(dir, key, generation);
+    stage = 'seal';
+    const migrations = await seal(dir, key, generation);
+    stage = 'verify';
     await verify(dir, key, generation);
+    report.migrations = migrations;
+    stage = 'reconcile';
     checkReservationsAndGrants(dir);
+  } catch {
+    // Exceptions may contain file paths or comparison details. Report only the stage.
+    report.failedStage = stage;
   } finally {
-    rmSync(dir, { recursive:true, force:true });
+    if (dir) {
+      try {
+        rmSync(dir, { recursive:true, force:true });
+        report.cleanup = 'complete';
+      } catch {
+        report.cleanup = 'failed';
+        report.failedStage ??= 'cleanup';
+      }
+    }
   }
+  report.elapsedMs = Math.round(performance.now() - started);
+  return report;
 }
 
 if (import.meta.main) {
@@ -153,7 +177,13 @@ if (import.meta.main) {
     console.error('Synthetic drill takes no arguments');
     process.exitCode = 1;
   } else {
-    await drill();
-    console.log('Synthetic Core (10000 links) and Analytics restored. Wrong key, damaged or mixed pair, and stale recovery detected.');
+    const report = await drill();
+    if (report.failedStage) {
+      console.error(JSON.stringify(report));
+      process.exitCode = 1;
+    } else {
+      console.log('Synthetic Core (10000 links) and Analytics restored. Wrong key, damaged or mixed pair, and stale recovery detected.');
+      console.log(JSON.stringify(report));
+    }
   }
 }

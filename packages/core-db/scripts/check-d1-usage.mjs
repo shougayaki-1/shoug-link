@@ -1,4 +1,4 @@
-import { readLocalJson } from './read-local-json.mjs';
+import { readLocalJson, utcMillis } from './read-local-json.mjs';
 
 // Account totals already include individual databases. Never add them together.
 const scopes = {
@@ -14,41 +14,96 @@ const activities = [
 ];
 const thresholds = [60, ...activities.map(([at]) => at), 100];
 
-function reading(value, scope, active) {
-  if (value == null) return { level:'unknown' };
-  const { used, limit } = value;
-  if (typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(name => name !== 'used' && name !== 'limit') ||
-      (used != null && (!Number.isSafeInteger(used) || used < 0)) ||
-      (limit != null && (!Number.isSafeInteger(limit) || limit <= 0))) throw Error('Invalid reading');
-  if (used == null || limit == null) return { level:'unknown' };
-
+function assess(used, limit) {
   // Round down only after exact integer division, including at the 95% boundary.
   const percent = Number(BigInt(used) * 10000n / BigInt(limit)) / 100;
   const threshold = thresholds.findLast(at => percent >= at) ?? 0;
   const level = threshold >= 95 ? 'P1' : threshold >= 80 ? 'P2' : threshold ? 'warning' : 'below-warning';
-  const review = activities.filter(([at, db, name]) =>
-    threshold >= at && (scope === 'account' || scope === db) && active.includes(name)
-  ).map(([, , name]) => name);
-  return { level, percent, threshold, review };
+  return { level, percent, threshold };
 }
 
-export function checkD1Usage(input) {
+function measurement(value, daily, maxAgeSeconds, now) {
+  if (value == null) return { reason:'missing-reading' };
+  const { used, limit, observedAt } = value;
+  const timed = maxAgeSeconds !== undefined;
+  if (typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(name => name !== 'used' && name !== 'limit' && !(timed && name === 'observedAt')) ||
+      (used != null && (!Number.isSafeInteger(used) || used < 0)) ||
+      (limit != null && (!Number.isSafeInteger(limit) || limit <= 0))) throw Error('Invalid reading');
+  if (!timed) return { used, limit };
+  if (observedAt == null) return { reason:'missing-time' };
+  const time = utcMillis(observedAt);
+  if (time > now) return { reason:'future' };
+  const previousDay = daily && Math.floor(time / 86400000) !== Math.floor(now / 86400000);
+  if (previousDay || now - time > maxAgeSeconds * 1000) {
+    const result = { reason:previousDay ? 'previous-day' : 'stale' };
+    // Keep a historical alert visible without using stale values in totals or recommendations.
+    if (used != null && limit != null) {
+      const { level, threshold } = assess(used, limit);
+      if (threshold) result.previousLevel = level;
+    }
+    return result;
+  }
+  return { used, limit, time };
+}
+
+function reading(value, scope, active, unit) {
+  const { used, limit } = value;
+  if (used == null || limit == null) {
+    if (!unit) return { level:'unknown' };
+    if (value.reason) return { level:'unknown', ...value };
+    return { level:'unknown', reason:used == null ? 'missing-used' : 'missing-limit' };
+  }
+  const result = assess(used, limit);
+  const review = activities.filter(([at, db, name]) =>
+    result.threshold >= at && (scope === 'account' || scope === db) && active.includes(name)
+  ).map(([, , name]) => name);
+  if (unit) {
+    result.unit = unit;
+    result.remaining = Math.max(0, limit - used);
+    if (used > limit) result.overBy = used - limit;
+  }
+  return { ...result, review };
+}
+
+export function checkD1Usage(input, now = Date.now()) {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||
-      Object.keys(input).some(name => !Object.hasOwn(scopes, name) && name !== 'active')) throw Error('Invalid input');
-  const { active = [] } = input;
+      Object.keys(input).some(name => !Object.hasOwn(scopes, name) && name !== 'active' && name !== 'maxAgeSeconds')) {
+    throw Error('Invalid input');
+  }
+  const { active = [], maxAgeSeconds } = input;
+  const timed = maxAgeSeconds !== undefined;
+  if (timed && (!Number.isSafeInteger(maxAgeSeconds) || maxAgeSeconds <= 0 || !Number.isSafeInteger(maxAgeSeconds * 1000))) {
+    throw Error('Invalid maximum age');
+  }
   if (!Array.isArray(active) || active.some(name => !activities.some(([, , id]) => name === id))) {
     throw Error('Unknown activity');
   }
-  const report = Object.fromEntries(Object.entries(scopes).map(([name, scope]) =>
-    [name, reading(input[name], scope, active)]));
-  // The account includes these databases and may include more. Even if one
-  // reading is missing, a known subtotal is a lower bound on account usage.
-  const subtotal = [input.coreBytes, input.analyticsBytes]
-    .reduce((bytes, db) => db?.used == null ? bytes : bytes + BigInt(db.used), 0n);
-  if (input.accountBytes?.used != null && BigInt(input.accountBytes.used) < subtotal) {
-    if (report.accountBytes.level === 'below-warning') report.accountBytes = { level:'unknown' };
-    report.accountBytes.inconsistent = true;
+  const report = {};
+  const measurements = {};
+  for (const [name, scope] of Object.entries(scopes)) {
+    const daily = name.startsWith('daily');
+    measurements[name] = measurement(input[name], daily, maxAgeSeconds, now);
+    report[name] = reading(measurements[name], scope, active, timed && (daily ? 'rows' : 'bytes'));
+  }
+  // The account may contain other databases. Compare only simultaneous samples.
+  const { accountBytes:account, coreBytes, analyticsBytes } = measurements;
+  const known = [coreBytes, analyticsBytes].filter(db => db.used != null);
+  const aligned = known.filter(db => db.time === account.time);
+  const subtotal = aligned.reduce((bytes, db) => bytes + BigInt(db.used), 0n);
+  const total = report.accountBytes;
+  if (account.used != null) {
+    const inconsistent = BigInt(account.used) < subtotal;
+    const differentTimes = known.length !== aligned.length;
+    if (inconsistent || differentTimes) {
+      if (total.level === 'below-warning') report.accountBytes = { level:'unknown' };
+      if (inconsistent) report.accountBytes.inconsistent = true;
+      if (differentTimes) report.accountBytes.reason ??= 'different-times';
+      delete report.accountBytes.remaining;
+    }
+  } else if (timed && account.limit != null) {
+    const bound = assess(subtotal, account.limit);
+    if (bound.threshold) total.lowerBound = bound;
   }
   return report;
 }

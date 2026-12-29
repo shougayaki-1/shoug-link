@@ -27,3 +27,13 @@ export async function readLocalJson() {
   if (retained !== declared) throw Error('Duplicate JSON key');
   return data;
 }
+
+// Accept the same UTC seconds or milliseconds on both offline checklists.
+export function utcMillis(value) {
+  if (typeof value !== 'string') throw Error('Expected UTC');
+  const time = Date.parse(value);
+  if (!Number.isFinite(time) || time < 0) throw Error('Invalid time');
+  const iso = new Date(time).toISOString();
+  if (value !== iso && value !== iso.replace('.000Z', 'Z')) throw Error('Expected UTC');
+  return time;
+}

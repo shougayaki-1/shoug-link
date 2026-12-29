@@ -1,5 +1,5 @@
 // Evaluate a redacted, local inventory. No credentials, storage APIs or deletion plan.
-import { readLocalJson } from './read-local-json.mjs';
+import { readLocalJson, utcMillis } from './read-local-json.mjs';
 
 const day = 86400000;
 const checks = ['pair', 'key', 'external'];
@@ -19,10 +19,8 @@ function periodStart(unit, time, offset = 0) {
 function captureTime(record, now) {
   if (!record || typeof record.capturedAt !== 'string' || Object.keys(record).length !== checks.length + 1 ||
       checks.some(name => typeof record[name + 'Verified'] !== 'boolean')) throw Error('Invalid entry');
-  const time = Date.parse(record.capturedAt);
-  if (!Number.isFinite(time) || time < 0 || time > now) throw Error('Invalid recovery time');
-  const iso = new Date(time).toISOString();
-  if (record.capturedAt !== iso && record.capturedAt !== iso.replace('.000Z', 'Z')) throw Error('Expected UTC');
+  const time = utcMillis(record.capturedAt);
+  if (time > now) throw Error('Invalid recovery time');
   return time;
 }
 
@@ -55,7 +53,12 @@ export function backupCoverage(records, now = Date.now()) {
       .filter(start => !present.has(start));
   }
   const complete = within24h && verified.length === records.length && Object.values(gaps).every(missing => !missing.length);
-  return { complete, within24h, unverified, throughUTC:periodStart('daily', anchor), gaps };
+  return {
+    complete, within24h,
+    latestVerifiedAt:latest === undefined ? null : new Date(latest).toISOString(),
+    nextDueAt:latest === undefined ? null : new Date(latest + day).toISOString(),
+    unverified, throughUTC:periodStart('daily', anchor), gaps,
+  };
 }
 
 if (import.meta.main) {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, linkSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, linkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -166,8 +166,43 @@ test('the encrypted drill restores only its synthetic pair and leaves no snapsho
   const success = run();
   assert.equal(success.status, 0, success.stderr);
   assert.match(success.stdout, /^Synthetic Core \(10000 links\) and Analytics restored\./);
+  const lines = success.stdout.trimEnd().split('\n');
+  assert.equal(lines.length, 2);
+  const report = JSON.parse(lines[1]);
+  const version = path => readdirSync(path).filter(name => name.endsWith('.sql')).sort().at(-1).slice(0, 4);
+  assert.equal(new Date(report.startedAt).toISOString(), report.startedAt);
+  assert.ok(Number.isSafeInteger(report.elapsedMs) && report.elapsedMs >= 0);
+  assert.deepEqual(report, {
+    synthetic:true, startedAt:report.startedAt, elapsedMs:report.elapsedMs, failedStage:null, cleanup:'complete',
+    migrations:{ core:version(root), analytics:version(new URL('../../analytics-db/migrations/', import.meta.url)) },
+  });
   assert.equal(success.stderr, '');
   assert.deepEqual(readdirSync(dir), []);
+});
+
+test('a synthetic drill that cannot load migrations reports the stage and cleans up without leaking paths', t=>{
+  const dir = mkdtempSync(join(tmpdir(), 'private-marker-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  // Isolate the scripts from migrations to exercise a real failure after setup.
+  const isolated = mkdtempSync(join(dir, 'scripts-'));
+  const command = join(isolated, 'drill-recovery.mjs');
+  copyFileSync(drill, command);
+  copyFileSync(checker, join(isolated, 'check-recovery.mjs'));
+  const before = readdirSync(dir);
+  const run = temp => spawnSync(process.execPath, ['--no-warnings', command], {
+    encoding:'utf8', cwd:dir, env:{ TMPDIR:temp, TEMP:temp, TMP:temp },
+  });
+  for (const [temp, stage, cleanup] of [[join(dir,'absent'), 'prepare', 'not-created'], [dir, 'seal', 'complete']]) {
+    const result = run(temp);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.doesNotMatch(result.stderr, /private-marker|ENOENT|\.mjs|\.sql/);
+    const report = JSON.parse(result.stderr);
+    assert.deepEqual(report, {
+      synthetic:true, startedAt:report.startedAt, elapsedMs:report.elapsedMs, failedStage:stage, cleanup, migrations:null,
+    });
+    assert.deepEqual(readdirSync(dir), before);
+  }
 });
 
 test('only known D1 metadata layouts are excluded, never triggers or unknown tables', t=>{

@@ -9,7 +9,7 @@ node packages/core-db/scripts/drill-recovery.mjs
 node --test packages/core-db/test/recovery.test.mjs
 ```
 
-訓練コマンドは引数を拒否する。通常終了時と例外時に専用の一時ディレクトリを片付ける。
+訓練コマンドは引数を拒否する。通常終了時と例外時に専用の一時ディレクトリの削除を試み、結果を表示する。
 終了値0は、以下の復元と異常検出の両方に成功したことを示す。
 
 ## 観測した結果
@@ -71,6 +71,20 @@ node --test packages/core-db/test/d1-usage.test.mjs
 合成台帳で同じ世代に `externalVerified` を先に偽、次に真の順で記入すると、初版では終了値0になった。日次書込でも同じ `used` に 97,000 と 12,000 を併記すると、10万行に対する P1 が消えた。[ECMAScript の JSON.parse](https://tc39.es/ecma262/multipage/structured-data.html#sec-json.parse) では後の値が残るため、[RFC 8259 のオブジェクト名の一意性](https://www.rfc-editor.org/rfc/rfc8259.html#section-4)を両コマンドで検査する。[UTF-8 の復号エラー](https://nodejs.org/download/release/v24.12.0/docs/api/util.html#textdecoderdecodeinput-options)も拒否する。重複は入れ子やエスケープ表記でも終了値2となり、入力を出力しなかった。
 
 総容量の使用量 999 バイト、Core 600 バイト、Analytics 400 バイトで各使用率が警告未満でも、終了値1で総容量の再計測を求めるようにした。総容量の警告がすでに P1 の場合はそれを維持し、片方が欠測でも判明した部分だけで不整合が分かれば表示する。現行の照合コマンドに移行 0005 までの合成 Core を2つ渡した場合は、旧版同士でも `schema mismatch` と終了値1を確認した。
+
+## 計測時刻と期限の追試
+
+2026-12-29、Node.js 24.12.0。上記の台帳6件と使用量11件の試験に成功した。Context7 の月間上限により、[D1 の日次枠](https://developers.cloudflare.com/d1/platform/pricing/)、[容量上限](https://developers.cloudflare.com/d1/platform/limits/)、[ECMAScript の UTC 表記](https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-date.prototype.toisostring)を公式資料で確認した。許容秒数と使用量は合成例で、実際の計測遅延や契約の検証は行っていない。
+
+- [時刻付きの例](../operations/recovery.md#計測時刻付きの点検)を標準入力で実行し、残り15行と、実測総量が欠けた状態での下限95%（P1）、終了値1を確認した。同時刻で全5項目を10〜20%にした例は終了値0。時刻だけを足した入力や不正な UTC は値を出さずに終了値2となった。
+- 判定を 00:01:00 UTC に固定し、23:59:59.999 の読取は前日、00:00:00 の書込は当日、同じ前日の容量は許容120秒以内と判定した。許容30秒では30秒ちょうどを採用し、1ミリ秒の超過と未来を区別した。古い値や時刻が1ミリ秒異なる値は同時点の小計から除外した。
+- 2024-02-29 03:04:05.678 UTC の確認済み世代と翌日の未確認世代を渡すと、期限は 2024-03-01 03:04:05.678 UTC のままだった。確認済み世代がない場合は両時刻とも `null`。期限と保持期間の不足を別々に確認できた。
+
+## 月次訓練の要約
+
+2026-12-29、Node.js 24.12.0 で合成訓練を連続5回実行した。全回で成功メッセージの次の行に Core 0016、Analytics 0001、`failedStage:null`、`cleanup:"complete"` を確認した。[performance.now()](https://nodejs.org/download/release/v24.12.0/docs/api/perf_hooks.html#performancenow) で計測した `elapsedMs` は順に216、218、216、217、218。プロセス起動は含まない。
+
+復旧10件、台帳6件、使用量11件が成功した。専用の一時領域を作れない場合は `prepare` と `not-created`、合成用の移行ファイルを用意しなかった場合は `seal` と `complete` で終了値1になった。いずれも成功行や例外のファイルパスを出さず、試験用領域に訓練のファイルは残らなかった。削除自体の失敗やプロセスの強制終了は再現していない。
 
 ## 未検証の範囲
 

@@ -17,8 +17,28 @@ test('the latest verified day anchors the UTC calendar until the 24-hour interva
   const result = backupCoverage(snapshots, now);
   assert.equal(result.complete, true);
   assert.equal(result.throughUTC, '2024-02-29');
+  assert.equal(result.latestVerifiedAt, '2024-02-29T01:00:00.000Z');
+  assert.equal(result.nextDueAt, '2024-03-01T01:00:00.000Z');
   assert.equal(backupCoverage(snapshots, now + 1).within24h, false);
   assert.equal(backupCoverage(snapshots, now + 1).complete, false);
+});
+
+test('a newer unverified capture cannot extend the deadline or create a recovery point', () => {
+  const now = Date.parse('2027-01-01T01:00:00.123Z');
+  const pending = { ...entry(now), externalVerified:false };
+  const latest = entry(now - 2*60*60*1000);
+  const report = backupCoverage([pending, latest, entry(now - day)], now);
+  assert.equal(report.latestVerifiedAt, '2026-12-31T23:00:00.123Z');
+  assert.equal(report.nextDueAt, '2027-01-01T23:00:00.123Z');
+  assert.equal(report.within24h, true);
+  assert.equal(report.complete, false);
+  const missing = backupCoverage([pending], now);
+  assert.equal(missing.latestVerifiedAt, null);
+  assert.equal(missing.nextDueAt, null);
+  assert.equal(missing.within24h, false);
+  const overdue = backupCoverage([entry(now - day - 1), pending], now);
+  assert.equal(overdue.nextDueAt, '2027-01-01T01:00:00.122Z');
+  assert.equal(overdue.within24h, false);
 });
 
 test('overlapping snapshots count once per day, Monday week and calendar month', () => {
