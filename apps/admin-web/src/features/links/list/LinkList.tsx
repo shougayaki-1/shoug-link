@@ -189,7 +189,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
 
   function rowActions(item: ListItem) {
     return {
-      item, copy: () => feedback.copy(item.shortUrl), open: (target: HTMLElement) => {
+      item, copy: () => feedback.copy(item), open: (target: HTMLElement) => {
         search.current?.cancel();
         detail.open(item, target);
       },
@@ -292,7 +292,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       <aside key={detail.editorKey} className="sl-detail" ref={detail.pane} onKeyDown={detail.trapTab} tabIndex={-1} aria-labelledby="detail-heading"
         role={detail.modal ? 'dialog' : 'region'} aria-modal={detail.modal || undefined}>
         <LinkEditor key={current.id} item={current} close={() => detail.guardLeave(() => detail.close())}
-          guard={detail.guard} copy={() => feedback.copy(current.shortUrl)} qr={() => feedback.qr(current.shortUrl)}
+          guard={detail.guard} copy={() => feedback.copy(current)} qr={() => feedback.qr(current)}
           starring={star.busy && starTarget?.id === current.id} favoriteBusy={star.busy || lockedId === current.id} lockFavorite={lockFavorite}
           toggleFavorite={() => favorite(current)} command={setAction} complete={(notice, updated) => {
             if (updated) publication.committed(updated);
@@ -301,7 +301,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       </aside>
     </>}
     {menu && <RowActions {...rowActions(menu.item)} anchor={menu.anchor} close={() => setMenu(undefined)}
-      qr={() => feedback.qr(menu.item.shortUrl)}
+      qr={() => feedback.qr(menu.item)}
       trash={() => beginRelated([menu.item], () => setAction({ item: menu.item, command: { kind: 'delete' } }))}
       restore={() => setAction({ item: menu.item, command: { kind: 'restore' } })} />}
     {batch && <BulkActions items={batch} onCommitted={publication.committed} dismiss={changed => {
