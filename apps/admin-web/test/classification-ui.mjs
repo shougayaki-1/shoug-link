@@ -24,6 +24,18 @@ async function editFolder(page, id) {
   return edit(page);
 }
 
+// Control only the two clocks of this synthetic page, never the host clock.
+async function clock(page) {
+  await page.evaluate(() => {
+    const wall = Date.now();
+    const elapsed = performance.now();
+    window.offsets = [0, 0];
+    Date.now = () => wall + window.offsets[0];
+    Object.defineProperty(performance, 'now', {value:() => elapsed + window.offsets[1]});
+  });
+  return (wall, elapsed) => page.evaluate(value => { window.offsets = value; }, [wall, elapsed]);
+}
+
 async function catalog(page, fixture) {
   const source = { id: fixture(41).id, name: '計画中', parentId: null, sortOrder: 0 };
   const folders = [source];
@@ -51,6 +63,136 @@ async function catalog(page, fixture) {
 }
 
 export function classificationTests(workspace, fixture) {
+  const limit = 23 * 3600_000;
+  for (const resource of ['folders', 'tags']) {
+    test('classification retry window and deliberate release for POST ' + resource, async t => {
+      const isFolder = resource === 'folders';
+      const {page} = await workspace(t, isFolder ? 390 : 1440, 844);
+      const {base, source} = await catalog(page, fixture);
+      const requests = [];
+      await page.route(base + resource, route => {
+        requests.push(submitted(route.request()));
+        if (requests.length === 2) return route.fulfill({status:503});
+        if (requests.length > 3) return route.fallback();
+        return route.fulfill({status:isFolder ? 409 : 422, json:{code:isFolder ? 'classification_name_taken' : 'invalid_classification'}});
+      });
+      const manager = await manage(page);
+      const setClock = await clock(page);
+      const input = manager.getByLabel('分類名');
+      if (isFolder) await manager.getByLabel('新しいフォルダの作成先').selectOption(source.id);
+      const submit = button(manager, isFolder ? '選択フォルダ内に作成' : 'タグを作成');
+      await input.fill('修正前');
+      await submit.click();
+      await manager.getByText(isFolder ? /同じ名前の分類/ : /名前と親フォルダ/).waitFor();
+      await input.fill('調査');
+      await submit.click();
+      await manager.getByText(/結果を確認できません/).waitFor();
+      const retry = button(manager,'同じ操作を再試行');
+      const finish = button(manager,'再試行を終了して分類を再取得');
+      await setClock(limit - 1, limit - 1);
+      await retry.click();
+      await manager.getByText(/最初の作成結果は未確認/).waitFor();
+      assert.equal(requests.length, 3);
+      assert.notEqual(requests[0].key, requests[1].key);
+      assert.ok(requests[1].key);
+      assert.deepEqual(requests[2], requests[1]);
+      assert.deepEqual(JSON.parse(requests[1].body), isFolder ? {name:'調査',parentId:source.id} : {name:'調査'});
+      assert.ok(await input.isDisabled());
+      await setClock(isFolder ? limit : limit - 1, isFolder ? limit - 1 : limit);
+      await retry.click();
+      await manager.getByText(/再試行できる時間を過ぎました/).waitFor();
+      await setClock(0, 0);
+      await button(manager,'閉じる').click();
+      await manage(page);
+      assert.equal(await retry.count(), 0);
+      assert.equal(requests.length, 3);
+      assert.equal(await input.inputValue(), '調査');
+      page.once('dialog', prompt => prompt.dismiss());
+      await finish.click();
+      assert.ok(await input.isDisabled());
+      let reads = 0;
+      await page.route(base + resource + '?*', route => { reads++; return route.fallback(); });
+      page.once('dialog', prompt => prompt.accept());
+      await finish.click();
+      await manager.getByText(/再試行を終了しました/).waitFor();
+      assert.equal(await input.inputValue(), '');
+      assert.equal(reads, 1);
+      assert.equal(requests.length, 3);
+      await input.fill('別の分類');
+      await button(manager, isFolder ? '最上位にフォルダを作成' : 'タグを作成').click();
+      await manager.getByText('別の分類を作成しました。').waitFor();
+      assert.equal(requests.length, 4);
+      assert.notEqual(requests[3].key, requests[1].key);
+    });
+  }
+
+  test('classification retry can be ended even when the catalog fails to load', async t => {
+    const {page} = await workspace(t, 320, 640);
+    const {base} = await catalog(page, fixture);
+    let writes = 0;
+    await page.route(base + 'tags', route => { writes++; return route.fulfill({status:503}); });
+    const manager = await manage(page);
+    await manager.getByLabel('分類名').fill('未確認のタグ');
+    await button(manager, 'タグを作成').tap();
+    await button(manager, '同じ操作を再試行').waitFor();
+    await button(manager, '閉じる').tap();
+    await page.route(base + 'tags?*', route => route.fulfill({status:503}), {times:1});
+    await button(page, '絞り込み').tap();
+    const filters = page.getByRole('dialog', {name:'絞り込み'});
+    await filters.getByText(/分類を取得できませんでした/).waitFor();
+    await filters.getByText(/未確認のタグ/).waitFor();
+    page.once('dialog', prompt => prompt.accept());
+    await button(filters, '再試行を終了して分類を再取得').tap();
+    await filters.getByText(/再試行を終了しました/).waitFor();
+    await folder(filters).waitFor();
+    await filters.getByText('分類を作成', {exact:true}).tap();
+    assert.equal(await filters.getByLabel('分類名').inputValue(), '');
+    assert.equal(writes, 1);
+  });
+
+  for (const method of ['PATCH','DELETE']) {
+    test('classification retry window retains a rejected ' + method + ' and stays closed after clock rollback', async t => {
+      const remove = method === 'DELETE';
+      const {page} = await workspace(t, remove ? 320 : 1440, 800);
+      const {path, source} = await catalog(page, fixture);
+      const requests = [];
+      await page.route(path, route => {
+        if (route.request().method() !== method) return route.fallback();
+        requests.push(submitted(route.request()));
+        if (requests.length === 1) return route.fulfill({status:503});
+        return route.fulfill({status:remove ? 404 : 409, json:{code:remove ? 'not_found' : 'classification_name_taken'}});
+      });
+      const manager = await manage(page);
+      const editor = await editFolder(page, source.id);
+      const setClock = await clock(page);
+      if (remove) await button(editor, '削除を確認').click();
+      else await editor.getByLabel('フォルダ名').fill('変更後');
+      const modal = remove ? page.getByRole('dialog', {name:'フォルダを削除'}) : editor;
+      await button(modal, remove ? '削除する' : '変更を保存').click();
+      const retry = button(modal, '同じ操作を再試行');
+      await setClock(limit - 1, limit - 1);
+      await retry.click();
+      await modal.getByText(/最初の変更結果は未確認/).waitFor();
+      assert.equal(requests.length, 2);
+      assert.ok(requests[0].key);
+      assert.equal(requests[0].etag, '"folder-v1"');
+      assert.equal(requests[0].body, remove ? null : JSON.stringify({name:'変更後'}));
+      assert.deepEqual(requests[1], requests[0]);
+      await setClock(remove ? -1 : limit, 0);
+      await retry.click();
+      await modal.getByText(/再試行できる時間を過ぎました/).waitFor();
+      await setClock(0, 0);
+      page.once('dialog', prompt => prompt.dismiss());
+      await button(modal, '閉じる').click();
+      assert.equal(await retry.count(), 0);
+      assert.equal(requests.length, 2);
+      page.once('dialog', prompt => prompt.accept());
+      await button(modal, '閉じる').click();
+      await manager.getByLabel('分類名').waitFor();
+      assert.equal(requests.length, 2);
+    });
+  }
+
   for (const width of [390, 1440]) {
     test('classification editing survives Back while typing, saving and retrying at ' + width, async t => {
       const { page } = await workspace(t, width, 900);
@@ -161,6 +303,7 @@ export function classificationTests(workspace, fixture) {
     const filters = page.getByRole('dialog', {name:'絞り込み'});
     try {
       assert.ok(await button(manager, '分類の設定を開く').isDisabled());
+      assert.equal(await button(manager, '再試行を終了して分類を再取得').count(), 0);
       await button(manager,'閉じる').tap();
       await button(page,'絞り込み').tap();
       await filters.getByText(/送信時のフォルダ作成先.*計画中/).waitFor();

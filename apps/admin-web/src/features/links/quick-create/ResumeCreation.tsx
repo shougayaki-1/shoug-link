@@ -34,9 +34,9 @@ export function ResumeCreation({ choices, unsent, clearsPassword, close, restore
   const [index, select] = useState(0);
   const draft = choices[index];
   if (!draft) return null;
-  const { title, slug, description, domain, folderName, tagIds, protect, oneUse } = draft.options;
+  const { title, slug, description, domain, folderName, tagIds, tagNames, protect, oneUse } = draft.options;
   const replaces = unsent && draft.submittedAt !== undefined && choices.some(d => d.submittedAt === undefined);
-  const details = [domain?.hostname, slug && '/' + slug, folderName, tagIds?.length && 'タグ' + tagIds.length + '件',
+  const details = [domain?.hostname, slug && '/' + slug, folderName && 'フォルダ「' + folderName + '」',
     oneUse && '1回限定', protect && 'パスワード保護'].filter(Boolean).join(' ・ ');
   return <Panel title="作成を再開" close={close}>
     <div className="sl-options">
@@ -52,6 +52,11 @@ export function ResumeCreation({ choices, unsent, clearsPassword, close, restore
       </div>
       <TextField label="リンク先URL" value={draft.value} multiline maxRows={4} fullWidth autoComplete="off"
         slotProps={{ input: { readOnly:true }, htmlInput: { dir:'ltr', spellCheck:false } }} />
+      {!!tagIds?.length && <TextField
+        label={(draft.submittedAt === undefined ? '下書きのタグ' : '送信時のタグ') + '（' + tagIds.length + '件）'}
+        value={tagIds.map((_, index) => tagNames?.[index] || '名前を確認できません').join('\n')}
+        multiline maxRows={3} fullWidth autoComplete="off"
+        slotProps={{ input:{ readOnly:true }, htmlInput:{ spellCheck:false } }} />}
       {description && <TextField label="説明" value={description} multiline maxRows={3} fullWidth
         slotProps={{ input: { readOnly:true } }} />}
       <div>

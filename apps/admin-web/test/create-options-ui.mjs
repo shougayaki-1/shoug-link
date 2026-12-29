@@ -11,6 +11,47 @@ function controls(page) {
 }
 
 export function createOptionTests(workspace, fixture) {
+  test('resume distinguishes otherwise identical submissions by their original tag names', async t => {
+    const {page}=await workspace(t,320,640);
+    const {create,options,open,apply,submit,retry}=controls(page);
+    const tags=[{id:fixture(72).id,name:'公開用',color:null},{id:fixture(73).id,name:'資料'.repeat(64),color:null}];
+    const attempts=[];
+    const destinationUrl='https://example.test/doc';
+    await page.route('**/internal/api/tags?*', route=>route.fulfill({json:{items:tags,nextCursor:null}}));
+    await page.route('**/internal/api/links',route=>{
+      const req=route.request();
+      if (req.method() !== 'POST') return route.fallback();
+      attempts.push({key:req.headers()['idempotency-key'],body:req.postDataJSON()});
+      return route.fulfill({status:503});
+    });
+    await create.getByLabel('リンク先URL').fill(destinationUrl);
+    for (const [index,tag] of tags.entries()) {
+      await open();
+      if (!index) await options.getByText('フォルダ・タグ',{exact:true}).click();
+      else await options.getByRole('checkbox',{name:tags[0].name}).uncheck();
+      await options.getByRole('checkbox',{name:tag.name}).check();
+      await apply();
+      await submit();
+      await create.getByText(/結果を確認できません/).waitFor();
+    }
+    await create.getByLabel('リンク先URL').fill('https://draft.test/');
+    await button(create,'未確認の入力（2件）').click();
+    const panel=page.getByRole('dialog',{name:'作成を再開'});
+    const names=panel.getByRole('textbox',{name:'送信時のタグ（1件）'});
+    assert.equal(await names.inputValue(),tags[1].name);
+    assert.ok(await names.evaluate(el=>el.readOnly));
+    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await panel.getByRole('combobox',{name:'入力を選択'}).selectOption('1');
+    assert.equal(await names.inputValue(),tags[0].name);
+    await button(panel,'入力に戻す').click();
+    assert.equal(attempts.length,2);
+    await retry();
+    await create.getByText(/結果を確認できません/).waitFor();
+    assert.deepEqual(attempts.map(call=>call.body),[0,1,0].map(i=>({destinationUrl,tagIds:[tags[i].id]})));
+    assert.ok(attempts[0].key && attempts[1].key && attempts[0].key !== attempts[1].key);
+    assert.equal(attempts[2].key,attempts[0].key);
+  });
+
   test('create options reject an oversized Japanese note locally and let the user shorten it', async t => {
     const { page } = await workspace(t, 320, 640, 'dark');
     const { create, options, open, apply, submit } = controls(page);

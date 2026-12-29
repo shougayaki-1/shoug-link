@@ -11,14 +11,14 @@ import {
   classificationReceipt, folder, tag, updateFolderInput, updateTagInput,
 } from '@shoug-link/admin-contract/links';
 import { webMutation } from '../quick-create/internal.ts';
-import { confirmDiscardRetry } from '../retry-window.ts';
+import { confirmDiscardRetry, retryTime, withinRetryWindow, type RetryTime } from '../retry-window.ts';
 import type { useClassificationChoices } from './useClassificationChoices.ts';
 
 type Choices=NonNullable<ReturnType<typeof useClassificationChoices>['choices']>;
 type Resource='folders'|'tags';
 type Selection={resource:Resource;id:string};
 type Entry={name:string;value:string;etag:string};
-type Pending={method:'PATCH'|'DELETE';key:string;body?:object};
+type Pending={method:'PATCH'|'DELETE';key:string;body?:object;startedAt:RetryTime;expired?:boolean};
 const selectStyle={display:'block',width:'100%',minHeight:48,mt:0.5,font:'inherit',borderRadius:2,
   color:'text.primary',bgcolor:'background.paper'};
 
@@ -88,10 +88,14 @@ function Details({selection,choices,close,complete}:{
     close();
   }
   async function apply() {
-    if (!entry || running.current || stale) return;
+    if (!entry || running.current || stale || pending?.expired) return;
+    if (pending && !withinRetryWindow(pending.startedAt)) {
+      setPending({...pending,expired:true});
+      return setMessage('再試行できる時間を過ぎました。最初の変更結果は未確認です。閉じて分類を再取得してください。');
+    }
     let attempt=pending;
     if (!attempt) {
-      if (deleting) attempt={method:'DELETE',key:crypto.randomUUID()};
+      if (deleting) attempt={method:'DELETE',key:crypto.randomUUID(),startedAt:retryTime()};
       else {
         const changes={
           ...(entry.name!==name.trim() && {name:name.trim()}),
@@ -99,7 +103,7 @@ function Details({selection,choices,close,complete}:{
         };
         const result=(isFolder?updateFolderInput:updateTagInput).safeParse(changes);
         if (!result.success) return setMessage(isFolder?'名前と親フォルダを確認してください。':'名前と色の形式を確認してください。');
-        attempt={method:'PATCH',key:crypto.randomUUID(),body:result.data};
+        attempt={method:'PATCH',key:crypto.randomUUID(),startedAt:retryTime(),body:result.data};
       }
     }
     running.current=true;
@@ -108,6 +112,9 @@ function Details({selection,choices,close,complete}:{
     setPending(attempt);
     try {
       const {response,sent}=await webMutation(path,attempt.method,attempt.key,attempt.body,entry.etag);
+      if (pending && (!sent || response.status!==200)) {
+        return setMessage('再試行できませんでした。最初の変更結果は未確認です。');
+      }
       if (response.status===401 || response.status===403) {
         setStale(true);
         return setMessage('ログイン状態と分類の操作権限を確認してください。');
@@ -128,7 +135,8 @@ function Details({selection,choices,close,complete}:{
           ? 'リンクや子フォルダがあるため削除できません。ゴミ箱内のリンクも確認してください。'
           :code==='classification_name_taken'?'同じ名前の分類があります。':'入力内容と移動先を確認してください。');
       }
-      if (response.status!==200 || classificationReceipt.parse(await response.json()).id!==id) throw Error();
+      if (response.status!==200 || response.headers.get('content-type')?.split(';')[0]!=='application/json' ||
+          classificationReceipt.parse(await response.json()).id!==id) throw Error();
       complete(noun+(deleting?'を削除しました。':'を更新しました。'));
     } catch {
       setMessage('結果が未確認です。同じ操作を再試行するか、閉じて内容を確認してください。');
@@ -162,7 +170,7 @@ function Details({selection,choices,close,complete}:{
       {entry && !disabled && <Button color={deleting?'inherit':'error'}
         onClick={()=>{setDeleting(!deleting);setMessage('');}}>{deleting?'編集に戻る':'削除を確認'}</Button>}
       <Button disabled={busy} onClick={dismiss}>閉じる</Button>
-      {entry && !stale && <Button color={deleting?'error':'primary'} variant="contained"
+      {entry && !stale && !pending?.expired && <Button color={deleting?'error':'primary'} variant="contained"
         disabled={busy||(!deleting && (!changed||!name.trim()||Boolean(unavailable)))} onClick={apply}>
         {pending&&!busy?'同じ操作を再試行':deleting?'削除する':'変更を保存'}
       </Button>}
