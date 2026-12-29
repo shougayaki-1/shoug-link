@@ -1,10 +1,19 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { AnalyticsReport } from '@shoug-link/admin-contract/analytics';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Paper from '@mui/material/Paper';
 import Typography from '@mui/material/Typography';
 import { labels, series, summarize, type Grouping } from './model.ts';
+import { ReportUrl, type UrlCheck } from './ReportUrl.tsx';
+
+export const controls={
+  '& label':{display:'flex',gap:1,alignItems:'center',minHeight:44,fontSize:14},
+  '& input[type=checkbox]':{width:18,height:18,margin:0,accentColor:'var(--sl-primary)'},
+  '& input:not([type=checkbox]), & select':{font:'inherit',fontSize:16,minWidth:0,maxWidth:'100%',minHeight:46,
+    borderRadius:2,px:1.5,border:1,borderColor:'var(--sl-outline)',color:'text.primary',bgcolor:'background.paper'},
+  '& input:focus-visible, & select:focus-visible':{outline:'2px solid',outlineColor:'primary.main',outlineOffset:3},
+};
 
 export const panel = {
   borderRadius: 0, minWidth: 0, overflowWrap: 'anywhere',
@@ -13,7 +22,7 @@ export const panel = {
 const format=new Intl.NumberFormat('ja-JP');
 const number=(n:number|null)=>n===null ? '—' : format.format(n);
 const groups={day:'日別',week:'週別',month:'月別',year:'年別'};
-const table={
+export const table={
   width:'100%',borderCollapse:'collapse',fontVariantNumeric:'tabular-nums',
   '& td, & th':{borderBottom:1,borderColor:'divider',py:1,px:0.5,textAlign:'right',verticalAlign:'top'},
   '& th:first-of-type':{textAlign:'left'},'& tbody th':{fontWeight:500},
@@ -22,6 +31,8 @@ const table={
 function Summary({data,previous=false}:{data:AnalyticsReport;previous?:boolean}) {
   const {daily}=data;
   const {clicks,botClicks,incomplete,sampled}=summarize(daily);
+  const unknown=daily.filter(day=>day.sampled===null).length;
+  const observed=daily.filter(day=>day.clicks!==null).length;
   return <section className="sl-report-summary">
     <div>
       <h2>{previous ? '前の同期間' : '選択期間'}の転送数（推定）</h2>
@@ -30,10 +41,14 @@ function Summary({data,previous=false}:{data:AnalyticsReport;previous?:boolean})
     <strong>{clicks === null ? '件数不明' : number(clicks) + ' 件'}</strong>
     <dl>
       <div><dt>うち推定ボット</dt><dd>{number(botClicks)}</dd></div>
-      <div><dt>サンプリングを検出</dt><dd>{sampled}日</dd></div>
+      <div><dt>転送数を観測できた日</dt><dd>{observed} / {daily.length}日</dd></div>
+      <div><dt>サンプリングを検出</dt><dd>{sampled===null?'—':sampled+'日'}</dd></div>
+      {unknown>0 && <div><dt>サンプリング判定不明</dt><dd>{unknown}日</dd></div>}
       <div><dt>一部のみ・欠測・未集計</dt><dd>{incomplete}日</dd></div>
     </dl>
-    {incomplete > 0 && <p>記録できた範囲の値です。未集計や欠測の日は合計に含めていません。</p>}
+    {incomplete > 0 && <p>0件を含め、記録できた範囲の値です。未集計や欠測の日は合計に含めていません。</p>}
+    {daily.some(day=>day.status==='complete' && day.clicks===null) &&
+      <p>集計済みでも転送数の観測値がない日があります。0件とは限りません。</p>}
   </section>;
 }
 
@@ -49,6 +64,9 @@ function Daily({data}:{data:AnalyticsReport}) {
           onClick={()=>setGroup(key)} sx={{px:1,minWidth:56}}>{groups[key]}</Button>)}
     </Box>
     {group!=='day' && <Typography variant="body2">指定日の範囲内で集計します。週の始まりは月曜日です。</Typography>}
+    {data.daily.some(row=>row.status==='partial') && <Typography variant="body2">
+      一部のみ集計した日の0件は、観測できた範囲での値です。
+    </Typography>}
     <Box component="table" aria-label="期間別の転送数と集計の状態" sx={{...table,tableLayout:'fixed',fontSize:14}}>
       <thead><tr><th scope="col" style={{width:'45%'}}>期間と状態</th>
         <th scope="col">推定転送</th><th scope="col">ボット</th></tr></thead>
@@ -64,7 +82,7 @@ function Daily({data}:{data:AnalyticsReport}) {
   </Paper>;
 }
 
-const display:Record<string,string>={other:'その他',unknown:'不明',verified:'確認済み',likely:'ボットの可能性あり',
+export const display:Record<string,string>={other:'その他',unknown:'不明',verified:'確認済み',likely:'ボットの可能性あり',
   desktop:'パソコン',mobile:'モバイル',tablet:'タブレット'};
 function Breakdown({data}:{data:AnalyticsReport}) {
   const dimension=data.dimension;
@@ -113,29 +131,73 @@ function Heatmap({data}:{data:AnalyticsReport}) {
   </Paper>;
 }
 
-function Export({data,prior}:{data:AnalyticsReport;prior?:AnalyticsReport}) {
+type ReportProps={data:AnalyticsReport;prior?:AnalyticsReport;lookup:UrlCheck};
+type ResultProps=ReportProps & {comparing:boolean};
+type ExportProps={pair:readonly [AnalyticsReport,AnalyticsReport]} | ResultProps;
+
+function range({daily}:AnalyticsReport) {
+  const from=daily[0]!.date;
+  return daily.length===1 ? from : from+' 〜 '+daily.at(-1)!.date;
+}
+
+export function ReportExport(props:ExportProps) {
   const [message,setMessage]=useState('');
+  const target=useId();
+  const pair='pair' in props;
+  const data=pair ? props.pair[0] : props.data;
+  const primary=!pair && data.link ? props.lookup : null;
+  const pending=primary!==null && primary.url===undefined;
+  const unconfirmed=primary?.url===null;
   function save() {
+    if (pending) return;
     try {
-      const bytes=JSON.stringify({schemaVersion:1,estimated:true,current:data,previous:prior??null},null,2);
+      // Use the validated analytics projection only. Keep the A/B order yet
+      // omit search terms, names, full short URLs and destination URLs.
+      const content=pair ? {scope:'comparison',comparison:{A:props.pair[0],B:props.pair[1]}}
+        : {current:data,previous:props.prior??null};
+      const bytes=JSON.stringify({schemaVersion:1,estimated:true,...content},null,2);
       const link=document.createElement('a');
       link.href=URL.createObjectURL(new Blob([bytes],{type:'application/json;charset=utf-8'}));
-      link.download='analytics-'+data.daily[0]!.date+'-'+data.daily.at(-1)!.date+'.json';
+      const prefix=pair?'analytics-comparison-':data.link?'analytics-link-':'analytics-';
+      link.download=prefix+data.daily[0]!.date+'-'+data.daily.at(-1)!.date+'.json';
       try { document.body.append(link); link.click(); }
       finally { link.remove(); window.setTimeout(()=>URL.revokeObjectURL(link.href),10_000); }
       setMessage('保存を開始しました。');
     } catch { setMessage('保存できませんでした。ブラウザーの設定を確認してください。'); }
   }
-  return <Box>
-    <Button onClick={save} variant="outlined">表示中の分析をJSONで保存</Button>
-    <Typography variant="body2">選択した内訳と毎日の集計状態を含みます。共有先にご注意ください。</Typography>
+  return <Box sx={{minWidth:0,overflowWrap:'anywhere'}}>
+    <Box id={target}>
+      <Typography variant="body2" sx={{fontWeight:600}}>
+        保存対象　{pair?'比較した2件':data.link?'個別のリンク':'すべてのリンク'}
+      </Typography>
+      <Typography variant="body2">{range(data)}（JST）{data.dimension && '・'+labels[data.dimension.name]+'別'}</Typography>
+      {!pair && props.prior && <Typography variant="body2">前の同期間　{range(props.prior)}（JST）も含みます。</Typography>}
+      {data.link && primary && (primary.url ?
+        <Typography variant="body2" dir="ltr">主URL　{primary.url}</Typography> :
+        <Typography variant="body2" color={unconfirmed?'error':'text.secondary'}>
+          {pending?'主URLを確認中です。確認後に保存できます。':'主URLは未確認です。短縮名とリンクIDをご確認ください。'}
+          <br />短縮名　/{data.link.slug}<br />リンクID　<bdi>{data.link.id}</bdi>
+        </Typography>)}
+    </Box>
+    {unconfirmed && <Button onClick={()=>{setMessage('');primary.retry();}}>保存対象の主URLを再確認</Button>}
+    <Button onClick={save} aria-describedby={target} disabled={pending} variant="outlined" sx={{my:1}}>
+      {pair?'比較した2件をJSONで保存':unconfirmed?'このIDの分析をJSONで保存':
+        data.link?'個別の分析をJSONで保存':props.comparing?'全体の分析をJSONで保存':'表示中の分析をJSONで保存'}
+    </Button>
+    <Typography variant="body2">
+      {pair?'A・Bの順でリンクIDと短縮名を含みます。':data.link && 'リンクIDと短縮名を含みます。'}
+      適用中の内訳と毎日の集計状態を含みます。共有先にご注意ください。
+    </Typography>
     <Typography role="status" variant="body2">{message}</Typography>
   </Box>;
 }
 
-export function Overview({data,prior}:{data:AnalyticsReport;prior?:AnalyticsReport}) {
+export function Overview({data,prior,lookup}:ReportProps) {
   return <>
-    {data.link && <Typography component="h2" variant="h5" sx={{overflowWrap:'anywhere'}}>対象リンク　/{data.link.slug}</Typography>}
+    {data.link && <Box sx={{overflowWrap:'anywhere'}}>
+      <Typography component="h2" variant="h5">対象リンク　/{data.link.slug}</Typography>
+      <ReportUrl link={data.link} lookup={lookup} />
+    </Box>}
     <Box sx={{display:'grid',gap:2,gridTemplateColumns:{xs:'minmax(0,1fr)',md:prior?'repeat(2,minmax(0,1fr))':'minmax(0,1fr)'}}}>
       <Summary data={data} />
       {prior && <Summary data={prior} previous />}
@@ -146,13 +208,14 @@ export function Overview({data,prior}:{data:AnalyticsReport;prior?:AnalyticsRepo
   </>;
 }
 
-export function Results({data,prior}:{data:AnalyticsReport;prior?:AnalyticsReport}) {
+export function Results(props:ResultProps) {
+  const {data}=props;
   return <>
     <Box sx={{display:'grid',gap:2,alignItems:'start',gridTemplateColumns:{xs:'minmax(0,1fr)',md:'minmax(0,3fr) minmax(0,2fr)'}}}>
       <Daily data={data} />
       <Breakdown data={data} />
     </Box>
     <Heatmap data={data} />
-    <Export data={data} prior={prior} />
+    <ReportExport {...props} />
   </>;
 }
