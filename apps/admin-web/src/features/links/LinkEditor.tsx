@@ -4,7 +4,8 @@ import Button from '@mui/material/Button';
 import TextField from '@mui/material/TextField';
 import { Icon, IconButton } from '../../ui/Icon.tsx';
 import { ClassificationEditor, type ClassificationPatch } from './ClassificationEditor.tsx';
-import { editFields, editPatch, periodFields } from './editModel.ts';
+import { editFields, editPatch, periodFields, periodKnown, type PeriodField } from './editModel.ts';
+import { PublicationPreview, publicationNotice } from './PublicationPreview.tsx';
 import { ConflictPreview } from './history/LinkHistory.tsx';
 import type { LinkAction } from './LinkCommand.tsx';
 import type { EditGuard } from './list/useDetail.tsx';
@@ -56,12 +57,28 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
   const [classification, setClassification] = useState<ClassificationPatch>({});
   const [message, setMessage] = useState('');
   const notice = useRef<HTMLDivElement>(null);
+  const details = useRef<HTMLDetailsElement>(null);
+  const [partial, setPartial] = useState({ startsAt: false, expiresAt: false });
+  const [issue, setIssue] = useState<{ field: PeriodField; text: string }>();
   const { busy, save, failure } = useLinkMutation();
   const locked = busy || starring || !!failure?.stale || !!failure?.uncertain;
   const catalog = useClassificationChoices(item.folderId !== undefined && !!item.tagIds);
   const assignment = { item, catalog, value: classification, onChange: setClassification, disabled: locked };
-  const { changes, error } = editPatch(item, fields, classification);
-  const dirty = !changes || Object.keys(changes).length > 0;
+  const { changes, error, field } = editPatch(item, fields, classification);
+  const incomplete = partial.startsAt || partial.expiresAt;
+  const dirty = incomplete || !changes || Object.keys(changes).length > 0;
+  const known = periodKnown(item);
+  const periodChanged = changes?.status !== undefined || changes?.startsAt !== undefined || changes?.expiresAt !== undefined;
+  function reveal(field: PeriodField, text = (field === 'startsAt' ? '開始日時' : '終了日時') + 'を最後まで入力するか、空欄にしてください。') {
+    if (details.current) details.current.open = true;
+    setIssue({ field, text });
+  }
+  useLayoutEffect(() => {
+    if (!issue) return;
+    const input = details.current?.querySelector<HTMLInputElement>('input[name="' + issue.field + '"]');
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: 'center' });
+  }, [issue]);
   useLayoutEffect(() => {
     if (!locked) return;
     lockFavorite(item.id);
@@ -77,6 +94,15 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
   }, [message, failure]);
 
   return <form className="sl-editor" aria-label="リンクを編集" autoComplete="off"
+    onInvalid={event => {
+      // A partial native date can have the same value as a cleared field.
+      // Native validation runs before submit, even inside a closed details.
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement) || (input.name !== 'startsAt' && input.name !== 'expiresAt')) return;
+      event.preventDefault();
+      if (input !== event.currentTarget.querySelector('input[type="datetime-local"]:invalid')) return;
+      reveal(input.name);
+    }}
     onKeyDown={event => {
       if (event.key !== 'Enter' || event.metaKey === event.ctrlKey || event.altKey || event.shiftKey ||
           event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
@@ -88,11 +114,15 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
     onChange={() => setMessage('')} onSubmit={async event => {
       event.preventDefault();
       if (failure?.stale || busy || starring) return;
+      if (incomplete) { reveal(partial.startsAt ? 'startsAt' : 'expiresAt'); return; }
+      if (field && error) { reveal(field, error); return; }
       if (!changes || error) { setMessage(error ?? '入力内容を確認してください。'); return; }
       if (!dirty) { setMessage('変更はありません。'); return; }
       setMessage('');
       const saved = await save(item, { kind: 'edit', patch: changes });
-      if (saved && 'updated' in saved) complete('変更を保存しました。', saved.updated);
+      if (saved && 'updated' in saved) {
+        complete(periodChanged ? publicationNotice(saved.updated) : '変更を保存しました。', saved.updated);
+      }
     }}>
     <div className="sl-form-fields">
       {failure?.conflict && <h3>入力内容</h3>}
@@ -109,25 +139,33 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
         <span>公開設定</span>
         <select name="status" value={fields.status} disabled={locked}
           onChange={event => setFields({ ...fields, status: event.target.value === 'active' ? 'active' : 'paused' })}>
-          <option value="active">公開</option>
+          <option value="active" disabled={!known && item.status === 'paused'}>公開</option>
           <option value="paused">停止</option>
         </select>
       </label>
-      {fields.status === 'active' && (fields.startsAt || fields.expiresAt || import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true') &&
-        <p className="sl-hint">期間外{import.meta.env.VITE_STRICT_LIMITS_ENABLED === 'true' && '・上限到達時'}は転送しません。</p>}
-      <details className="sl-expand">
+      {!known && <p className="sl-hint">公開期間未確認。再開や期間の変更には一覧の再取得が必要です。</p>}
+      <details className="sl-expand" ref={details}>
         <summary>説明・タグ・公開期間<Icon name="down" /></summary>
         <div className="sl-fields">
           <TextField name="description" label="説明" multiline minRows={2} maxRows={6} value={fields.description}
             onChange={e => setFields({ ...fields, description: e.target.value })}
             slotProps={{ inputLabel: { shrink: true }, htmlInput: { readOnly: locked, maxLength: 4096 } }} />
           <ClassificationEditor {...assignment} tagsOnly />
-          <p>公開期間（日本時間）・空欄は制限なし</p>
-          {periodFields.map(([key, label]) => <TextField key={key} name={key} type="datetime-local" label={label}
+          {known && <p>公開期間（日本時間）・空欄は制限なし</p>}
+          {known && periodFields.map(([key, label]) => <TextField key={key} name={key} type="datetime-local" label={label}
+            error={issue?.field === key} helperText={issue?.field === key && <span role="alert">{issue.text}</span>}
             value={fields[key]} onChange={event => setFields({ ...fields, [key]: event.target.value })}
+            onInput={event => {
+              if (!(event.target instanceof HTMLInputElement)) return;
+              const invalid = !event.target.validity.valid;
+              setPartial(previous => ({ ...previous, [key]: invalid }));
+              setIssue(undefined);
+            }}
             slotProps={{ inputLabel: { shrink: true }, htmlInput: { step: 0.001, readOnly: locked } }} />)}
         </div>
       </details>
+      {known && (incomplete || field ? <p className="sl-hint">公開期間の入力を確認してください。</p>
+        : changes && <PublicationPreview item={{ ...item, ...changes }} changed={periodChanged} />)}
       {(message || failure) && <div ref={notice}>
         <Alert severity={failure || error ? 'warning' : 'info'}>{message || failure?.message}</Alert>
         {(failure?.stale || failure?.uncertain) && <p>一覧を再取得すると入力内容は破棄されます。</p>}

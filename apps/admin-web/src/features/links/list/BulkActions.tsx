@@ -8,7 +8,8 @@ import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
 import Typography from '@mui/material/Typography';
 import type { UpdateLink } from '@shoug-link/admin-contract/links';
-import { fromJapanTime, japanTime } from '../editModel.ts';
+import { displayJapanTime, fromJapanTime, periodKnown } from '../editModel.ts';
+import { periodLabels, usePublicationPreviews } from '../PublicationPreview.tsx';
 import { readLinkReceipt } from '../link-receipt.ts';
 import { webMutation } from '../quick-create/internal.ts';
 import { canRetryMutation, confirmDiscardRetry } from '../retry-window.ts';
@@ -38,8 +39,8 @@ const actions = {
     note:'公開予定・期間終了を含む以下のリンクが対象です。停止後も短縮URLは予約されます。',
   },
   resume:{
-    title:'停止中のリンクを一括再開', verb:'再開済み', apply:'再開する',
-    note:'以下のリンクを公開設定に戻します。公開期間や利用上限などの条件は変わりません。',
+    title:'停止中のリンクを一括再開', verb:'公開設定を再開済み', apply:'再開する',
+    note:'公開設定に戻します。開始前・期間終了のリンクは転送しません。公開期間や利用上限などの条件は変わりません。',
   },
 };
 
@@ -66,14 +67,15 @@ const selectStyle={display:'block',width:'100%',minHeight:48,font:'inherit',mb:1
 const retryable=(job:Job)=>['ready','unknown','denied','limited'].includes(job.result);
 
 function displayEnd(value: string | null | undefined) {
-  if (value === undefined) return '不明';
-  return value ? japanTime(value).replace('T', ' ').replace(/(:00)?\.000$/, '') : '期限なし';
+  if (value === undefined) return '未取得';
+  return value ? displayJapanTime(value) : '期限なし';
 }
 
 function Batch({items,initial,dismiss,onCommitted}:{items:ListItem[];initial:Action;dismiss:(refresh:boolean)=>void;onCommitted:Committed}) {
   const [action,setAction]=useState(initial);
   const [id,setId]=useState('');
   const [end,setEnd]=useState('');
+  const [partialEnd,setPartialEnd]=useState(false);
   const [jobs,setJobs]=useState<Job[]>();
   const [phase,setPhase]=useState<'idle'|'running'|'stopping'|'expired'>('idle');
   const busy=phase==='running' || phase==='stopping';
@@ -91,10 +93,16 @@ function Batch({items,initial,dismiss,onCommitted}:{items:ListItem[];initial:Act
   const classify=action==='add' || action==='remove' || action==='move';
   const period=action==='expiry' || action==='clearExpiry';
   const {choices,failed,retry}=useClassificationChoices(classify);
-  const expiresAt=action==='expiry' ? fromJapanTime(end) : null;
+  const expiresAt=action==='expiry' ? (partialEnd ? undefined : fromJapanTime(end)) : null;
+  const invalidEnd=action==='expiry' && (Boolean(end) || partialEnd) && expiresAt===undefined;
   const ready=(!classify || Boolean(choices && id)) && expiresAt!==undefined;
   const planned=ready ? items.map(item=>planChange(item,action,expiresAt ?? id)) : [];
   const count=planned.filter(row=>row.state==='ready').length;
+  const preview=period || action==='resume';
+  const {states,now}=usePublicationPreviews(preview ? planned.map(row=>
+    row.state==='ready' ? {...row.item,...row.patch} : undefined) : []);
+  // Count projections before submission and only verified receipts afterwards.
+  const summary=states.filter((_,index)=>jobs ? jobs[index]?.result==='done' : planned[index]?.state==='ready');
   const {title,verb,apply}=actions[action];
   const pending=jobs?.filter(retryable);
   const remaining=pending?.length ?? count;
@@ -192,16 +200,24 @@ function Batch({items,initial,dismiss,onCommitted}:{items:ListItem[];initial:Act
         </Box>
         {action==='expiry' && <label>終了日時（日本時間）
           <input className="sl-bulk-date" type="datetime-local" value={end} step="60" disabled={!!jobs}
+            aria-invalid={invalidEnd} aria-describedby={invalidEnd?'bulk-end-issue':undefined}
+            onInput={event=>setPartialEnd(!event.currentTarget.validity.valid)}
             onChange={event=>setEnd(event.target.value)} />
         </label>}
-        {end && expiresAt===undefined && <p role="alert">日時を確認してください。</p>}
+        {invalidEnd && <p id="bulk-end-issue" role="alert">終了日時を分まで入力してください。</p>}
         <Typography variant="body2">開始日時と公開設定は変わりません。期限を延ばす、または解除すると、期間が終了したリンクが再び転送される場合があります。</Typography>
-        {expiresAt && Date.parse(expiresAt)<=Date.now() && <p role="alert">過去の日時です。変更したリンクはすぐに期間終了となります。</p>}
+        {expiresAt && Date.parse(expiresAt)<=now && <p role="alert">過去の日時です。公開設定のリンクはすぐに期間終了となり、停止中のリンクは停止のままです。</p>}
       </> : <Typography>{actions[action].note}</Typography>}
       {ready && <div ref={outcome} tabIndex={-1} className="sl-bulk-summary">
         <Typography role="status">{jobs
           ? verb+' '+jobs.filter(job=>job.result==='done').length+' / '+count+' 件'
           : '変更対象 '+count+' / '+items.length+' 件'}</Typography>
+        {summary.length>0 && <Typography variant="body2" role="status">
+          {jobs?'完了分':'変更後の見込み'}{'　'}
+          {(['active','scheduled','expired','paused','invalid','unknown'] as const)
+            .filter(state=>summary.includes(state))
+            .map(state=>periodLabels[state]+' '+summary.filter(value=>value===state).length+' 件').join('・')}
+        </Typography>}
         {phase==='expired' && <p role="alert">再試行できる時間を過ぎました。一覧を再取得して変更結果を確認してください。</p>}
         {phase==='idle' && uncertain && <p role="alert">未確認の変更があります。
           {pending?.some(job=>job.unconfirmed)
@@ -218,9 +234,12 @@ function Batch({items,initial,dismiss,onCommitted}:{items:ListItem[];initial:Act
         </div>
         <bdi dir="ltr">{item.shortUrl}</bdi>
         {jobs?.[index]?.unconfirmed && jobs[index]?.result!=='unknown' && <small>最初の変更結果は未確認です。</small>}
+        {preview && state==='ready' && (!jobs || jobs[index]?.result==='ready' || jobs[index]?.result==='done') &&
+          <small>{jobs?.[index]?.result==='done'?'変更後':'変更後の見込み'}　{periodLabels[states[index] ?? 'unknown']}</small>}
+        {preview && !periodKnown(item) && <small>公開期間未確認。再取得してください。</small>}
         {period && <small>終了　{displayEnd(item.expiresAt)}{state==='ready' && ' → '+displayEnd(expiresAt)}</small>}
         {state==='invalidPeriod' && <small>開始　{displayEnd(item.startsAt)}</small>}
-        {action==='resume' && (item.startsAt || item.expiresAt) && <small>日本時間　{item.startsAt ? displayEnd(item.startsAt) : '開始指定なし'} 〜 {displayEnd(item.expiresAt)}</small>}
+        {action==='resume' && periodKnown(item) && (item.startsAt || item.expiresAt) && <small>日本時間　{item.startsAt ? displayEnd(item.startsAt) : '開始指定なし'} 〜 {displayEnd(item.expiresAt)}</small>}
       </div>)}
     </DialogContent>
     <DialogActions sx={{flexWrap:'wrap'}}>
