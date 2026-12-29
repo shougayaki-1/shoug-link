@@ -118,6 +118,23 @@ node --test --test-name-pattern='offline comparison is read only|standalone WAL-
 
 [復旧候補の記録](../operations/recovery.md#復旧候補を絞り込む) では、日次台帳の最終確認世代と、両DBが隔離先で一致した実績を別に確認した。片方の取得が初回異常と重なる世代は保全だけに留める。候補例は机上の合成記録で、本番に戻せる世代を自動判定する機能は設けていない。
 
+## 主URLの欠落と両 DB の終了値（2026-12-29、基点 117608f2）
+
+取得元の合成リンク1万件のうち1件だけ主URLを入れず、同じ状態を隔離先に複製した。整合性検査は `ok`、外部キー違反は0件。管理一覧と同じ主URL結合では9,999件しか見えず、従来の照合は終了値0だった。[主URLの部分一意索引](../../packages/core-db/migrations/0002_links.sql)は重複を防ぐが、予約がないリンクは残り得る。
+
+Core の全業務行が一致した後に、隔離先でリンクごとに `is_primary=1` の行数を調べるようにした。停止中と削除済みも含む。上の例では `invalid primary URL reservations (affected links=1)` で終了値1となった。対象のID・URL・タイトルは出力しない。片側の予約だけが違う場合は従来の `mismatch in public_urls` を優先する。両側でリンク自体が欠けた場合や、予約内容の正しさは独立した証跡で確認する。
+
+合成リンク1万件の Core と1日分の Analytics を SQLite CLI 3.54.0 で準備し、[照合のシェル例](../../packages/core-db/README.md)を `/bin/sh -eu`、Node.js 24.12.0（SQLite 3.50.4）で実行した。時間はプロセス起動を含む手元の各1回で、実環境の復旧所要時間を表さない。
+
+| Core | Analytics | 表示 | 全体の終了値 | 経過時間 |
+| --- | --- | --- | --- | --- |
+| 正常 | 一致 | `Core=0 Analytics=0` | 0 | 0.20秒 |
+| 正常 | 集計進捗に差 | `Core=0 Analytics=1` | 1 | 0.16秒 |
+| 両側で主URLが1件欠落 | 一致 | `Core=1 Analytics=0` | 1 | 0.17秒 |
+| 両側で主URLが1件欠落 | 集計進捗に差 | `Core=1 Analytics=1` | 1 | 0.15秒 |
+
+照合前後で7ファイルとも内容は変わらなかった。Context7 は月間上限のため、固定版の Node.js 型定義と既存の移行 SQL を確認した。`pnpm --filter @shoug-link/core-db... typecheck`、同範囲のビルドと通常試験が成功した（Core 43件、管理契約10件）。別名だけが残る負例、削除済みの主URL予約を保持した正常例を含む。
+
 ## 未検証の範囲
 
 この訓練は各 SQLite データベースを順番に取得する。実際の D1 で同じ時点を保証する仕組み、

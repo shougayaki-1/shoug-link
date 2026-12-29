@@ -118,6 +118,37 @@ test('an incident can affect tombstones, active grants and retained grants at on
   } finally { source.close(); }
 });
 
+test('matching Core copies must each retain one primary per link, including deleted links', t=>{
+  const {paths,edit,run} = fixture(t);
+  const source = new DatabaseSync(paths[0]);
+  try {
+    const seed = `
+      INSERT INTO domains VALUES('d','short.test','active',1,1,1,1);
+      INSERT INTO links(id,destination_url,title,status,redirect_status,is_favorite,query_policy,revision,
+                        created_at,updated_at,deleted_at,deleted_from_status)
+        VALUES('active','https://one.test/','a','active',302,0,'discard',1,1,1,NULL,NULL),
+              ('paused','https://two.test/','b','paused',302,0,'discard',1,1,1,NULL,NULL),
+              ('deleted','https://three.test/','c','deleted',302,0,'discard',2,1,2,2,'active');
+      INSERT INTO public_urls VALUES('alias','active','d','other',0,1,1,NULL),
+        ('retired','deleted','d','retired',0,0,1,2)`;
+    source.exec(seed);
+    edit(seed);
+    run('invalid primary URL reservations (affected links=3)');
+
+    const live = `INSERT INTO public_urls VALUES('a','active','d','one',1,1,1,NULL),
+      ('b','paused','d','two',1,1,1,NULL)`;
+    source.exec(live);
+    run('mismatch in public_urls');
+    edit(live);
+    run('invalid primary URL reservations (affected links=1)');
+
+    const tombstone = "INSERT INTO public_urls VALUES('c','deleted','d','three',1,0,1,2)";
+    source.exec(tombstone);
+    edit(tombstone);
+    run();
+  } finally { source.close(); }
+});
+
 test('Analytics snapshots require their own schema and preserve sampling and checkpoint state', t=>{
   const {paths,run} = fixture(t);
   const files = paths.map(path => path+'-analytics');

@@ -107,8 +107,15 @@ export function compareSnapshots(stream, sourcePath, restoredPath) {
         }
       }
     }
+    // Matching copies can share the same omission. The partial unique index
+    // ensures at most one primary, but even a deleted link must still have one.
+    const invalidPrimaries = stream === 'core' && !changed.length
+      ? snapshots[1].prepare(`SELECT count(*) AS affected FROM links l
+          WHERE (SELECT count(*) FROM public_urls p WHERE p.link_id=l.id AND p.is_primary=1) <> 1`).get().affected
+      : 0;
     if (!stable()) return 'snapshot changed during comparison';
     if (changed.length) return 'mismatch in ' + changed.join(', ');
+    if (invalidPrimaries) return 'invalid primary URL reservations (affected links=' + invalidPrimaries + ')';
   } finally {
     for (const db of snapshots) db.close();
     reference.close();

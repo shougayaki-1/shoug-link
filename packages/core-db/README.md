@@ -23,12 +23,22 @@ D1を唯一の正本とする内部リポジトリ。外部公開や認証は行
 
 既存の複製を照合する場合は、各 DB とも同じ移行版の、書き込みを停止した信頼済みのローカル SQLite スナップショット2個を指定する。リポジトリ外で保管し、照合中も変更しない。各ファイルは単独で完結した複製を用意する。ハードリンク、`-wal`・`-shm`・`-journal` が隣にある場合は停止する。これらのファイルを手で削除したり、稼働中の DB 本体だけをコピーしたりせず、SQLite のバックアップ機能などで改めて取得する。
 
+取得元と隔離先のファイルを Core は `SOURCE_COPY` と `RESTORED_COPY`、Analytics は `ANALYTICS_SOURCE` と `ANALYTICS_RESTORED` にそれぞれ指定する。リポジトリ直下で括弧を含めて実行する。両方の結果が `Core=0 Analytics=0` のときだけ、全体の終了値が0になる。
+
 ```sh
-node packages/core-db/scripts/check-recovery.mjs "$SOURCE_COPY" "$RESTORED_COPY"
-node packages/core-db/scripts/check-recovery.mjs --analytics "$ANALYTICS_SOURCE" "$ANALYTICS_RESTORED"
+(
+  core_result=0
+  analytics_result=0
+  node packages/core-db/scripts/check-recovery.mjs "${SOURCE_COPY-}" "${RESTORED_COPY-}" || core_result=$?
+  node packages/core-db/scripts/check-recovery.mjs --analytics "${ANALYTICS_SOURCE-}" "${ANALYTICS_RESTORED-}" || analytics_result=$?
+  printf 'Core=%s Analytics=%s\n' "$core_result" "$analytics_result"
+  [ "$core_result" -eq 0 ] && [ "$analytics_result" -eq 0 ]
+)
 ```
 
 終了値0は指定した DB の現行の移行SQLと一致するスキーマ、整合性・外部キー検査、主キー順の全業務行の一致を示す。Core では Outbox の内部行番号、Analytics では品質とチェックポイントも比較する。D1管理用の `_cf_METADATA` と `_cf_KV` は確認済みの表定義と完全一致する場合だけ業務行の比較から除外する。想定外の列や追加トリガーがある場合は停止する。`d1_migrations` の表は比較対象外。移行履歴は別途確認する。同じファイル、欠損、読取失敗、不一致では終了値1。復旧や送信の開始は行わない。
+
+Core の全業務行が一致したら、停止中・削除済みを含む各リンクに主URLの予約がちょうど1件あるかも確認する。`invalid primary URL reservations (affected links=N)` は、両方の複製でこの条件を満たさないリンクが N 件あることを示す。別名は主URLの代わりにならない。**発行・転送の再開を保留し、独立した予約記録と別の正常世代を調べる。** リンクと予約が一緒に消えた場合や、誤った主URLが1件だけ残る場合は、この件数検査だけでは判定できない。
 
 行の差異は該当する全テーブル名だけを表示する。古い保存元との一致だけでは、その後の予約や消費の消失を判定できない。停止時点まで独立に保全した最新の正常な Core 複製がある場合は `SOURCE_COPY` にそれを指定して再度照合する。`public_urls` は削除済みの別名も予約され、`link_usage_limits` と `links` はそれぞれ制限中の消費と制限を外した後の消費を保持する。差異の説明がつかない場合や証跡が欠ける場合は、発行も対象の転送も再開しない。
 
