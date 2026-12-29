@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
-import { button, openLink } from './ui.mjs';
+import { button, openLink, openTool } from './ui.mjs';
 
 const engine = process.env.SHOUG_WORKSPACE_BROWSER === 'webkit' ? webkit : chromium;
 const past = '2024-04-15T00:00:00.000Z', future = '2099-01-11T00:00:45.125Z';
@@ -32,9 +32,10 @@ async function workspace(t, width, cases) {
   const items = cases.map((settings, index) => {
     const id = '019c181a-0000-7000-8000-' + String(index + 1).padStart(12, '0');
     const slug = 'item-' + index;
+    const revision = settings.revision ?? 1;
     return { id, slug, status: 'paused', startsAt: null, expiresAt: null, title: '資料 ' + index,
       description: null, destinationUrl: 'https://example.test/', shortUrl: 'https://s.example.test/' + slug,
-      revision: 1, etag: '"sl-' + id + '-v1"', createdAt: '2023-01-01T00:00:00.000Z', ...settings };
+      revision, etag: '"sl-' + id + '-v' + revision + '"', createdAt: '2023-01-01T00:00:00.000Z', ...settings };
   });
   await context.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
@@ -64,6 +65,75 @@ async function workspace(t, width, cases) {
 }
 
 const summary = editor => editor.getByText('説明・タグ・公開期間', { exact: true });
+
+async function versions(page, item, earlier, latest, restore) {
+  const base = '/internal/api/links/' + item.id + '/versions';
+  const { slug, title, description, destinationUrl, status, startsAt, expiresAt } = item;
+  const shared = { slug, title, description, destinationUrl, status, startsAt, expiresAt,
+    domainId:'019c181a-0000-7000-8000-000000000099', isFavorite:false };
+  const entries = [2, 1].map(version => ({version, changeType:version===1?'create':'edit',
+    createdAt:'2026-01-01T00:00:0'+version+'.000Z',restoredFromVersion:null}));
+  await page.route(url => url.pathname.startsWith(base), route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.slice(base.length);
+    if (req.method() === 'POST' && path === '/1/restore' && restore) return restore(route);
+    if (req.method() !== 'GET') return route.fallback();
+    if (!path) return route.fulfill({json:{items:entries.slice(0,Number(new URL(req.url()).searchParams.get('limit'))),nextCursor:null}});
+    const entry = entries.find(value=>path==='/'+value.version);
+    return entry ? route.fulfill({json:{...entry,snapshot:{...shared,...(entry.version===1 ? earlier : latest)}}})
+      : route.fallback();
+  });
+}
+
+const early = '2099-01-02T03:00:00.100Z', late = '2099-01-02T03:00:59.999Z';
+for (const width of [1440,320]) test('restore verifies the selected instant and reuses the key after an inconsistent receipt at '+width,async t=>{
+  const {page,rows,items} = await workspace(t,width,[{revision:2,status:'active',startsAt:late,isFavorite:false}]);
+  const item=items[0], original=item.etag, requests=[];
+  await versions(page,item,{startsAt:early},{},route=>{
+    const req=route.request(), headers=req.headers();
+    requests.push({key:headers['idempotency-key'],body:req.postData(),etag:headers['if-match']});
+    Object.assign(item,{startsAt:early,revision:3,etag:'"sl-'+item.id+'-v3"'});
+    const {etag,...json}=item;
+    return route.fulfill({json:{...json,startsAt:requests.length===1 ? late : early},headers:{etag}});
+  });
+  await openTool(page,rows.first(),'履歴');
+  const dialog=page.getByRole('dialog');
+  await dialog.getByText('変更された項目 1 件',{exact:true}).waitFor();
+  assert.deepEqual(await dialog.locator('dd bdi').allTextContents(),
+    ['2099-01-02 12:00:00.100（日本時間）','2099-01-02 12:00:59.999（日本時間）']);
+  await button(dialog,'第1版に戻す').click();
+  await dialog.getByText(item.destinationUrl,{exact:true}).waitFor();
+  await dialog.getByText(/公開予定（開始前）/).waitFor();
+  await dialog.getByText(/12:00:00\.100/).waitFor();
+  assert.equal(requests.length,0);
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await button(dialog,'過去の版に戻す').click();
+  await dialog.getByText(/変更結果を確認できません/).waitFor();
+  assert.equal(await page.getByText('復元しました。').count(),0);
+  await button(dialog,'同じ操作を再試行').click();
+  await page.getByText('復元しました。').waitFor();
+  const key=requests[0].key;
+  assert.ok(key);
+  assert.deepEqual(requests,[{key,body:null,etag:original},{key,body:null,etag:original}]);
+  assert.equal(item.revision,3);
+});
+
+test('a conflicting saved expiry is displayed in Japan time without hiding seconds or replacing the draft',async t=>{
+  const {page,rows,items,writes}=await workspace(t,320,[{status:'active',expiresAt:early}]);
+  const editor=await openLink(page,rows.first());
+  const name=editor.getByRole('textbox',{name:'名前',exact:true});
+  await name.fill('書きかけ');
+  const item=items[0];
+  await versions(page,item,{}, {expiresAt:late});
+  item.etag='"sl-'+item.id+'-v2"';
+  await button(editor,'保存').click();
+  await editor.getByText('保存済みの内容 ・ 第2版').waitFor();
+  await editor.getByText('2099-01-02 12:00:59.999（日本時間）',{exact:true}).waitFor();
+  assert.equal(await name.inputValue(),'書きかけ');
+  assert.equal(await button(editor,'保存').count(),0);
+  assert.deepEqual(writes.map(w=>w.body),[{title:'書きかけ'}]);
+});
+
 async function checkIssue(input, text) {
   await input.page().getByRole('alert').filter({ hasText: text }).waitFor();
   assert.equal(await input.getAttribute('aria-invalid'), 'true');

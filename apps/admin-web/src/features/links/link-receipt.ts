@@ -1,6 +1,7 @@
 import { detailedLink, type DetailedLinkBody, type UpdateLink } from '@shoug-link/admin-contract/links';
 import type { ListItem } from './list/model.ts';
 import { parseDestination } from './quick-create/model.ts';
+import type { RestoreCommand } from './history/restore.ts';
 
 // A partial edit keeps its original target, other settings and base revision.
 // Do not accept, display or reuse a receipt from another operation.
@@ -16,15 +17,17 @@ function confirmsSettings(before: ListItem, result: DetailedLinkBody, patch: Upd
 }
 
 export async function readLinkReceipt(item: ListItem, response: Response, change:
-  { kind: 'edit'; patch: UpdateLink } | { kind: 'delete' | 'version' | 'restore' }): Promise<ListItem> {
+  { kind: 'edit'; patch: UpdateLink } | { kind: 'delete' | 'restore' } | RestoreCommand): Promise<ListItem> {
   if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== 'application/json') throw Error();
   const result = detailedLink.parse(await response.json());
   const etag = response.headers.get('etag');
+  const expected = change.kind === 'version' ? change.settings : change.kind === 'edit' ? change.patch : {};
+  const status = change.kind === 'version' ? change.settings.status :
+    change.kind === 'edit' ? change.patch.status ?? item.status : undefined;
   if (result.id !== item.id || result.revision !== item.revision + 1 || etag !== '"sl-' + item.id + '-v' + result.revision + '"' ||
       result.shortUrl !== item.shortUrl || !parseDestination(result.destinationUrl) ||
       new URL(result.shortUrl).pathname !== '/' + result.slug ||
       (change.kind === 'delete') !== (result.status === 'deleted') ||
-      (change.kind === 'edit' && result.status !== (change.patch.status ?? item.status)) ||
-      (change.kind !== 'version' && !confirmsSettings(item, result, change.kind === 'edit' ? change.patch : {}))) throw Error();
+      (status && result.status !== status) || !confirmsSettings(item, result, expected)) throw Error();
   return { ...result, etag };
 }

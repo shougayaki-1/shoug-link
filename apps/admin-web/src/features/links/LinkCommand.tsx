@@ -7,6 +7,7 @@ import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
 import { AliasManager } from './aliases/AliasManager.tsx';
 import { PublicationStatus } from './list/PublicationStatus.tsx';
+import { PublicationPreview } from './PublicationPreview.tsx';
 import { LinkPassword } from './password/LinkPassword.tsx';
 import { RuleManager } from './rules/RuleManager.tsx';
 import { UsageLimits } from './usage/UsageLimits.tsx';
@@ -49,7 +50,7 @@ export function LinkCommand({ action, close, completed }: {
   if (command.kind === 'history') {
     return <Dialog open onClose={close} fullWidth maxWidth="md" aria-label="変更履歴">
       <DialogContent><LinkHistory linkId={item.id} restore={item.status === 'deleted' ? undefined : {
-        current: item.revision, onRestore: version => setCommand({ kind: 'version', version }),
+        current: item.revision, shortUrl: item.shortUrl, onRestore: setCommand,
       }} /></DialogContent>
       <DialogActions><Button onClick={close}>閉じる</Button></DialogActions>
     </Dialog>;
@@ -71,7 +72,13 @@ export function LinkCommand({ action, close, completed }: {
         <strong>{linkName(item)}</strong>
         <div dir="ltr">{item.shortUrl}</div>
         {command.kind === 'duplicate' ? <p>転送先、名前、説明を複製し、新しい短縮URLを公開します。停止中のリンクを複製しても公開されます。</p>
-          : command.kind === 'version' ? <p>第{command.version}版の転送先、名前、説明、お気に入り、公開期間、公開設定を新しい版として保存します。記録があればフォルダとタグも戻します。利用上限と使用済み回数は保持します。{import.meta.env.VITE_REDIRECT_RULES_ENABLED === 'true' && '転送条件の記録があれば、その条件も復元します。'}公開の版を選ぶと転送が再開する場合があります。</p>
+          : command.kind === 'version' ? <>
+            <p>第{command.version}版の転送先</p>
+            <div dir="ltr"><bdi>{command.settings.destinationUrl}</bdi></div>
+            <PublicationPreview item={command.settings} changed={false} />
+            <p>この転送先、名前、説明、お気に入り、公開期間、公開設定を新しい版として保存します。記録があればフォルダとタグも戻します。利用上限と使用済み回数は保持します。{import.meta.env.VITE_REDIRECT_RULES_ENABLED === 'true' && '転送条件の記録があれば、その条件も復元します。'}</p>
+            {command.settings.status === 'active' && <p>公開設定に戻すと転送が再開する場合があります。</p>}
+          </>
           : command.kind === 'delete' ? <p>転送を停止し、ごみ箱に移動します。短縮URLは引き続き予約されます。</p>
           : <p>削除前の設定に戻します。公開設定だった場合は転送が再開することがあります。</p>}
       </>}

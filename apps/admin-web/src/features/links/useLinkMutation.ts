@@ -3,10 +3,11 @@ import { link, type UpdateLink } from '@shoug-link/admin-contract/links';
 import type { ListItem } from './list/model.ts';
 import { rulesRestricted, webMutation } from './quick-create/internal.ts';
 import { readLinkReceipt } from './link-receipt.ts';
+import type { RestoreCommand } from './history/restore.ts';
 import { parseShortUrl } from './quick-create/model.ts';
 import { retryTime, withinRetryWindow, type RetryTime } from './retry-window.ts';
 
-export type Command = { kind: 'delete' | 'restore' } | { kind: 'duplicate' } | { kind: 'version'; version: number };
+export type Command = { kind: 'delete' | 'restore' } | { kind: 'duplicate' } | RestoreCommand;
 type Change = Command | { kind: 'edit'; patch: UpdateLink };
 type Receipt = { updated: ListItem } | { duplicate: string };
 type Failure = { message: string; stale?: boolean; conflict?: boolean; uncertain?: boolean };
