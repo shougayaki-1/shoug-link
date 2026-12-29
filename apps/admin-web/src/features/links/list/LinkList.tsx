@@ -187,12 +187,13 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const scope = viewName(filters, catalog);
   const commands = useLinkCommands({
     modal: detail.modal, navigate: apply, manage: () => classify('manage'), importLinks,
+    focusDetail: () => detail.pane.current?.focus({ preventScroll: true }),
     search: () => search.current?.focus(),
     create: destination && (() => destination.current?.focus()),
   });
   return <div className={'sl-shell' + (current ? ' has-detail' : '')}>
     <Header inert={detail.modal} importLinks={importLinks} commands={commands.show}>
-      <Search ref={search} value={filters.q ?? ''} search={(value, replace, cancel) =>
+      <Search ref={search} suspended={commands.open || detail.modal} value={filters.q ?? ''} search={(value, replace, cancel) =>
         apply({ ...filters, q: value || undefined }, replace, cancel)} />
     </Header>
     <Navigation inert={detail.modal} filters={filters} catalog={catalog} change={apply}

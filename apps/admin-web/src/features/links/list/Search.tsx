@@ -5,16 +5,17 @@ import { validSearch } from './model.ts';
 export type SearchDraft = { cancel: () => void; read: () => string; focus: () => void };
 type Props = {
   ref: Ref<SearchDraft>;
+  suspended: boolean;
   value: string;
   search: (value: string, replace: boolean, cancel: () => void) => void;
 };
 
-export function Search({ value, search, ref }: Props) {
+export function Search({ value, search, ref, suspended }: Props) {
   const [draft, setDraft] = useState(value);
   const input = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const lastSearchEntry = useRef<string | null>(null);
-  const timer = useRef<number | undefined>(undefined);
+  const [pending, setPending] = useState<string>();
   const invalid = !validSearch(draft);
 
   const latest = useRef(search);
@@ -25,16 +26,21 @@ export function Search({ value, search, ref }: Props) {
       input.current?.focus();
       input.current?.select();
     },
-    cancel: () => { window.clearTimeout(timer.current); setDraft(value); },
+    cancel: () => { setPending(undefined); setDraft(value); },
     read: () => !composing.current && !invalid ? draft.trim() : value,
   }));
   useLayoutEffect(() => {
     setDraft(value);
-    return () => window.clearTimeout(timer.current);
+    setPending(undefined);
   }, [value]);
+  useLayoutEffect(() => {
+    if (suspended || pending === undefined) return;
+    const timer = window.setTimeout(() => submit(pending), 240);
+    return () => window.clearTimeout(timer);
+  }, [pending, suspended, value]);
 
   function submit(text: string) {
-    window.clearTimeout(timer.current);
+    setPending(undefined);
     if (composing.current || !validSearch(text) || text.trim() === value) return;
     // Only coalesce edits into an entry this focus session actually wrote.
     // A private URL search may leave history unchanged, and Back can move
@@ -45,9 +51,8 @@ export function Search({ value, search, ref }: Props) {
   }
 
   function update(text: string) {
-    window.clearTimeout(timer.current);
     setDraft(text);
-    if (!composing.current && validSearch(text)) timer.current = window.setTimeout(() => submit(text), 240);
+    setPending(!composing.current && validSearch(text) ? text : undefined);
   }
 
   return <form aria-label="リンクの検索" className="sl-search" onSubmit={event => {
@@ -59,7 +64,7 @@ export function Search({ value, search, ref }: Props) {
       value={draft} aria-invalid={invalid} autoComplete="off" spellCheck={false}
       onFocus={() => { lastSearchEntry.current = null; }}
       onChange={event => update(event.target.value)}
-      onCompositionStart={() => { composing.current = true; window.clearTimeout(timer.current); }}
+      onCompositionStart={() => { composing.current = true; setPending(undefined); }}
       onCompositionEnd={event => { composing.current = false; update(event.currentTarget.value); }}
       onKeyDown={event => {
         if (event.key === 'Enter' && (event.nativeEvent.isComposing || composing.current)) event.preventDefault();

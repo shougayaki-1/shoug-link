@@ -82,6 +82,18 @@ test('local HTTPS analytics through a signed session, isolated D1s and desktop/m
     files=on;
     api=disabled;
     await page.reload();
+    const destination = page.getByLabel('リンク先URL', { exact: true });
+    await destination.fill('https://example.test/draft');
+    await page.getByRole('listitem').first().getByRole('button', { name: /の詳細（/ }).focus();
+    await page.keyboard.press('g');
+    const leave = page.waitForEvent('dialog').then(async dialog => {
+      assert.equal(dialog.type(), 'beforeunload');
+      await dialog.dismiss();
+    });
+    await page.keyboard.press('a');
+    await leave;
+    assert.equal(await destination.inputValue(), 'https://example.test/draft');
+    await destination.fill('');
     await manage(page, 'アクセス分析');
     await page.getByText(/分析サービスは現在利用できません/).waitFor();
     await fits();

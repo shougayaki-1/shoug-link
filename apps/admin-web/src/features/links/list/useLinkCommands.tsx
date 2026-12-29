@@ -6,6 +6,7 @@ import type { ListQuery } from './model.ts';
 type Command = { label: string; icon: IconName; run: () => void; keys?: '/' | 'n' | 'gl' | 'ga' };
 type Actions = {
   modal: boolean;
+  focusDetail: () => void;
   search: () => void;
   create?: () => void;
   navigate: (query: ListQuery) => void;
@@ -76,14 +77,26 @@ function Commands({ actions, letters, toggle, close }: {
   </Panel>;
 }
 
-export function useLinkCommands({ modal, search, create, navigate, manage, importLinks }: Actions) {
+export function useLinkCommands({ modal, focusDetail, search, create, navigate, manage, importLinks }: Actions) {
   const [open, setOpen] = useState(false);
   const [letters, setLetters] = useState(letterKeysEnabled);
   const prefix = useRef(0);
+  const nextFocus = useRef<(() => void) | undefined>(undefined);
   const show = () => setOpen(true);
   // A direct shortcut must focus before the next keystroke. When choosing
   // from the dialog wait for it to release its focus trap first.
-  const focus = (target: () => void) => open ? () => requestAnimationFrame(target) : target;
+  const focus = (target: () => void) => open ? () => { nextFocus.current = target; } : target;
+  useEffect(() => {
+    if (modal && open) {
+      setOpen(false);
+      focusDetail();
+    }
+    if (!open && nextFocus.current) {
+      const target = nextFocus.current;
+      nextFocus.current = undefined;
+      if (!modal) target();
+    }
+  }, [modal, open, focusDetail]);
   const actions: Command[] = [{ label: 'リンクを検索', icon: 'search', keys: '/', run: focus(search) }];
   if (create) actions.push({ label: 'URLを短縮', icon: 'plus', keys: 'n', run: focus(create) });
   actions.push(
@@ -139,7 +152,7 @@ export function useLinkCommands({ modal, search, create, navigate, manage, impor
   });
 
   return {
-    show,
-    dialog: open && <Commands actions={actions} letters={letters} toggle={toggle} close={() => setOpen(false)} />,
+    open, show,
+    dialog: open && !modal && <Commands actions={actions} letters={letters} toggle={toggle} close={() => setOpen(false)} />,
   };
 }

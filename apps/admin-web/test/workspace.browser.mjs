@@ -793,3 +793,55 @@ test('edit submit shortcut is scoped to the editor, skips composition and repeat
   assert.deepEqual(writes.map(write => write.body), [{ description: '保存するメモ' }]);
   assert.equal(items[0].description, '保存するメモ');
 });
+
+test('typing immediately after choosing a field keeps the first character, held Enter never creates a draft', async t => {
+  const { page, writes, reads } = await workspace(t, 1440, 900);
+  const show = button(page, '操作メニュー');
+  const filter = page.getByLabel('操作を絞り込む');
+  const url = page.getByLabel('リンク先URL', { exact: true });
+  await url.fill('https://example.test/draft');
+  await show.click();
+  await filter.fill('URL');
+  await page.keyboard.down('Enter');
+  await frame(page);
+  assert.ok(await focused(url));
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  for (const text of ['abc', 'xyz', 'ghi']) {
+    await show.click();
+    await filter.fill('検索');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type(text);
+    assert.equal(await search(page).inputValue(), text);
+  }
+  await page.getByText(/1ページ目・5件/).waitFor();
+  assert.deepEqual(reads.at(-1), { q: 'ghi' });
+  assert.deepEqual(writes, []);
+  assert.equal(await url.inputValue(), 'https://example.test/draft');
+});
+
+test('a pending search cannot stack a discard prompt over the menu or move focus behind a resized detail', async t => {
+  const { page, writes, reads } = await workspace(t, 1440, 900);
+  const detail = await openLink(page, rows(page).first());
+  const title = detail.getByLabel('名前', { exact: true });
+  await title.fill('編集中');
+  const show = button(page, '操作メニュー');
+  await search(page).fill('保留');
+  await show.click();
+  await page.getByLabel('操作を絞り込む').waitFor();
+  await page.waitForTimeout(320);
+  assert.equal(await sheet(page).count(), 1);
+  assert.equal(await page.getByText('変更を破棄しますか？').count(), 0);
+  await page.setViewportSize({ width: 820, height: 900 });
+  await page.getByRole('dialog', { name: 'リンクの詳細' }).waitFor();
+  await frame(page);
+  assert.ok(await focused(detail));
+  assert.equal(await sheet(page).count(), 1);
+  assert.equal(await title.inputValue(), '編集中');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await button(page, '編集を続ける').click();
+  assert.equal(await title.inputValue(), '編集中');
+  assert.equal(await search(page).inputValue(), '');
+  assert.deepEqual(reads, [{}]);
+  assert.deepEqual(writes, []);
+});

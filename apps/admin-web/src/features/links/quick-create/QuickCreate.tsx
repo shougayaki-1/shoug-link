@@ -64,6 +64,13 @@ export function QuickCreate({ destination: input, createLink, onCreated, writeCl
 
   const form = useRef<HTMLFormElement>(null);
   const focusCopy = useRef(false);
+  const hasDraft = Boolean(value || title || slug || protect || oneUse || pending.current.size);
+  useEffect(() => {
+    if (!hasDraft) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [hasDraft]);
   useEffect(() => {
     if (state.kind === 'success' && focusCopy.current) copyButton.current?.focus();
   }, [state.kind]);
@@ -162,7 +169,12 @@ export function QuickCreate({ destination: input, createLink, onCreated, writeCl
   const summary = [title, slug && '/' + slug, oneUse && '1回限定', protect && 'パスワード保護'].filter(Boolean).join(' ・ ');
   return <section className="sl-create" aria-label="リンクを短縮">
     {!createLink && <Alert severity="info">管理APIは未接続です。この画面では実際の短縮URLを発行できません。</Alert>}
-    <form ref={form} onSubmit={submit} noValidate aria-busy={busy} aria-label="短縮リンクの作成">
+    <form ref={form} onSubmit={submit} noValidate aria-busy={busy} aria-label="短縮リンクの作成"
+      onKeyDown={event => {
+        if (event.key === 'Enter' && (event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
+          event.preventDefault();
+        }
+      }}>
       <div className={'sl-create-line' + (attempt ? ' retry' : '')}>
         <div className="sl-url-field">
           <Icon name="link" />
