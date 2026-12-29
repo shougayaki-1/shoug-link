@@ -1,0 +1,404 @@
+import assert from 'node:assert/strict';
+import { test, before, after } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { readFile } from 'node:fs/promises';
+import { chromium, webkit } from 'playwright';
+import { build } from 'vite';
+import { button } from './ui.mjs';
+
+let browser, assets;
+before(async ()=>{
+  const result=await build({root:fileURLToPath(new URL('../',import.meta.url)),logLevel:'error',
+    envFile:false, build:{write:false}, define:{'import.meta.env.VITE_WEB_API_ENABLED':'"true"',
+      'import.meta.env.VITE_ANALYTICS_ENABLED':'"true"'}});
+  assets=new Map(result.output.map(file=>['/'+file.fileName,file]));
+  browser=await (process.env.SHOUG_WORKSPACE_BROWSER==='webkit' ? webkit : chromium).launch();
+});
+after(async ()=>browser?.close());
+
+const origin='https://admin.test';
+const id=n=>'019c181a-0000-7000-8000-'+String(n).padStart(12,'0');
+const slug='poster';
+const day='2026-01-07';
+const quality={date:day,status:'complete',sampled:false};
+const period='?from='+day+'&through='+day+'&dimension=device';
+const rows=Array.from({length:12},(_,i)=>{
+  const n=i+1;
+  const host=n===5 ? 'preview'.repeat(8)+'.event5.test' : 'event'+n+'.test';
+  const item={id:id(n),slug,revision:1,status:'active',shortUrl:'https://'+host+'/'+slug,
+    destinationUrl:'https://private.test/hidden?query='+n,createdAt:day+'T00:00:00.000Z'};
+  return {...item,title:n===12 ? '' : '上映会 '+n,description:null,etag:'"sl-'+item.id+'-v1"'};
+});
+
+async function open(t,width) {
+  const context=await browser.newContext({viewport:{width,height:800},serviceWorkers:'block',
+    colorScheme:width===320?'dark':'light',isMobile:width===320,hasTouch:width===320});
+  const page=await context.newPage();
+  page.setDefaultTimeout(6500);
+  const errors=[], paths=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  t.after(async ()=>{await context.close();assert.deepEqual(errors,[]);});
+  const state={paths};
+  await context.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if (url.origin!==origin || request.method()!=='GET') {
+      errors.push('unexpected request');
+      return route.abort();
+    }
+    if (!url.pathname.startsWith('/internal/api/')) {
+      const file=assets.get(request.isNavigationRequest()?'/index.html':url.pathname);
+      return file ? route.fulfill({body:file.code??file.source,
+        contentType:file.fileName.endsWith('.html')?'text/html':file.fileName.endsWith('.css')?'text/css':'text/javascript'})
+        : route.fulfill({status:404});
+    }
+    const path=url.pathname.slice('/internal/api/'.length);
+    paths.push(path+url.search);
+    const override=await state.reply?.(path,url);
+    if (override) return route.fulfill(override);
+    if (path==='links') {
+      if (url.searchParams.get('q')==='遅い検索') {
+        await state.hold;
+        return route.fulfill({json:{items:[{...rows[0],title:'古い結果'}],nextCursor:null}});
+      }
+      const next=url.searchParams.has('cursor');
+      if (next && state.fail) return route.fulfill({status:503});
+      const items=next ? rows.slice(10) : rows.slice(0,10);
+      return route.fulfill({json:{items,nextCursor:next ? null : 'next'}});
+    }
+    if (path==='analytics/top-links') return route.fulfill({json:{timeZone:'Asia/Tokyo',daily:[quality],
+      links:rows.map(({id,slug})=>({id,slug,clicks:1})),truncated:false}});
+    if (path==='analytics/overview' || path.endsWith('/analytics')) {
+      const link=path==='analytics/overview' ? null : {id:path.split('/')[1],slug};
+      return route.fulfill({json:{timeZone:'Asia/Tokyo',link,hourly:null,
+        daily:[{...quality,date:url.searchParams.get('from'),clicks:link ? 1 : 12,botClicks:0,uniqueEstimate:null}],
+        dimension:{name:url.searchParams.get('dimension'),values:[],truncated:false}}});
+    }
+    const row=rows.find(item=>path==='links/'+item.id);
+    if (!row) { errors.push(path); return route.abort(); }
+    const {title,description,etag,...link}=row;
+    return route.fulfill({headers:{ETag:etag},json:state.mismatch ? {...link,id:id(99)} : link});
+  });
+  await page.goto(origin+'/analytics'+period);
+  await page.getByLabel('リンク検索').waitFor();
+  return {page,state};
+}
+
+async function fits(page) {
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.doesNotMatch(await page.locator('body').innerText(),/private\.test|hidden\?query/);
+}
+
+for (const width of [1280,320]) test('find the right report across pages and recover the failed cursor at '+width,async t=>{
+  const {page,state}=await open(t,width);
+  const input=page.getByLabel('リンク検索');
+  const hold=Promise.withResolvers();
+  state.hold=hold.promise;
+  await input.fill('遅い検索');
+  const started=page.waitForRequest(request=>new URL(request.url()).searchParams.get('q')==='遅い検索');
+  await input.press('Enter');
+  await started;
+  await input.fill('上映会');
+  await button(page,'リンクを探す').click();
+  await page.getByText(rows[0].shortUrl,{exact:true}).waitFor();
+  hold.resolve();
+  assert.equal(await page.getByText('上映会 1',{exact:true}).count(),1);
+  await page.getByRole('link',{name:/上映会 2.*event2\.test/}).waitFor();
+  if (width===320) await page.locator('html').evaluate(el=>{el.style.fontSize='125%';});
+  await fits(page);
+  state.fail=true;
+  await button(page,'次のページ').click();
+  await button(page,'続きを再試行').waitFor();
+  assert.ok(await page.getByText('上映会 1',{exact:true}).isVisible());
+  state.fail=false;
+  await button(page,'続きを再試行').click();
+  const heading=page.getByRole('heading',{name:/11〜12件目/});
+  await heading.waitFor();
+  assert.ok(await heading.evaluate(el=>document.activeElement===el && el.getBoundingClientRect().top>=0));
+  assert.ok(await button(page,'次のページ').isDisabled());
+  assert.ok(await button(page,'前のページ').isEnabled());
+  await page.getByRole('link',{name:rows[11].shortUrl,exact:true}).waitFor();
+  await fits(page);
+  await button(page,'前のページ').click();
+  assert.equal(await page.getByText('古い結果').count(),0);
+  await button(page,'次のページ').click();
+  const requests=state.paths.filter(path=>path.startsWith('links?'));
+  assert.equal(requests.length,4);
+  assert.equal(requests[2],requests[3]);
+  assert.match(requests[2],/cursor=next/);
+  assert.equal(page.url(),origin+'/analytics'+period);
+  await page.getByRole('link',{name:/上映会 11.*event11\.test/}).click();
+  await page.getByText(rows[10].shortUrl,{exact:true}).waitFor();
+  assert.equal(page.url(),origin+'/links/'+id(11)+'/analytics'+period);
+  await fits(page);
+});
+
+test('ranking resolves only requested URLs and does not substitute another link',async t=>{
+  const {page,state}=await open(t,320);
+  await button(page,'転送数の上位を表示').click();
+  await page.getByText(/同じ短縮名/).waitFor();
+  await button(page,'12位の主URLを確認').waitFor();
+  assert.equal(state.paths.length,2);
+  state.mismatch=true;
+  await button(page,'2位の主URLを確認').click();
+  await page.getByText(/主URLを確認できません/).waitFor();
+  assert.equal(await page.getByText(rows[1].shortUrl).count(),0);
+  state.mismatch=false;
+  await button(page,'2位の主URLを再確認').click();
+  await page.getByText(rows[1].shortUrl,{exact:true}).waitFor();
+  assert.deepEqual(state.paths.slice(2),['links/'+id(2),'links/'+id(2)]);
+  await fits(page);
+  await page.getByLabel('リンク検索').fill('別のリンク');
+  assert.equal(await page.getByText(rows[1].shortUrl).count(),0);
+});
+
+test('changing the report filters cancels a pending search',async t=>{
+  const {page,state}=await open(t,1280);
+  const hold=Promise.withResolvers();
+  state.hold=hold.promise;
+  await page.getByLabel('リンク検索').fill('遅い検索');
+  const started=page.waitForRequest(request=>new URL(request.url()).searchParams.get('q')==='遅い検索');
+  await button(page,'リンクを探す').click();
+  await started;
+  await page.getByRole('combobox',{name:'内訳',exact:true}).selectOption('os');
+  await button(page,'分析を更新').click();
+  await page.getByText('OS別の推定転送数',{exact:true}).waitFor();
+  hold.resolve();
+  assert.equal(await page.getByLabel('リンク検索').inputValue(),'');
+  assert.equal(await page.getByText('古い結果').count(),0);
+  assert.doesNotMatch(page.url(),/q=/);
+});
+
+const selected=(page,n)=>page.getByRole('checkbox',{name:new RegExp('event'+n+'\\.test')});
+const comparison=page=>page.getByRole('region',{name:'2件のリンクの比較'});
+const counts=(page,name)=>comparison(page).getByRole('row',{name}).getByRole('cell').allTextContents();
+const reportPath=n=>'links/'+id(n)+'/analytics';
+function reply(n,clicks,values=[]) {
+  return {json:{timeZone:'Asia/Tokyo',link:{id:id(n),slug},hourly:null,
+    daily:[{...quality,clicks,sampled:clicks===null ? null : true,status:clicks===null?'missing':'complete',
+      botClicks:clicks===null ? null : 0,uniqueEstimate:null}],
+    dimension:{name:'device',values,truncated:false}}};
+}
+
+async function choose(page,n=1) {
+  await page.getByLabel('リンク検索').fill('上映会');
+  await button(page,'リンクを探す').click();
+  await page.getByText('上映会 1',{exact:true}).waitFor();
+  await button(page,'2件を比較').click();
+  await selected(page,n).check();
+}
+
+for (const width of [1280,320]) test('compare across pages, retry one side and reset when dates change at '+width,async t=>{
+  const {page,state}=await open(t,width);
+  let failure=true;
+  state.reply=path=>{
+    if (path===reportPath(5)) return reply(5,null);
+    if (path===reportPath(11)) return failure ? {status:503} : reply(11,7,[{value:'mobile',clicks:7}]);
+  };
+  if (width===320) await page.locator('html').evaluate(el=>{el.style.fontSize='125%';});
+  await choose(page,5);
+  await button(page,'次のページ').click();
+  await selected(page,11).check();
+  assert.ok(await selected(page,12).isDisabled());
+  await button(page,'比較する').click();
+  await button(page,'Bを再試行').waitFor();
+  const save=button(page,'比較した2件をJSONで保存');
+  assert.equal(await save.count(),0);
+  await fits(page);
+  failure=false;
+  await button(page,'Bを再試行').click();
+  const report=comparison(page);
+  await report.getByText('モバイル',{exact:true}).waitFor();
+  assert.deepEqual(await counts(page,/推定転送（件）/),['—','7']);
+  assert.deepEqual(await counts(page,/推定ボット/),['—','0']);
+  assert.deepEqual(await counts(page,/サンプリング検出/),['—','1']);
+  assert.deepEqual(await counts(page,/サンプリング判定不明/),['1','0']);
+  assert.deepEqual(await counts(page,/モバイル/),['—','7']);
+  assert.deepEqual(state.paths.filter(path=>path.includes('/analytics?')),
+    [5,11,11].map(n=>reportPath(n)+period));
+  assert.ok(await report.evaluate(el=>[el,...el.querySelectorAll('table,td,th')].every(row=>row.scrollWidth<=row.clientWidth+1)));
+  assert.equal(page.url(),origin+'/analytics'+period);
+  await fits(page);
+  const downloading=page.waitForEvent('download');
+  await save.click();
+  const download=await downloading;
+  assert.equal(download.suggestedFilename(),'analytics-comparison-'+day+'-'+day+'.json');
+  const bytes=await readFile(await download.path(),'utf8');
+  assert.doesNotMatch(bytes,/上映会|private\.test|event5\.test|event11\.test|destination|shortUrl|title|previous|current/);
+  const data=JSON.parse(bytes);
+  assert.equal(data.scope,'comparison');
+  assert.equal(data.estimated,true);
+  assert.equal(data.comparison.A.link.id,id(5));
+  assert.equal(data.comparison.B.link.id,id(11));
+  assert.equal(data.comparison.A.daily[0].clicks,null);
+  assert.equal(data.comparison.B.daily[0].clicks,7);
+  assert.equal(data.comparison.B.daily[0].botClicks,0);
+  await button(page,'全体の分析をJSONで保存').waitFor();
+  await page.getByLabel('開始日').fill('2026-01-06');
+  await page.getByLabel('終了日').fill('2026-01-06');
+  await page.getByText(/設定は未適用です/).waitFor();
+  await report.getByText(/2026-01-07 〜 2026-01-07/).waitFor();
+  await button(page,'分析を更新').click();
+  await button(page,'2件を比較').waitFor();
+  assert.equal(await comparison(page).count(),0);
+  assert.equal(await save.count(),0);
+  assert.equal(await page.getByText(rows[10].shortUrl).count(),0);
+});
+
+test('changing either selection drops pending data and losing access clears the report',async t=>{
+  const {page,state}=await open(t,320);
+  const gate=Promise.withResolvers();
+  state.reply=async path=>{
+    if (path===reportPath(2)) {await gate.promise;return reply(2,999);}
+    if (path===reportPath(3)) return reply(3,8);
+  };
+  await choose(page);
+  await selected(page,2).check();
+  const started=page.waitForRequest(request=>new URL(request.url()).pathname.endsWith(reportPath(2)));
+  await button(page,'比較する').click();
+  await started;
+  await button(page,'Bを外す').click();
+  assert.equal(await comparison(page).count(),0);
+  await page.getByLabel('リンク検索').fill('poster');
+  await button(page,'リンクを探す').click();
+  await selected(page,3).check();
+  assert.ok(await selected(page,1).isChecked());
+  await button(page,'比較する').click();
+  await comparison(page).getByText('8',{exact:true}).waitFor();
+  gate.resolve();
+  assert.deepEqual(await counts(page,/推定転送（件）/),['1','8']);
+  state.reply=path=>path==='links'?{status:403}:undefined;
+  await page.getByLabel('リンク検索').fill('表示不可');
+  await button(page,'リンクを探す').click();
+  await page.getByText(/権限がありません/).waitFor();
+  assert.equal(await comparison(page).count(),0);
+  assert.doesNotMatch(await page.locator('body').innerText(),/poster|上映会|999|12 件/);
+  await button(page,'再試行').click();
+  await button(page,'2件を比較').waitFor();
+  assert.equal(await page.getByLabel('リンク検索').inputValue(),'');
+});
+
+test('wrong report identity cannot fill a slot and a missing target clears both slots',async t=>{
+  const {page,state}=await open(t,320);
+  state.reply=path=>path===reportPath(2) ? reply(1,999) : undefined;
+  await choose(page);
+  await selected(page,2).check();
+  await button(page,'比較する').click();
+  await button(page,'Bを再試行').waitFor();
+  assert.equal(await page.getByText('999').count(),0);
+  state.reply=path=>path===reportPath(2) ? {status:404} : undefined;
+  await button(page,'Bを再試行').click();
+  await page.getByText(/対象のリンクを確認できません/).waitFor();
+  assert.equal(await comparison(page).count(),0);
+  assert.doesNotMatch(await page.locator('body').innerText(),/poster|上映会|12 件/);
+});
+
+test('a forbidden retry removes the already visible side and both selected names',async t=>{
+  const {page,state}=await open(t,320);
+  state.reply=path=>path===reportPath(2) ? {status:503} : path===reportPath(1) ? reply(1,42) : undefined;
+  await choose(page);
+  await selected(page,2).check();
+  await button(page,'比較する').click();
+  await comparison(page).getByText('42',{exact:true}).waitFor();
+  state.reply=path=>path===reportPath(2) ? {status:403} : undefined;
+  await button(page,'Bを再試行').click();
+  await page.getByText(/権限がありません/).waitFor();
+  assert.equal(await comparison(page).count(),0);
+  assert.doesNotMatch(await page.locator('body').innerText(),/poster|上映会|42|12 件/);
+});
+
+test('two complete days can have different observed days for the selected links', async t=>{
+  const {page,state}=await open(t,320);
+  const date='2026-01-06';
+  state.reply=path=>{
+    if (!path.endsWith('/analytics') && path!=='analytics/overview') return;
+    const n=path===reportPath(1) ? 1 : path===reportPath(2) ? 2 : null;
+    const first=n===1 ? null : 2;
+    const last=n===1 ? 7 : n===2 ? 6 : 13;
+    return {json:{timeZone:'Asia/Tokyo',link:n ? {id:id(n),slug} : null,hourly:null,
+      daily:[{...quality,date,clicks:first,botClicks:first===null ? null : 0,sampled:true,uniqueEstimate:null},
+        {...quality,clicks:last,botClicks:0,uniqueEstimate:null}],
+      dimension:{name:'device',values:[],truncated:false}}};
+  };
+  await page.getByLabel('開始日').fill(date);
+  await button(page,'分析を更新').click();
+  await page.getByText('15 件',{exact:true}).waitFor();
+  await choose(page);
+  await selected(page,2).check();
+  await button(page,'比較する').click();
+  await comparison(page).getByText(/AとBで転送数を観測できた日が異なります/).waitFor();
+  assert.deepEqual(await counts(page,/推定転送（件）/),['7','8']);
+  assert.deepEqual(await counts(page,/観測できた日数/),['1','2']);
+  assert.deepEqual(await counts(page,/欠測・未集計/),['0','0']);
+  assert.deepEqual(await counts(page,/サンプリング検出/),['1','1']);
+  await fits(page);
+});
+
+test('returning to search while loading keeps the next keystroke and honors an ended comparison',async t=>{
+  const {page,state}=await open(t,320);
+  await choose(page);
+  const gate=Promise.withResolvers();
+  state.reply=async path=>{
+    if (path!=='links') return;
+    await gate.promise;
+    return {json:{items:[{...rows[0],title:'変更後',revision:2,etag:'"sl-'+id(1)+'-v2"'}],nextCursor:null}};
+  };
+  const input=page.getByLabel('リンク検索');
+  await input.fill('poster');
+  const sent=page.waitForRequest(request=>new URL(request.url()).searchParams.get('q')==='poster');
+  try {
+    await button(page,'リンクを探す').click();
+    await sent;
+    await button(page,'比較を終了').click();
+    await input.click();
+  } finally { gate.resolve(); }
+  await page.getByText('変更後',{exact:true}).waitFor();
+  assert.equal(await page.getByText(/検索結果が変わりました/).count(),0);
+  assert.ok(await input.evaluate(el=>document.activeElement===el));
+  await page.keyboard.press('End');
+  await page.keyboard.type('X');
+  assert.equal(await input.inputValue(),'posterX');
+});
+
+test('a long title cannot push the keyboard target for the comparison below the phone viewport',async t=>{
+  const {page,state}=await open(t,320);
+  const items=rows.slice(0,2).map((row,index)=>({...row,title:'あ'.repeat(500)+(index+1)}));
+  state.reply=path=>path==='links' ? {json:{items,nextCursor:null}} : undefined;
+  await page.locator('html').evaluate(el=>{el.style.fontSize='125%';});
+  await page.getByLabel('リンク検索').fill('あ');
+  await button(page,'リンクを探す').click();
+  await page.getByText(items[0].shortUrl,{exact:true}).waitFor();
+  await button(page,'2件を比較').click();
+  await selected(page,1).press('Space');
+  await selected(page,2).press('Space');
+  assert.ok(await button(page,'比較する').evaluate(el=>{
+    const box=el.getBoundingClientRect();
+    return document.activeElement===el && box.top>=-1 && box.bottom<=innerHeight+1;
+  }));
+  await page.keyboard.press('Enter');
+  await comparison(page).waitFor();
+  await fits(page);
+});
+
+test('a delayed URL for a higher-ranked link cannot scroll back over the latest request',async t=>{
+  const {page,state}=await open(t,320);
+  const first=Promise.withResolvers(),last=Promise.withResolvers();
+  state.reply=async path=>{
+    if (path==='links/'+id(1)) await first.promise;
+    if (path==='links/'+id(12)) await last.promise;
+  };
+  await button(page,'転送数の上位を表示').click();
+  try {
+    await button(page,'1位の主URLを確認').click();
+    await button(page,'12位の主URLを確認').click();
+    first.resolve();
+    await page.getByText(rows[0].shortUrl,{exact:true}).waitFor();
+    last.resolve();
+    const low=page.getByText(rows[11].shortUrl,{exact:true});
+    await low.waitFor();
+    const box=await low.boundingBox();
+    assert.ok(box.y>=-1 && box.y+box.height<=page.viewportSize().height+1);
+  } finally {
+    first.resolve();
+    last.resolve();
+  }
+});

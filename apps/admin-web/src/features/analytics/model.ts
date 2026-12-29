@@ -1,6 +1,7 @@
 import { analyticsDimension, analyticsPeriod, analyticsReport, analyticsTopLinks,
   type AnalyticsDimension, type AnalyticsReport } from '@shoug-link/admin-contract/analytics';
-import { linkId } from '@shoug-link/admin-contract/links';
+import { isPublicShortUrl, link, linkId } from '@shoug-link/admin-contract/links';
+import { internalList } from '../links/internal-list.ts';
 
 export const labels: Record<AnalyticsDimension,string> = {
   country:'国',region:'地域',device:'端末',os:'OS',browser:'ブラウザー',referrer:'参照元',
@@ -51,15 +52,61 @@ export function query(filters:Filters) {
   return '?'+new URLSearchParams({from,through,dimension,...(hourly && {hourly:'true'}),...(compare && {compare:'true'})});
 }
 
-async function read(path:string,params:URLSearchParams,signal:AbortSignal) {
-  const response=await fetch('/internal/api/'+path+'?'+params,{
+async function read(path:string,params:URLSearchParams|null,signal:AbortSignal) {
+  const response=await fetch('/internal/api/'+path+(params ? '?'+params : ''),{
     headers:{'X-Shoug-Web':'1'}, credentials:'same-origin', mode:'same-origin', redirect:'error',
     referrerPolicy:'no-referrer', cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)]),
   });
   if (response.status!==200 || response.headers.get('content-type')?.split(';')[0]!=='application/json') {
     throw Object.assign(new Error('Analytics unavailable'),{status:response.status});
   }
-  return response.json() as Promise<unknown>;
+  return response;
+}
+
+export type ReportLink = NonNullable<AnalyticsReport['link']>;
+export type SearchLink = {id:string;shortUrl:string;title:string};
+export type CheckAccess = (error:unknown)=>boolean;
+export type SearchPage = {
+  items: SearchLink[];
+  nextCursor: string|null;
+};
+
+// Rankings and individual reports only have an ID and slug. Never infer the
+// host from the slug, another search result, or a default domain.
+export async function loadShortUrl(target:ReportLink, signal:AbortSignal) {
+  const response=await read('links/'+linkId.parse(target.id),null,signal);
+  const row=link.parse(await response.json());
+  if (row.id!==target.id || row.slug!==target.slug || !isPublicShortUrl(row) ||
+      response.headers.get('ETag')!=='"sl-'+target.id+'-v'+row.revision+'"') {
+    throw new Error('Unexpected report link');
+  }
+  return row.shortUrl;
+}
+
+export class SearchChanged extends Error {}
+
+export async function searchLinks(q:string, pages:SearchPage[], signal:AbortSignal):Promise<SearchPage> {
+  const cursor=pages.at(-1)?.nextCursor;
+  if (pages.length && !cursor) throw new SearchChanged();
+  const {items,nextCursor}=await internalList({q,limit:10,...(cursor && {cursor})},signal);
+  const ids=new Set<string>(), urls=new Set<string>();
+  for (const page of pages) {
+    if (nextCursor && page.nextCursor===nextCursor) throw new SearchChanged();
+    for (const item of page.items) { ids.add(item.id); urls.add(item.shortUrl); }
+  }
+  if (items.length>10 || (pages.length && !items.length) ||
+      (nextCursor!==null && (!nextCursor || nextCursor.length>140 || !items.length))) {
+    throw new SearchChanged();
+  }
+  const rows=items.map(item=>{
+    const {id,shortUrl,title}=item;
+    if (ids.has(id) || urls.has(shortUrl) || !isPublicShortUrl(item) || item.status==='deleted' ||
+        item.etag!=='"sl-'+id+'-v'+item.revision+'"') throw new SearchChanged();
+    ids.add(id);
+    urls.add(shortUrl);
+    return {id,shortUrl,title:title.includes(item.destinationUrl) ? '' : title.trim()};
+  });
+  return {items:rows,nextCursor};
 }
 
 function matches(daily:{date:string}[],filters:Filters) {
@@ -71,9 +118,11 @@ export async function loadAnalytics(filters:Filters,id:string|undefined,signal:A
   const path=id ? 'links/'+linkId.parse(id)+'/analytics' : 'analytics/overview';
   const params=new URLSearchParams(query(filters));
   params.delete('compare');
-  const data=analyticsReport.parse(await read(path,params,signal));
+  const response=await read(path,params,signal);
+  const data=analyticsReport.parse(await response.json());
   const start=Date.parse(filters.from)-JST;
   if (data.link?.id!==id || !matches(data.daily,filters) || data.dimension?.name!==filters.dimension ||
+      new Set(data.dimension.values.map(row=>row.value)).size!==data.dimension.values.length ||
       (filters.hourly ? data.hourly?.length!==days(filters)*24 : data.hourly!==null) ||
       data.hourly?.some((row,i)=>Date.parse(row.hour)!==start+i*3_600_000)) {
     throw new Error('Unexpected analytics period');
@@ -83,8 +132,11 @@ export async function loadAnalytics(filters:Filters,id:string|undefined,signal:A
 
 export async function loadRanking(filters:Filters,signal:AbortSignal) {
   const {from,through}=filters;
-  const data=analyticsTopLinks.parse(await read('analytics/top-links',new URLSearchParams({from,through}),signal));
-  if (!matches(data.daily,filters)) throw new Error('Unexpected ranking period');
+  const response=await read('analytics/top-links',new URLSearchParams({from,through}),signal);
+  const data=analyticsTopLinks.parse(await response.json());
+  if (!matches(data.daily,filters) || new Set(data.links.map(link=>link.id)).size!==data.links.length) {
+    throw new Error('Unexpected ranking');
+  }
   return data;
 }
 
@@ -101,7 +153,7 @@ export function errorText(error:unknown) {
 
 // A known zero on a single day cannot turn a gap elsewhere into a zero total.
 export function summarize(rows:Row[]) {
-  const sampled=rows.filter(row=>row.sampled===true).length;
+  const sampled=rows.some(row=>row.sampled!==null) ? rows.filter(row=>row.sampled===true).length : null;
   const incomplete=rows.filter(row=>row.status!=='complete').length;
   const sum=(field:'clicks'|'botClicks')=>{
     const total=rows.reduce((n,r)=>n+(r[field] ?? 0),0);

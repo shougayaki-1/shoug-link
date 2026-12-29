@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { linkId } from '@shoug-link/admin-contract/links';
-import type { AnalyticsReport, AnalyticsTopLinks } from '@shoug-link/admin-contract/analytics';
+import type { AnalyticsReport } from '@shoug-link/admin-contract/analytics';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -8,18 +8,12 @@ import Container from '@mui/material/Container';
 import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
-import { internalList } from '../links/internal-list.ts';
-import { errorText, invalidPeriod, japanDate, labels, loadAnalytics, loadRanking,
+import { LinkPicker } from './LinkPicker.tsx';
+import { Comparison, type ComparisonSelection } from './Comparison.tsx';
+import { errorText, invalidPeriod, japanDate, labels, loadAnalytics,
   preceding, query, readFilters, type Filters } from './model.ts';
-import { Overview, Results, panel } from './Results.tsx';
+import { Overview, Results, panel, controls } from './Results.tsx';
 
-const controls={
-  '& label':{display:'flex',gap:1,alignItems:'center',minHeight:44,fontSize:14},
-  '& input[type=checkbox]':{width:18,height:18,margin:0,accentColor:'var(--sl-primary)'},
-  '& input:not([type=checkbox]), & select':{font:'inherit',fontSize:16,minWidth:0,maxWidth:'100%',minHeight:46,
-    borderRadius:2,px:1.5,border:1,borderColor:'var(--sl-outline)',color:'text.primary',bgcolor:'background.paper'},
-  '& input:focus-visible, & select:focus-visible':{outline:'2px solid',outlineColor:'primary.main',outlineOffset:3},
-};
 function PeriodForm({current,apply}:{current:Filters;apply:(filters:Filters)=>void}) {
   const [draft,setDraft]=useState(current);
   const [message,setMessage]=useState('');
@@ -51,62 +45,11 @@ function PeriodForm({current,apply}:{current:Filters;apply:(filters:Filters)=>vo
       <label><input type="checkbox" checked={draft.hourly} onChange={e=>edit({hourly:e.target.checked})} />時間帯別も表示（直近90日）</label>
       <label><input type="checkbox" checked={draft.compare} onChange={e=>edit({compare:e.target.checked})} />前の同期間と比較</label>
     </Box>
-    {message && <Alert severity="warning" sx={{my:1}}>{message}</Alert>}
+    {message ? <Alert severity="warning" sx={{my:1}}>{message}</Alert> :
+      query(draft)!==query(current) && <Typography variant="body2" sx={{mb:1}} role="status">
+        設定は未適用です。「分析を更新」で反映します。
+      </Typography>}
     <Button type="submit" variant="contained">分析を更新</Button>
-  </Paper>;
-}
-
-type Links={id:string;slug:string;clicks?:number}[];
-function LinkRows({filters,links}:{filters:Filters;links:Links}) {
-  return <Box component="ol" sx={{pl:3,m:0,mt:1}}>
-    {links.map(link=><li key={link.id}>
-      <Button href={'/links/'+link.id+'/analytics'+query(filters)} sx={{textTransform:'none',textAlign:'left',
-        justifyContent:'flex-start',maxWidth:'100%',px:1}}>
-        /{link.slug}{link.clicks!==undefined?'　推定 '+link.clicks.toLocaleString('ja-JP')+'件':''}
-      </Button>
-    </li>)}
-  </Box>;
-}
-
-function LinkPicker({filters}:{filters:Filters}) {
-  const [search,setSearch]=useState('');
-  const [loading,setLoading]=useState(false);
-  const [error,setError]=useState('');
-  const [ranking,setRanking]=useState<AnalyticsTopLinks>();
-  const [items,setItems]=useState<Links>();
-  async function select(top:boolean) {
-    if (loading) return;
-    setError('');setItems(undefined);setRanking(undefined);setLoading(true);
-    try {
-      if (top) {
-        const result=await loadRanking(filters,AbortSignal.timeout(15000));
-        setRanking(result);setItems(result.links);
-      } else {
-        const result=await internalList({q:search.trim(),limit:10});
-        setItems(result.items.map(({id,slug})=>({id,slug})));
-      }
-    } catch (cause) { setError(errorText(cause)); }
-    finally { setLoading(false); }
-  }
-  return <Paper component="section" elevation={0} sx={{...panel,...controls}}>
-    <Typography component="h2" variant="h6">リンク別の分析</Typography>
-    <Button onClick={()=>select(true)} variant="outlined" disabled={loading} sx={{my:1}}>転送数の上位を表示</Button>
-    <Box component="form" sx={{display:'flex',flexWrap:'wrap',gap:1,
-      alignItems:'end','& label':{flex:'1 1 150px',flexDirection:'column',alignItems:'stretch',maxWidth:'100%'}}}
-      onSubmit={event=>{event.preventDefault();void select(false);}}>
-      <label>リンク検索<input type="search" value={search} maxLength={256} autoComplete="off"
-        placeholder="名前または短縮名" onChange={e=>setSearch(e.target.value)} /></label>
-      <Button type="submit" disabled={loading || !search.trim()}>リンクを探す</Button>
-    </Box>
-    {loading && <Typography role="status">リンクを確認しています。</Typography>}
-    {error && <Alert severity="warning">{error}</Alert>}
-    {ranking && <Typography variant="body2">
-      {ranking.daily.some(row=>row.sampled || row.status!=='complete') && 'サンプリング・欠測などの影響があります。'}
-      {ranking.truncated && '表示できる上位50件までです。'}
-    </Typography>}
-    {items && !ranking && <Typography variant="body2">検索結果を10件まで表示します。</Typography>}
-    {items && (!items.length ? <Typography>表示できるリンクがありません。</Typography> :
-      <LinkRows filters={filters} links={items} />)}
   </Paper>;
 }
 
@@ -114,6 +57,17 @@ function Report({id,filters,children}:{id?:string;filters:Filters;children:React
   const [result,setResult]=useState<{data:AnalyticsReport;prior?:AnalyticsReport}>();
   const [error,setError]=useState('');
   const [attempt,setAttempt]=useState(0);
+  const [selection,setSelection]=useState<ComparisonSelection>();
+  // A later denied or missing resource must also remove any already-visible
+  // reports, identities and search results. Retrying starts with a fresh read.
+  const checkAccess=useCallback((reason:unknown)=>{
+    const status=(reason as {status?:number})?.status;
+    if (status!==401 && status!==403 && status!==404) return false;
+    setSelection(undefined);
+    setResult(undefined);
+    setError(errorText(reason));
+    return true;
+  },[]);
   useEffect(()=>{
     const abort=new AbortController();
     const {signal}=abort;
@@ -133,12 +87,16 @@ function Report({id,filters,children}:{id?:string;filters:Filters;children:React
   </>;
   if (!result) return <Typography role="status">集計を読み込んでいます。</Typography>;
   return <>
-    <Overview {...result} />
+    <Overview {...result} checkAccess={checkAccess} />
     <Box sx={{display:'grid',gap:2,gridTemplateColumns:{xs:'minmax(0,1fr)',md:id?'1fr':'minmax(0,3fr) minmax(0,2fr)'}}}>
       {children}
-      {!id && <LinkPicker filters={filters} />}
+      {!id && <LinkPicker filters={filters} selection={selection} change={setSelection} checkAccess={checkAccess} />}
     </Box>
-    <Results {...result} />
+    {selection?.active && <>
+      <Comparison items={selection.items} filters={filters} checkAccess={checkAccess} />
+      <Typography component="h2" variant="h5">すべてのリンクの分析</Typography>
+    </>}
+    <Results {...result} comparing={!!selection?.active} />
   </>;
 }
 
