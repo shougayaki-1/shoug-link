@@ -1,4 +1,5 @@
 import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
+import {analyticsPeriod,analyticsReport,type AnalyticsReport} from '@shoug-link/admin-contract/analytics';
 import {rulesInput,rulesView,rulesMatch,simulationInput,simulationResult,evaluateRules,
   type RulesInput,type RuleContext} from '@shoug-link/admin-contract/rules';
 export type {RuleContext, RulesInput, RulesView, DraftRule} from '@shoug-link/admin-contract/rules';
@@ -67,6 +68,17 @@ function webUrl(value: string) {
 
 function safeLink(value: LinkBody) {
   return isPublicShortUrl(value) && webUrl(value.destinationUrl);
+}
+
+// Match the daily projection. Only a complete, unsampled day supplies a
+// zero when there was no observation. A missing day never supplies counts.
+function consistentDay({status,sampled,clicks,botClicks}:AnalyticsReport['daily'][number]) {
+  if (status==='missing' || status==='unrecorded')
+    return sampled===null && clicks===null && botClicks===null;
+  if (sampled===null) return false;
+  const complete=status==='complete' && !sampled;
+  if (clicks===null) return !complete && botClicks===null;
+  return (clicks>0 || complete) && botClicks!==null && botClicks<=clicks;
 }
 
 async function readText(response: Response, limit: number) {
@@ -430,6 +442,23 @@ export function createAdminClient(options: AdminOptions) {
     },
     async getLink(id: string) {
       return single({ method: 'GET', path: itemPath(id) }, id);
+    },
+    async getLinkAnalytics(id:string, slug:string, period:{from:string;through:string}) {
+      const query=analyticsPeriod.safeParse(period);
+      input(query.success && analyticsReport.shape.link.unwrap().safeParse({id,slug}).success);
+      const {from,through}=query.data;
+      const start=Date.parse(from);
+      const days=(Date.parse(through)-start)/86_400_000+1;
+      input(start>=9*3_600_000 && days>=1 && days<=366 &&
+        through<=new Date(Date.now()+9*3_600_000).toISOString().slice(0,10));
+      const path=itemPath(id)+'/analytics?'+new URLSearchParams({from,through});
+      const {data}=await send({method:'GET',path});
+      const result=analyticsReport.safeParse(data);
+      if (!result.success || result.data.link?.id!==id || result.data.link.slug!==slug ||
+          result.data.hourly!==null || result.data.dimension!==null || result.data.daily.length!==days ||
+          result.data.daily.some((row,i)=>Date.parse(row.date)!==start+i*86_400_000 || !consistentDay(row)) ||
+          !Number.isSafeInteger(result.data.daily.reduce((sum,row)=>sum+(row.clicks ?? 0),0))) throw invalid();
+      return result.data;
     },
     async createLink(values: CreateLink, idempotencyKey: string) {
       const body = createInput.safeParse(values);

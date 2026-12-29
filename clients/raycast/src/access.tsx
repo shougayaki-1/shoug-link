@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Action, ActionPanel, Detail } from '@raycast/api';
-import { failed, notConfigured, type Action as Request, type Reply } from '@shoug-link/quick-links';
+import { failed, notConfigured } from '@shoug-link/quick-links';
 import { run } from './client';
 
-export type Execute = (action:Request) => Promise<Reply>;
+export type Execute = NonNullable<typeof run>;
 
 export function Access({children}: {children:(execute:Execute)=>ReactNode}) {
   const [busy,setBusy] = useState(!!run);

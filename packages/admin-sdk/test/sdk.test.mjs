@@ -10,6 +10,44 @@ const link = { id, ...values, shortUrl: 'https://short.test/abc', slug: 'abc',
   revision: 1, createdAt: new Date(0).toISOString(), status: 'active' };
 const isFailure = kind => error => error instanceof AdminApiError && error.failure.kind === kind;
 
+test('link analytics binds a daily-only GET to the selected identity, exact dates and observation quality',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2025-01-01T15:00:00Z')});
+  const period={from:'2024-12-31',through:'2025-01-01'};
+  const first={date:period.from,status:'complete',sampled:false,clicks:0,botClicks:0,uniqueEstimate:null};
+  const last={...first,date:period.through,status:'missing',sampled:null,clicks:null,botClicks:null};
+  const report={link:{id,slug:link.slug},timeZone:'Asia/Tokyo',daily:[first,last],hourly:null,dimension:null};
+  let body=report;
+  const calls=[];
+  const api=createAdminClient({...defaults,transport:async req=>{calls.push(req);return Response.json(body);}});
+  for (const args of [
+    ['../links',link.slug,period],[id,'wrong/path',period],[id,'ABC',period],
+    [id,link.slug,{...period,dimension:'country'}],[id,link.slug,{...period,through:'2024-12-30'}],
+    [id,link.slug,{...period,through:'2025-01-03'}],[id,link.slug,{...period,from:'2024-02-30'}],
+    [id,link.slug,{...period,from:'2024-01-01'}],[id,link.slug,{from:'1970-01-01',through:'1970-01-01'}],
+  ]) await assert.rejects(api.getLinkAnalytics(...args),isFailure('invalid-input'));
+  assert.equal(calls.length,0);
+  const read=()=>api.getLinkAnalytics(id,link.slug,period);
+  assert.deepEqual(await read(),report);
+  const [request]=calls;
+  assert.equal(request.method,'GET');
+  assert.equal(request.url,origin+'/api/v1/links/'+id+'/analytics?from=2024-12-31&through=2025-01-01');
+  assert.equal(request.cache,'no-store');
+  assert.equal(request.headers.get('Idempotency-Key'),null);
+  assert.equal(request.body,null);
+  for (const change of [
+    {link:null},{link:{...report.link,id:id.slice(0,-1)+'2'}},{link:{id,slug:'other'}},
+    {timeZone:'UTC'},{hourly:[]},{dimension:{name:'os',truncated:false,values:[]}},
+    {daily:[first]},{daily:[last,first]},{daily:[first,first]},{daily:[first,{...last,date:'2025-01-02'}]},
+    {daily:[first,{...last,clicks:0,botClicks:0}]},{daily:[first,{...last,sampled:false}]},
+    ...[{status:'partial'},{sampled:true},{sampled:null},{botClicks:1},{clicks:null},{clicks:null,botClicks:null},
+      {clicks:-1},{clicks:0.5},{uniqueEstimate:0}].map(delta=>({daily:[{...first,...delta},last]})),
+    {daily:[{...first,clicks:Number.MAX_SAFE_INTEGER},{...first,date:last.date,clicks:1}]},
+  ]) {
+    body={...report,...change};
+    await assert.rejects(read(),isFailure('invalid-response'));
+  }
+});
+
 test('forwards one opaque Managed OAuth token verbatim and rejects malformed credentials before transport', async () => {
   let token = 'oauth:synthetic_+/-~=';
   let sends = 0;
