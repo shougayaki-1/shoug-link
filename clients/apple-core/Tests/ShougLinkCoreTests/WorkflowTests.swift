@@ -631,11 +631,15 @@ private func periodInList(_ settings: String) async throws -> PublicationPeriod 
     let start = ContinuousClock.now
     var keys = CreationKeys()
     let key = try keys.attempt(for: input, now: start).id
+    let later = try CreateLink(destination: input.destinationUrl, slug: "second")
+    let laterKey = try keys.attempt(for: later, now: start + .seconds(3600)).id
     #expect(try keys.attempt(for: input, now: start + .seconds(82_799)).id == key)
+    #expect(keys.newestFirst == [later, input])
     #expect(throws: LinkError.retryExpired) {
         _ = try keys.attempt(for: input, now: start + .seconds(82_800))
     }
-    #expect(keys.contains(input))
+    #expect(keys.contains(input) && keys.original(for: input)?.canRetry(at: start + .seconds(82_800)) == false)
+    #expect(try keys.attempt(for: later, now: start + .seconds(82_800)).id == laterKey)
 }
 
 @MainActor
@@ -686,6 +690,92 @@ private func periodInList(_ settings: String) async throws -> PublicationPeriod 
     #expect(keys[0] != keys[1])
     #expect(keys[0] == keys[2] && keys[2] == keys[3])
     #expect(requests[0].httpBody == requests[3].httpBody)
+}
+
+@MainActor
+@Test func earlierUnconfirmedInputsCanBeRecoveredWithoutReplacingADraft() async throws {
+    let profile = try PublicClient(metadata)
+    let missing = Fixture { _ in throw LinkError.unavailable }
+    let client = LinkClient(profile: profile, role: .app, store: Memory(credential()), transport: missing)
+    let first = try CreateLink(destination: "https://site.test/path?private", title: "配布")
+    let second = try CreateLink(destination: first.destinationUrl, title: "配布2")
+    let form = CreationForm(first)
+    await form.submit(using: client)
+    form.title = try #require(second.title)
+    await form.submit(using: client)
+    #expect(form.unconfirmedInputs == [second, first] && form.retrying)
+    form.destination = "https://"
+    form.slug = "_incomplete"
+    form.title = "  入力中 "
+    form.restoreUnconfirmed(try CreateLink(destination: "https://site.test/unrelated"))
+    #expect(!form.hasDraft && form.destination == "https://")
+    form.restoreUnconfirmed(first)
+    #expect(form.input == first && form.retrying && form.hasDraft)
+    form.restoreUnconfirmed(second)
+    #expect(form.input == second && form.retrying && form.hasDraft)
+    form.resumeDraft()
+    #expect(form.input == nil && !form.hasDraft)
+    #expect(form.destination == "https://" && form.title == "  入力中 " && form.slug == "_incomplete")
+    form.restoreUnconfirmed(first)
+    #expect(await missing.requests.count == 2)
+    let gate = Gate()
+    let reply = Fixture { _ in await gate.suspend(); return json(autoBody, status: 201) }
+    let available = LinkClient(profile: profile, role: .app, store: Memory(credential()), transport: reply)
+    let recovery = Task { await form.submit(using: available) }
+    await gate.wait()
+    form.restoreUnconfirmed(second)
+    form.resumeDraft()
+    #expect(form.sending && form.input == first && form.hasDraft && form.unconfirmedInputs.isEmpty)
+    await gate.finish()
+    await recovery.value
+    #expect(form.result?.shortURL.absoluteString == "https://short.test/demo01")
+    #expect(form.unconfirmedInputs == [second] && form.hasDraft)
+    form.restoreUnconfirmed(first)
+    #expect(form.result != nil)
+    form.restoreUnconfirmed()
+    #expect(form.input == second && form.hasDraft && form.result == nil)
+    await form.submit(using: client)
+    #expect(form.unconfirmedInputs == [second] && form.error == .uncertain)
+    form.resumeDraft()
+    #expect(form.destination == "https://" && form.title == "  入力中 " && form.slug == "_incomplete")
+    let attempts = await missing.requests
+    let replay = try #require(await reply.requests.first)
+    let keys = attempts.compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+    try #require(keys.count == 3)
+    #expect(keys[0] != keys[1] && keys[1] == keys[2])
+    #expect(replay.value(forHTTPHeaderField: "Idempotency-Key") == keys[0])
+    #expect(attempts[0].httpBody == replay.httpBody && attempts[1].httpBody == attempts[2].httpBody)
+}
+
+@MainActor
+@Test func aConfirmedSecondCreationLeavesTheFirstAvailableForReview() async throws {
+    let profile = try PublicClient(metadata)
+    let missing = Fixture { _ in throw LinkError.unavailable }
+    let reader = LinkClient(profile: profile, role: .extensionReader,
+                            store: Memory(credential().shared), transport: missing)
+    let first = try CreateLink(destination: "https://site.test/path?private", title: "名前なし")
+    let form = CreationForm(first)
+    await form.submit(using: reader)
+    form.title = ""
+    form.slug = "example"
+    let accepted = Fixture { _ in json(body, status: 201) }
+    let connected = LinkClient(profile: profile, role: .extensionReader,
+                               store: Memory(credential().shared), transport: accepted)
+    await form.submit(using: connected)
+    #expect(form.result?.shortURL.absoluteString == "https://short.test/example")
+    #expect(form.unconfirmedInputs == [first] && !form.retrying)
+    form.restoreUnconfirmed()
+    #expect(form.retryReview == first && !form.hasDraft && form.result == nil)
+    form.resumeDraft()
+    #expect(form.input == first && form.retryReview == nil && form.retrying)
+    await form.submit(using: reader)
+    let writes = await missing.requests
+    try #require(writes.count == 2)
+    let key = try #require(writes[0].value(forHTTPHeaderField: "Idempotency-Key"))
+    #expect(writes[1].value(forHTTPHeaderField: "Idempotency-Key") == key)
+    #expect(writes[0].httpBody == writes[1].httpBody)
+    let second = try #require(await accepted.requests.first?.value(forHTTPHeaderField: "Idempotency-Key"))
+    #expect(second != key)
 }
 
 @MainActor

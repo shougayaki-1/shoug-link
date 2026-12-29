@@ -8,15 +8,23 @@ struct ComposeView: View {
     let copy: (URL) -> Void
     var showRecent: (() -> Void)?
     @FocusState private var focused: Bool
+    @State private var choosingInput = false
     @Environment(\.verticalSizeClass) private var verticalSize
 
     var body: some View {
         Form {
             if let result = form.result {
                 ResultSections(item: result, sharing: sharing, copy: copy)
-                if !sharing {
+                if !sharing && !form.hasDraft {
                     Section {
                         Button("別のURLを短縮") { form.another() }.accessibilityIdentifier("another")
+                    }
+                }
+            } else if let input = form.retryReview {
+                Section("再試行する内容") {
+                    CreationSummary(input: input)
+                    if !form.hasDraft {
+                        Button("入力を編集") { form.resumeDraft() }.accessibilityIdentifier("editRetry")
                     }
                 }
             } else {
@@ -43,11 +51,22 @@ struct ComposeView: View {
                     }
                 }
             }
+            if form.hasDraft {
+                Section {
+                    Button("書きかけの入力に戻る") { form.resumeDraft() }
+                        .accessibilityIdentifier("resumeDraft")
+                }
+            }
             if form.hasUnconfirmed && !form.retrying {
                 Section {
                     Label("前の作成結果が未確認です。", systemImage: "exclamationmark.triangle")
-                    Button("未確認の入力に戻す") { form.restoreUnconfirmed() }
+                    if form.unconfirmedCount == 1 {
+                        Button("未確認の入力に戻す") {
+                            focused = false
+                            form.restoreUnconfirmed()
+                        }
                         .accessibilityIdentifier("restoreDraft")
+                    }
                     if let showRecent { recentButton(showRecent) }
                 }
             }
@@ -58,8 +77,53 @@ struct ComposeView: View {
         .safeAreaInset(edge: .bottom) {
             if form.result == nil { actions }
         }
-        .navigationTitle(form.result == nil ? "リンクを短縮" : "作成しました")
+        .navigationTitle(form.result != nil ? "作成しました" : form.retryReview == nil ? "リンクを短縮" : "再試行")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if form.unconfirmedCount > 1 {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("未確認 \(form.unconfirmedCount)件") {
+                        focused = false
+                        choosingInput = true
+                    }
+                    .accessibilityLabel("未確認の入力（\(form.unconfirmedCount)件）")
+                    .accessibilityIdentifier("chooseDraft")
+                }
+            }
+        }
+        .sheet(isPresented: $choosingInput) { inputPicker }
+    }
+
+    private var inputPicker: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(form.unconfirmedInputs, id: \.self) { input in
+                        Button {
+                            form.restoreUnconfirmed(input)
+                            choosingInput = false
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                CreationSummary(input: input)
+                                Text("この入力に戻す")
+                            }
+                            .multilineTextAlignment(.leading)
+                            .padding(.vertical, 4)
+                        }
+                        .accessibilityIdentifier("pendingInput")
+                    }
+                } header: {
+                    Text("初回の送信が新しい順です。選んだだけでは再送しません。")
+                }
+            }
+            .navigationTitle("未確認の入力")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル") { choosingInput = false }.accessibilityIdentifier("cancelDraft")
+                }
+            }
+        }
     }
 
     private func recentButton(_ action: @escaping () -> Void) -> some View {
@@ -85,7 +149,7 @@ struct ComposeView: View {
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier(sharing ? "shareCreate" : "create")
             .disabled(form.sending || form.error == .retryExpired ||
-                      form.destination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                      (!form.hasDraft && form.destination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
@@ -96,6 +160,22 @@ struct ComposeView: View {
         if form.sending { return "作成中" }
         if form.retrying { return "同じ内容で再試行" }
         return form.hasUnconfirmed ? "別の内容で新規作成" : "短縮URLを作成"
+    }
+}
+
+private struct CreationSummary: View {
+    let input: CreateLink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: input.title.map { "名前　" + $0 } ?? "名前なし")
+                .font(.headline).accessibilityIdentifier("retryName")
+            Text("スラッグ　\(input.slug ?? "自動生成")").accessibilityIdentifier("retrySlug")
+            Text(verbatim: input.destinationUrl).font(.callout)
+                .accessibilityIdentifier("retryDestination")
+        }
+        .foregroundStyle(Color.primary)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

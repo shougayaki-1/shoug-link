@@ -19,19 +19,25 @@ struct CreationKeys {
         let input: CreateLink
         let id = UUID()
         let began: ContinuousClock.Instant
+
+        func canRetry(at now: ContinuousClock.Instant) -> Bool {
+            // Match Web's one-hour buffer before Core's 24-hour retention expires.
+            let age = began.duration(to: now)
+            return age >= .zero && age < .seconds(23 * 60 * 60)
+        }
     }
 
     private var pending: [Intent: Attempt] = [:]
 
-    var last: CreateLink? { pending.values.max { $0.began < $1.began }?.input }
-    func contains(_ input: CreateLink) -> Bool { pending[Intent(input)] != nil }
+    var count: Int { pending.count }
+    var newestFirst: [CreateLink] { pending.values.sorted { $0.began > $1.began }.map(\.input) }
+    func original(for input: CreateLink) -> Attempt? { pending[Intent(input)] }
+    func contains(_ input: CreateLink) -> Bool { original(for: input) != nil }
 
     mutating func attempt(for input: CreateLink, now: ContinuousClock.Instant = .now) throws -> Attempt {
         let intent = Intent(input)
         if let entry = pending[intent] {
-            // Match Web's one-hour buffer before Core's 24-hour retention expires.
-            let age = entry.began.duration(to: now)
-            guard age >= .zero, age < .seconds(23 * 60 * 60) else { throw LinkError.retryExpired }
+            guard entry.canRetry(at: now) else { throw LinkError.retryExpired }
             return entry
         }
         let attempt = Attempt(input: input, began: now)
@@ -53,6 +59,8 @@ public final class CreationForm {
     public private(set) var result: ShortLink?
     public private(set) var error: LinkError?
     private var pending = CreationKeys()
+    // While reviewing a retry, leave unrelated, possibly incomplete edits untouched.
+    private var review: (input: CreateLink, hasDraft: Bool)?
 
     public init(_ initial: CreateLink? = nil) {
         destination = initial?.destinationUrl ?? ""
@@ -60,21 +68,41 @@ public final class CreationForm {
         title = initial?.title ?? ""
     }
 
-    public var input: CreateLink? { try? CreateLink(destination: destination, slug: slug, title: title) }
-    public var unconfirmed: CreateLink? { sending ? nil : pending.last }
-    public var hasUnconfirmed: Bool { unconfirmed != nil }
+    public var input: CreateLink? {
+        retryReview ?? (try? CreateLink(destination: destination, slug: slug, title: title))
+    }
+    public var unconfirmedInputs: [CreateLink] { sending ? [] : pending.newestFirst }
+    public var unconfirmed: CreateLink? { unconfirmedInputs.first }
+    public var unconfirmedCount: Int { sending ? 0 : pending.count }
+    public var hasUnconfirmed: Bool { unconfirmedCount > 0 }
     public var retrying: Bool { hasUnconfirmed && input.map(pending.contains) == true }
+    public var retryReview: CreateLink? { review?.input }
+    public var hasDraft: Bool { review?.hasDraft == true }
 
-    public func restoreUnconfirmed() {
-        guard let previous = unconfirmed else { return }
+    public func restoreUnconfirmed(_ selection: CreateLink? = nil) {
+        guard !sending, let selection = selection ?? unconfirmed,
+              let attempt = pending.original(for: selection) else { return }
+        let editing = result == nil && !retrying && (!destination.isEmpty || !slug.isEmpty || !title.isEmpty)
+        review = (attempt.input, hasDraft || editing)
+        if !hasDraft {
+            destination = attempt.input.destinationUrl
+            slug = attempt.input.slug ?? ""
+            title = attempt.input.title ?? ""
+        }
         result = nil
-        destination = previous.destinationUrl
-        slug = previous.slug ?? ""
-        title = previous.title ?? ""
+        error = attempt.canRetry(at: .now) ? nil : .retryExpired
+    }
+
+    public func resumeDraft() {
+        guard !sending, review != nil else { return }
+        review = nil
+        result = nil
+        error = nil
     }
 
     public func another() {
-        guard !sending else { return }
+        guard !sending, !hasDraft else { return }
+        review = nil
         result = nil
         destination = ""
         slug = ""
@@ -92,6 +120,7 @@ public final class CreationForm {
             let attempt = try pending.attempt(for: input)
             result = try await client.create(attempt.input, key: attempt.id)
             pending.complete(input)
+            if !hasDraft { review = nil }
         } catch {
             let failure = error as? LinkError ?? .uncertain
             // A store read or a session change can fail *after* a successful POST.

@@ -42,12 +42,15 @@ private actor OfflineAPI: HTTPTransport {
 
     private var created: [String: (payload: Data, entry: Entry)] = [:]
     private var entries: [Entry] = []
-    private var loseFirstWrite = ProcessInfo.processInfo.arguments.contains("--lose-first-write")
+    private let lostWriteCount: Int
     private var failSecondPage = false
     private let windows = ProcessInfo.processInfo.arguments.contains("--windows")
     private let addresses = ProcessInfo.processInfo.arguments.contains("--addresses")
 
     init() {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--lose-two-writes") { lostWriteCount = 2 }
+        else { lostWriteCount = arguments.contains("--lose-first-write") ? 1 : 0 }
         if ProcessInfo.processInfo.arguments.contains("--paging") {
             entries = [
                 Entry(index: 1, destination: "https://source.test/one", slug: "first1", title: "資料その1"),
@@ -107,10 +110,7 @@ private actor OfflineAPI: HTTPTransport {
             let entry = Entry(index: index, destination: destination, slug: slug, title: values["title"] ?? "")
             created[key] = (body, entry)
             entries.insert(entry, at: 0)
-            if loseFirstWrite {
-                loseFirstWrite = false
-                throw LinkError.unavailable
-            }
+            if created.count <= lostWriteCount { throw LinkError.unavailable }
             return try json(entry.receipt, status: 201, etag: entry.etag)
         }
         if ProcessInfo.processInfo.arguments.contains("--boundary") {
