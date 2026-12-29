@@ -52,8 +52,8 @@ test('one-use choice belongs to the pending intent, including after a lost respo
   const nextKey = () => String(++keys);
   const url = 'https://target.test/same';
   const normal = requestIntent(url, null, nextKey);
-  const once = requestIntent(url, normal, nextKey, true);
+  const once = requestIntent(url, normal, nextKey, { oneUse: true });
   assert.deepEqual(once, { destinationUrl: url, idempotencyKey: '2', oneUse: true });
-  assert.equal(requestIntent(url, once, nextKey, true), once);
+  assert.equal(requestIntent(url, once, nextKey, { oneUse: true }), once);
   assert.deepEqual(requestIntent(url, once, nextKey), { destinationUrl: url, idempotencyKey: '3' });
 });

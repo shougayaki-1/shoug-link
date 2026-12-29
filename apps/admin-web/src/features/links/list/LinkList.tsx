@@ -27,7 +27,7 @@ import { fromLocation, saveFilters, type ListItem, type ListLinks, type ListQuer
 
 type Props = ManagementProps & {
   generation: number; listLinks: ListLinks; writeClipboard?: (text: string) => Promise<void>;
-  create: (openCreated: OpenCreated) => ReactNode;
+  create: (openCreated: OpenCreated, canRead: boolean) => ReactNode;
   destination?: RefObject<HTMLInputElement | null>;
 };
 
@@ -229,7 +229,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
           <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" onClick={() => setPanel('export')} />
         </>}
       </div>
-      {create(openCreated)}
+      {create(openCreated, !!page)}
       <section aria-label="リンク一覧" className={'sl-list' + (selection ? ' selecting' : '')}>
         {selection && page?.items.length ? <div className="sl-selection">
           <Checkbox checked={chosen.length === page.items.length} indeterminate={!!chosen.length && chosen.length < page.items.length}

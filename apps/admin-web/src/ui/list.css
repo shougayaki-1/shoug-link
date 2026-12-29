@@ -49,7 +49,8 @@
   color: var(--sl-primary);
   font-size: .875rem;
 }
-.sl-summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sl-summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: start; }
+.sl-summary bdi { display: block; overflow-wrap: anywhere; white-space: normal; }
 .sl-password { padding: 12px 0 4px; }
 .sl-password p, .sl-create #create-error { font-size: .875rem; margin: 6px 0; }
 .sl-create #create-error { grid-column: 1 / -1; color: var(--sl-error); margin-top: 0; }

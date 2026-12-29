@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
 import { button, closeLink, openLink, openTool, pane, rowCommand, toggleFavorite } from './ui.mjs';
+import { createOptionTests } from './create-options-ui.mjs';
 
 // Exercise the real entry with controlled ordering/failures. The signed
 // Worker suite covers the corresponding API calls against SQLite.
@@ -353,6 +354,8 @@ test('a revision conflict on another action must never rebase the active draft o
   await rows(page).nth(1).getByText('資料 3', { exact: true }).waitFor();
   assert.equal(await name.inputValue(), '作業中の名前');
 });
+
+createOptionTests(workspace, fixture);
 
 async function issueReceipt(page, items, ambiguous = false) {
   const created = { ...fixture(99), slug: 'new123', shortUrl: 'https://s.example.test/new123', title: '' };

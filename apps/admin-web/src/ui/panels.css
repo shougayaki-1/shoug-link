@@ -100,6 +100,8 @@
   margin-block: 6px 12px;
 }
 .sl-options { display: flex; flex-direction: column; gap: 14px; padding-top: 6px; }
+.sl-options .sl-select-field select { box-sizing: border-box; }
+.sl-options .sl-expand :is(summary, select, input, button) { scroll-margin-bottom: 76px; }
 .sl-panel-actions {
   position: sticky;
   bottom: -18px;

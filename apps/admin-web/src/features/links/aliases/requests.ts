@@ -43,7 +43,7 @@ async function read(path:string,cursor:string|null,signal:AbortSignal) {
   return response;
 }
 
-async function domains(signal:AbortSignal) {
+export async function domains(signal:AbortSignal) {
   const result:PublicDomain[]=[];
   let cursor:string|null=null;
   do {

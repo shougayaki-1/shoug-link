@@ -1,5 +1,5 @@
-import { link } from '@shoug-link/admin-contract/links';
-import { createdReceipt, type CreateLink } from './model.ts';
+import { historyDetail, link, type LinkBody } from '@shoug-link/admin-contract/links';
+import { createdReceipt, type CreateInput, type CreateLink } from './model.ts';
 
 const options = {
   credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
@@ -49,27 +49,67 @@ export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|
   return {sent:true,response};
 }
 
-export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,oneUse,password,title,slug}) => {
-  const {sent,response} = await webMutation('/internal/api/links','POST',idempotencyKey,
-    {destinationUrl,password,title,slug,...(oneUse && {usageLimit:{maxCount:1,requiresConfirmation:true}})});
+function matchesAssignment(item: Pick<LinkBody, 'folderId' | 'tagIds'>, input: CreateInput) {
+  const tags = item.tagIds ?? [];
+  return (item.folderId ?? null) === (input.folderId ?? null) &&
+    tags.length === (input.tagIds?.length ?? 0) && tags.every(id => input.tagIds?.includes(id));
+}
+
+function matchesLimit(limit: LinkBody['usageLimit'] | null, oneUse?: boolean) {
+  return oneUse ? limit?.maxCount === 1 && limit.requiresConfirmation : limit == null;
+}
+
+// The 201 omits the description and domain ID. The immutable first version
+// can confirm both even after a lost response and a subsequent edit.
+async function matchesCreation(item: LinkBody, input: CreateInput) {
+  const response = await fetch('/internal/api/links/' + item.id + '/versions/1', {
+    ...options, headers: { 'X-Shoug-Web': '1' }, signal: AbortSignal.timeout(15000),
+  });
+  if (response.status !== 200 || !json(response)) return false;
+  const version = historyDetail.parse(await response.json());
+  const { snapshot } = version;
+  return version.version === 1 && version.changeType === 'create' && version.restoredFromVersion === null &&
+    version.createdAt === item.createdAt && snapshot.slug === item.slug && snapshot.status === item.status &&
+    snapshot.destinationUrl === item.destinationUrl && snapshot.title === (input.title ?? '') &&
+    snapshot.description === (input.description ?? null) && matchesAssignment(snapshot, input) &&
+    matchesLimit(snapshot.usageLimit, input.oneUse) && (!input.domain || snapshot.domainId === input.domain.id);
+}
+
+export const internalCreate: CreateLink = async ({ password, ...input }) => {
+  const { destinationUrl, idempotencyKey, oneUse, title, slug, description, folderId, tagIds, domain } = input;
+  const payload = { destinationUrl, password, title, slug, description, folderId, tagIds, domainId: domain?.id,
+    ...(oneUse && { usageLimit: { maxCount: 1, requiresConfirmation: true } }) };
+  // The Admin Worker caps the entire JSON body, including escapes, at 16 KiB.
+  if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > 16_384) return { kind: 'rejected', reason: 'size' };
+  const {sent,response} = await webMutation('/internal/api/links','POST',idempotencyKey,payload);
   if (!sent) return response.status === 401 || response.status === 403
     ? {kind:'rejected',reason:'auth'} : {kind:'unknown'};
-  if (response.status === 201 && json(response)) {
+  if (response.status === 201) {
+    const unconfirmed = description || folderId || tagIds?.length || domain
+      ? { kind: 'unknown', settings: true } as const : { kind: 'unknown' } as const;
+    if (!json(response)) return unconfirmed;
     const body = await response.json().catch(() => null);
     const parsed = link.safeParse(body);
-    if (!parsed.success) return { kind: 'unknown' };
+    if (!parsed.success) return unconfirmed;
     const item = parsed.data;
     const location = response.headers.get('location');
-    if (location !== null && location !== '/internal/api/links/' + item.id) return { kind: 'unknown' };
-    const receipt = createdReceipt({ ...item, etag: response.headers.get('etag') ?? '' }, slug);
-    const expectedLimit = oneUse ? item.usageLimit?.maxCount === 1 && item.usageLimit.requiresConfirmation
-      : item.usageLimit === undefined;
-    if (receipt && body.shortUrl === receipt.shortUrl && body.destinationUrl === new URL(destinationUrl).href &&
-        expectedLimit && item.passwordProtected === (password === undefined ? undefined : true) &&
-        !item.folderId && !item.tagIds?.length && item.status === 'active') return { kind: 'created', ...receipt };
+    if (location !== null && location !== '/internal/api/links/' + item.id) return unconfirmed;
+    const receipt = createdReceipt({ ...item, etag: response.headers.get('etag') ?? '' }, slug, domain);
+    if (!receipt || body.shortUrl !== receipt.shortUrl || body.destinationUrl !== new URL(destinationUrl).href ||
+        !matchesLimit(item.usageLimit, oneUse) || item.passwordProtected !== (password === undefined ? undefined : true) ||
+        item.status !== 'active' || !matchesAssignment(item, input)) return unconfirmed;
+    if ((description !== undefined || domain) && !await matchesCreation(item, input).catch(() => false)) return unconfirmed;
+    return { kind: 'created', ...receipt };
   }
   // Access may expire after commit. Preserve the original key for ambiguous retries.
-  if (response.status === 422) return {kind:'rejected',reason:'invalid'};
+  if (response.status === 413 && (await response.json().catch(() => null))?.code === 'body_too_large') {
+    return { kind: 'rejected', reason: 'size' };
+  }
+  if (response.status === 422) {
+    const problem = await response.json().catch(() => null);
+    if (problem?.code === 'domain_unavailable') return { kind: 'rejected', reason: 'domain' };
+    return { kind: 'rejected', reason: problem?.code === 'invalid_classification' ? 'classification' : 'invalid' };
+  }
   if (response.status === 409) {
     const problem = await response.json().catch(() => null);
     return {kind:'rejected',reason:problem?.code === 'slug_taken' ? 'slug' : 'conflict'};

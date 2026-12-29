@@ -8,13 +8,18 @@ import type { ListItem } from './list/model.ts';
 export type ClassificationPatch = Pick<UpdateLink, 'folderId' | 'tagIds'>;
 
 type Props = {
-  item: ListItem;
+  item: Pick<ListItem, 'folderId' | 'tagIds'>;
   catalog: ReturnType<typeof useClassificationChoices>;
   value: ClassificationPatch;
   onChange: (patch: ClassificationPatch) => void;
   disabled: boolean;
   tagsOnly?: boolean;
 };
+
+export function availableClassification(choices: Props['catalog']['choices'], { folderId, tagIds }: ClassificationPatch) {
+  return (!folderId || !!choices?.folders.some(option => option.id === folderId)) &&
+    (!tagIds || tagIds.every(id => choices?.tags.some(option => option.id === id)));
+}
 
 export function ClassificationEditor({ item, catalog, value, onChange, disabled, tagsOnly }: Props) {
   // An older deployment can omit the tag set. Never replace an unknown set.
@@ -27,8 +32,7 @@ export function ClassificationEditor({ item, catalog, value, onChange, disabled,
     : <div role="status">分類を読み込み中…</div>;
   const folderId = value.folderId === undefined ? item.folderId : value.folderId;
   const tags = value.tagIds ?? item.tagIds;
-  if ((folderId && !choices.folders.some(option => option.id === folderId)) ||
-      tags.some(id => !choices.tags.some(option => option.id === id))) {
+  if (!availableClassification(choices, { folderId, tagIds: tags })) {
     return tagsOnly ? null : <div role="alert">現在の分類を確認できません。一覧を更新してください。</div>;
   }
 

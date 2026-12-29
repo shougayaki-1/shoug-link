@@ -1,20 +1,22 @@
 import { markCreateReview } from './review.ts';
 import { PasswordField, takePassword } from '../password/PasswordField.tsx';
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from 'react';
-import { defaults, CreateOptions } from './CreateOptions.tsx';
+import { defaults, CreateOptions, type UnavailableSetting } from './CreateOptions.tsx';
 import { CreatedDetailButton } from './CreatedDetailButton.tsx';
 import type { OpenCreated } from './created-detail.ts';
 import { Icon, IconButton } from '../../../ui/Icon.tsx';
 import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
-import { canRetryCreate, createdReceipt, createErrors, parseDestination, requestIntent, type CreatedLink, type CreateInput, type CreateLink } from './model.ts';
+import { canRetryCreate, createdReceipt, createErrors, createIntentKey, parseDestination, requestIntent,
+  type CreatedLink, type CreateInput, type CreateLink } from './model.ts';
 
 const MAX_PENDING_ATTEMPTS = 20;
 type PendingAttempt = Readonly<{ input: CreateInput; firstAttemptAt: number }> | 'expired';
 
 type Props = {
   onCreated: () => void;
+  canRead: boolean;
   openCreated?: OpenCreated;
   destination: RefObject<HTMLInputElement | null>;
   createLink?: CreateLink;
@@ -42,13 +44,16 @@ function subscribeToNetwork(update: () => void) {
   };
 }
 
-export function QuickCreate({ destination: input, createLink, onCreated, openCreated, writeClipboard = copyToBrowserClipboard }: Props) {
+export function QuickCreate({ destination: input, createLink, onCreated, openCreated, canRead, writeClipboard = copyToBrowserClipboard }: Props) {
   const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine);
   const [value, setValue] = useState('');
   const [options, setOptions] = useState(defaults);
+  const [unavailable, setUnavailable] = useState<UnavailableSetting>();
   const [configuring, setConfiguring] = useState(false);
   const [qr, setQr] = useState(false);
-  const { title, slug, oneUse, protect } = options;
+  const { title, slug, description, folderId, folderName, tagIds, domain, oneUse, protect } = options;
+  const additional = !!(description || folderId || tagIds?.length || domain);
+  const requiresRead = additional && !canRead;
   const [invalidPassword, setInvalidPassword] = useState(false);
   const passwordInput = useRef<HTMLInputElement>(null);
   const [fieldError, setFieldError] = useState('');
@@ -61,13 +66,16 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
   const copyButton = useRef<HTMLButtonElement>(null);
 
   const parsedDestination = parseDestination(value);
-  const intentKey = JSON.stringify([parsedDestination, oneUse, protect, title, slug]);
+  const intentKey = createIntentKey(parsedDestination, options, protect);
   const attempt = pending.current.get(intentKey);
   const expired = attempt === 'expired';
+  // A removed choice can still have a valid prior receipt. A changed
+  // hostname must be explicitly reselected before sending even a retry.
+  const needsReview = !!unavailable && (!attempt || unavailable === 'renamedDomain');
 
   const form = useRef<HTMLFormElement>(null);
   const focusCopy = useRef(false);
-  const hasDraft = Boolean(value || title || slug || protect || oneUse || pending.current.size);
+  const hasDraft = Boolean(value || title || slug || additional || protect || oneUse || pending.current.size);
   useEffect(() => {
     if (!hasDraft) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -80,6 +88,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
 
   function startAnother() {
     if (copying.current) return;
+    setUnavailable(undefined);
     setCopyState('idle');
     setValue('');
     setOptions(defaults);
@@ -91,7 +100,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!createLink || !navigator.onLine || submitting.current || state.kind === 'success') return;
+    if (!createLink || !navigator.onLine || requiresRead || needsReview || submitting.current || state.kind === 'success') return;
     const destinationUrl = parsedDestination;
     if (!destinationUrl) {
       setFieldError(value.trim().length > 4096 ? 'リンク先URLは4096文字以内で入力してください。'
@@ -121,17 +130,18 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
     setFieldError('');
     setState({ kind: 'submitting' });
     try {
-      const intent = requestIntent(destinationUrl, prior?.input ?? null, () => crypto.randomUUID(), oneUse, title, slug);
+      const intent = requestIntent(destinationUrl, prior?.input ?? null, () => crypto.randomUUID(), options);
       if (!prior) pending.current.set(intentKey, { input: intent, firstAttemptAt: now });
       markCreateReview(true);
       const result = await createLink(password === null ? { ...intent } : { ...intent, password });
       if (result.kind === 'created') {
-        const receipt = createdReceipt(result, slug);
+        const receipt = createdReceipt(result, slug, domain);
         if (receipt) {
           pending.current.delete(intentKey);
           focusCopy.current = form.current?.contains(document.activeElement) || document.activeElement === document.body;
           setState({ kind: 'success', receipt, summary: (oneUse ? '（1回限定）' : '') + (protect ? '（パスワード保護）' : '') });
           setOptions(defaults);
+          setUnavailable(undefined);
           setValue('');
           setInvalidPassword(false);
           onCreated();
@@ -141,6 +151,10 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
         // A rejection of this retry does not settle its earlier ambiguous call.
         if (!prior) pending.current.delete(intentKey);
         setState({ kind: 'error', text: createErrors[result.reason] });
+        return;
+      } else if (result.settings) {
+        setState({ kind: 'error', text: createErrors.settings });
+        onCreated();
         return;
       }
       setState({ kind: 'unknown' });
@@ -169,7 +183,9 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
   }
 
   const busy = state.kind === 'submitting';
-  const summary = [title, slug && '/' + slug, oneUse && '1回限定', protect && 'パスワード保護'].filter(Boolean).join(' ・ ');
+  const address = domain && domain.hostname + (slug ? '/' + slug : '');
+  const summary = [title, !domain && slug && '/' + slug, description && '説明あり', folderName, tagIds?.length && 'タグ' + tagIds.length + '件',
+    oneUse && '1回限定', protect && 'パスワード保護'].filter(Boolean).join(' ・ ');
   return <section className="sl-create" aria-label="リンクを短縮">
     {!createLink && <Alert severity="info">管理APIは未接続です。この画面では実際の短縮URLを発行できません。</Alert>}
     <form ref={form} onSubmit={submit} noValidate aria-busy={busy} aria-label="短縮リンクの作成"
@@ -192,17 +208,17 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
               setState({ kind: 'idle' });
             }} />
           {createLink && <IconButton icon="tune" label="作成オプション" aria-haspopup="dialog"
-            disabled={busy || copyState === 'copying'} className={summary ? 'sl-accent' : ''}
+            disabled={busy || copyState === 'copying'} className={address || summary ? 'sl-accent' : ''}
             onClick={() => setConfiguring(true)} />}
         </div>
-        <Button type="submit" variant="contained" disabled={!createLink || !online || expired || busy || copyState === 'copying'}
+        <Button type="submit" variant="contained" disabled={!createLink || !online || requiresRead || needsReview || expired || busy || copyState === 'copying'}
           onClick={event => { if (state.kind === 'success') { event.preventDefault(); input.current?.focus(); } }}>
           {busy ? '作成中…' : expired ? '再試行期限切れ' : attempt ? '同じ操作を再試行' : '短縮する'}
         </Button>
         {fieldError && <p id="create-error" role="alert">{fieldError}</p>}
       </div>
-      {summary && <button type="button" className="sl-summary" onClick={() => setConfiguring(true)} disabled={busy}>
-        <span>{summary}</span><Icon name="edit" size={16} />
+      {(address || summary) && <button type="button" className="sl-summary" onClick={() => setConfiguring(true)} disabled={busy}>
+        <span>{address && <bdi dir="ltr">{address}</bdi>}{summary}</span><Icon name="edit" size={16} />
       </button>}
       {protect && !expired && <div className="sl-password">
         <PasswordField input={passwordInput} invalid={invalidPassword} clearError={() => setInvalidPassword(false)}
@@ -215,11 +231,17 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
       </Alert>}
       {(state.kind === 'unknown' || state.kind === 'error') &&
         <Alert severity="error">{state.kind === 'unknown' ? createErrors.unknown : state.text}</Alert>}
+      {requiresRead && <Alert severity="warning" role="status">{createErrors.read}</Alert>}
+      {needsReview && <Alert severity="warning">{createErrors.unavailable}</Alert>}
       {createLink && !online && !expired && <Alert severity="warning" role="status">
         オフラインです。接続が戻ったら、短縮するボタンを押してください。自動送信はしません。
       </Alert>}
     </form>
-    {configuring && <CreateOptions value={options} close={() => setConfiguring(false)} apply={next => {
+    {configuring && <CreateOptions value={options} canRead={canRead} close={reason => {
+      if (reason) setUnavailable(current => current === 'renamedDomain' ? current : reason);
+      setConfiguring(false);
+    }} apply={next => {
+      setUnavailable(undefined);
       setConfiguring(false);
       setOptions(next);
       if (JSON.stringify(next) !== JSON.stringify(options)) {

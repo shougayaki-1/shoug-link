@@ -1,5 +1,6 @@
 import { button, pane, openLink, closeLink, openTool, rowCommand, toggleFavorite, startImport, manage as openManagement } from './ui.mjs';
 import { exerciseAliases } from './alias-flow.mjs';
+import { exerciseCreateOptions } from './create-options-flow.mjs';
 import { ruleFlow } from './rule-flow.mjs';
 import { searchFlow } from './search-flow.mjs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -641,6 +642,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await original.waitFor({state:'detached'});
     assert.equal(db.prepare('SELECT status FROM links WHERE id=?').get(id).status,'deleted');
     assert.equal(db.prepare('SELECT count(*) n FROM public_urls WHERE link_id=?').get(id).n,1);
+    await exerciseCreateOptions({page,db,origin:web.origin,width});
     await exerciseAliases({page,db,patch,binding,width,loseReply:()=>{losePatchResponse=true;}});
     await ruleFlow({page,web,post,db,binding,patch,loseSave:()=>{loseRuleResponse=true;}});
     // Use the signed document and asset entry for every optional page,

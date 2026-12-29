@@ -34,7 +34,7 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
   const refresh = () => setGeneration(value => value + 1);
   const importLinks = createLink && !review ? () => setImporting(true) : undefined;
 
-  const create = (openCreated?: OpenCreated) => review && createLink ? <Alert severity="warning">
+  const create = (openCreated?: OpenCreated, canRead = false) => review && createLink ? <Alert severity="warning">
     <strong>前回の作成結果を確認してください</strong>
     <div>短縮URLが発行済みの可能性があります。重複を防ぐため、一覧で登録状況を確認してください。</div>
     <Button onClick={() => {
@@ -43,7 +43,7 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
       setReview(false);
     }}>一覧を確認しました</Button>
   </Alert> : <QuickCreate destination={destination} createLink={createLink} writeClipboard={writeClipboard}
-    onCreated={refresh} openCreated={openCreated} />;
+    onCreated={refresh} openCreated={openCreated} canRead={canRead} />;
 
   return <>
     {listLinks ? <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard}
