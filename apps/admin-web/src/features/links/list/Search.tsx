@@ -39,8 +39,21 @@ export function Search({ value, search, ref, suspended, onEditing }: Props) {
   }, [draft, value, invalid, onEditing]);
   useLayoutEffect(() => {
     if (suspended || pending === undefined) return;
-    const timer = window.setTimeout(() => submit(pending), 240);
-    return () => window.clearTimeout(timer);
+    // Other controls own their dialogs (settings, creation options, etc.).
+    // Never open a discard prompt over them. Resume after the last one closes.
+    const dialogOpen = () => document.querySelector('.MuiModal-root:not(.MuiModal-hidden), dialog[open]');
+    let observer: MutationObserver | undefined;
+    const run = () => {
+      if (!dialogOpen()) return submit(pending);
+      observer = new MutationObserver(() => {
+        if (dialogOpen()) return;
+        observer?.disconnect();
+        timer = window.setTimeout(run, 240);
+      });
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'open'] });
+    };
+    let timer = window.setTimeout(run, 240);
+    return () => { window.clearTimeout(timer); observer?.disconnect(); };
   }, [pending, suspended, value]);
 
   function submit(text: string) {

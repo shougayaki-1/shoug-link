@@ -1,7 +1,12 @@
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { folderPage, tagPage } from '@shoug-link/admin-contract/links';
 
 type Item = {id:string;name:string;parentId?:string|null};
+type Choices = { folders: Item[]; tags: Item[] };
+
+// One in-memory signal per workspace. Changing options must never reset the
+// edited link, the current selections, or a pending operation's retry key.
+export const ClassificationRevision = createContext(0);
 
 async function load(resource:'folders'|'tags', signal:AbortSignal) {
   const items:Item[]=[];
@@ -45,8 +50,10 @@ function folderPaths(items:Item[]) {
 // The full-width navigation needs only folders. Fetch tags when a picker
 // opens and keep results in the owning component, never in shared storage.
 export function useClassificationChoices(open: boolean, withTags = true) {
+  const revision = useContext(ClassificationRevision);
   const [attempt,retry]=useState(0);
-  const [choices,setChoices]=useState<{folders:Item[];tags:Item[]}>();
+  const [loaded, setLoaded] = useState<{ revision: number; choices: Choices }>();
+  const choices = loaded?.revision === revision ? loaded.choices : undefined;
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
     if (!open || choices) return;
@@ -54,12 +61,12 @@ export function useClassificationChoices(open: boolean, withTags = true) {
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
     setFailed(false);
     Promise.all([load('folders',signal), withTags ? load('tags',signal) : []]).then(([folders,tags])=>{
-      if (!signal.aborted) setChoices({folders:folderPaths(folders),tags});
+      if (!signal.aborted) setLoaded({ revision, choices: { folders:folderPaths(folders), tags } });
     }).catch(()=>{if (!controller.signal.aborted) setFailed(true);});
     return ()=>controller.abort();
-  },[open,choices,attempt,withTags]);
+  },[open,choices,attempt,withTags,revision]);
   return {
-    choices, failed, retry: () => retry(n => n + 1),
-    invalidate: () => { setChoices(undefined); retry(n => n + 1); },
+    choices, failed, revision, retry: () => retry(n => n + 1),
+    invalidate: () => { setLoaded(undefined); retry(n => n + 1); },
   };
 }

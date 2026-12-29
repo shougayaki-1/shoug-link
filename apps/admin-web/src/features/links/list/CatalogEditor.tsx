@@ -11,6 +11,7 @@ import {
   classificationReceipt, folder, tag, updateFolderInput, updateTagInput,
 } from '@shoug-link/admin-contract/links';
 import { webMutation } from '../quick-create/internal.ts';
+import { confirmDiscardRetry } from '../retry-window.ts';
 import type { useClassificationChoices } from './useClassificationChoices.ts';
 
 type Choices=NonNullable<ReturnType<typeof useClassificationChoices>['choices']>;
@@ -72,6 +73,20 @@ function Details({selection,choices,close,complete}:{
   const unavailable=isFolder && entry?.value && !parents.some(item=>item.id===entry.value);
   const disabled=busy || stale || Boolean(pending);
   const changed=entry && (entry.name!==name.trim() || entry.value!==value);
+  const dirty=Boolean(entry && (entry.name!==name || entry.value!==value));
+  useEffect(()=>{
+    if (!dirty && !busy && !pending) return;
+    const warn=(event:BeforeUnloadEvent)=>event.preventDefault();
+    window.addEventListener('beforeunload',warn);
+    return ()=>window.removeEventListener('beforeunload',warn);
+  },[dirty,busy,pending]);
+  function dismiss() {
+    if (running.current) return;
+    if (pending && !stale) {
+      if (!confirmDiscardRetry()) return;
+    } else if (dirty && !window.confirm('分類の未保存の変更を破棄しますか？')) return;
+    close();
+  }
   async function apply() {
     if (!entry || running.current || stale) return;
     let attempt=pending;
@@ -122,7 +137,7 @@ function Details({selection,choices,close,complete}:{
       setBusy(false);
     }
   }
-  return <Dialog open fullWidth onClose={()=>{if (!running.current) close();}} aria-labelledby="catalog-edit">
+  return <Dialog open fullWidth onClose={dismiss} aria-labelledby="catalog-edit">
     <DialogTitle id="catalog-edit">{noun}{deleting?'を削除':'を編集'}</DialogTitle>
     <DialogContent dividers sx={{display:'grid',gap:2,minWidth:0}}>
       {!entry && !message && <Typography role="status">分類を読み込み中…</Typography>}
@@ -146,7 +161,7 @@ function Details({selection,choices,close,complete}:{
     <DialogActions sx={{flexWrap:'wrap'}}>
       {entry && !disabled && <Button color={deleting?'inherit':'error'}
         onClick={()=>{setDeleting(!deleting);setMessage('');}}>{deleting?'編集に戻る':'削除を確認'}</Button>}
-      <Button disabled={busy} onClick={close}>閉じる</Button>
+      <Button disabled={busy} onClick={dismiss}>閉じる</Button>
       {entry && !stale && <Button color={deleting?'error':'primary'} variant="contained"
         disabled={busy||(!deleting && (!changed||!name.trim()||Boolean(unavailable)))} onClick={apply}>
         {pending&&!busy?'同じ操作を再試行':deleting?'削除する':'変更を保存'}
@@ -155,7 +170,9 @@ function Details({selection,choices,close,complete}:{
   </Dialog>;
 }
 
-export function CatalogEditor({choices,refresh,managing}:{choices:Choices;managing:boolean;refresh:(notice:string)=>void}) {
+export function CatalogEditor({choices,refresh,managing,creating}:{
+  choices:Choices; managing:boolean; creating:boolean; refresh:(notice:string)=>void;
+}) {
   const [selection,setSelection]=useState<Selection>();
   const [open,setOpen]=useState(false);
   if (!choices.folders.length && !choices.tags.length) return null;
@@ -173,7 +190,7 @@ export function CatalogEditor({choices,refresh,managing}:{choices:Choices;managi
         </optgroup>)}
       </Box>
     </Box>
-    <Button disabled={!selection} onClick={()=>setOpen(true)}>分類の設定を開く</Button>
+    <Button disabled={!selection || creating} onClick={()=>setOpen(true)}>分類の設定を開く</Button>
     {open && selection && <Details selection={selection} choices={choices}
       close={()=>refresh('')} complete={refresh} />}
   </Box>;

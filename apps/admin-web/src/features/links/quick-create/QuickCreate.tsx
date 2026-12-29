@@ -1,7 +1,8 @@
 import { markCreateReview } from './review.ts';
 import { PasswordField, takePassword } from '../password/PasswordField.tsx';
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from 'react';
-import { defaults, CreateOptions, type UnavailableSetting } from './CreateOptions.tsx';
+import { useContext, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from 'react';
+import { defaults, CreateOptions, sameClassification, type UnavailableSetting } from './CreateOptions.tsx';
+import { ClassificationRevision, useClassificationChoices } from '../list/useClassificationChoices.ts';
 import { ResumeCreation, type CreationDraft } from './ResumeCreation.tsx';
 import { CreatedDetailButton } from './CreatedDetailButton.tsx';
 import type { OpenCreated } from './created-detail.ts';
@@ -93,7 +94,12 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
   const expired = attempt === 'expired';
   // A removed choice can still have a valid prior receipt. A changed
   // hostname must be explicitly reselected before sending even a retry.
-  const needsReview = !!unavailable && (!attempt || unavailable === 'renamedDomain');
+  const revision = useContext(ClassificationRevision);
+  const changedCatalog = options.classificationRevision !== undefined && options.classificationRevision !== revision;
+  const checkSelection = !attempt && changedCatalog;
+  const catalog = useClassificationChoices(checkSelection && canRead);
+  const needsReview = (!!unavailable && (!attempt || unavailable === 'renamedDomain'))
+    || (checkSelection && !sameClassification(catalog.choices, options));
 
   const form = useRef<HTMLFormElement>(null);
   const focusCopy = useRef(false);
@@ -301,7 +307,13 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
       {(state.kind === 'unknown' || state.kind === 'error') &&
         <Alert severity="error">{state.kind === 'unknown' ? createErrors.unknown : state.text}</Alert>}
       {requiresRead && <Alert severity="warning" role="status">{createErrors.read}</Alert>}
-      {needsReview && <Alert severity="warning">{createErrors.unavailable}</Alert>}
+      {needsReview && !requiresRead && <Alert severity="warning">
+        {checkSelection && !catalog.choices
+          ? catalog.failed ? <>選択した分類を確認できません。<Button onClick={catalog.retry}>再試行</Button></>
+            : '選択した分類を確認中…'
+          : createErrors.unavailable}
+      </Alert>}
+      {attempt && !expired && changedCatalog && <p role="status">再試行には前回送信した分類を使います。</p>}
       {createLink && !online && !expired && <Alert severity="warning" role="status">
         オフラインです。接続が戻ったら、短縮するボタンを押してください。自動送信はしません。
       </Alert>}

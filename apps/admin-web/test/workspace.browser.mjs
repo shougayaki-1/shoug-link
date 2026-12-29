@@ -5,6 +5,7 @@ import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
 import { button, closeLink, openLink, openTool, pane, rowCommand, toggleFavorite } from './ui.mjs';
 import { createOptionTests } from './create-options-ui.mjs';
+import { classificationTests } from './classification-ui.mjs';
 
 // Exercise the real entry with controlled ordering/failures. The signed
 // Worker suite covers the corresponding API calls against SQLite.
@@ -356,6 +357,7 @@ test('a revision conflict on another action must never rebase the active draft o
 });
 
 createOptionTests(workspace, fixture);
+classificationTests(workspace, fixture);
 
 for (const width of [320, 1280]) test('resume one of two uncertain creations without replacing an unsent draft at ' + width, async t => {
   const { page } = await workspace(t, width, 640);

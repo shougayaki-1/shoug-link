@@ -19,7 +19,7 @@ import { Navigation, viewName } from './Navigation.tsx';
 import { PageExport } from './PageExport.tsx';
 import { PrimarySearch, PrimarySearchEmpty } from './PrimarySearch.tsx';
 import { Search, type SearchDraft } from './Search.tsx';
-import { useClassificationChoices } from './useClassificationChoices.ts';
+import { ClassificationRevision, useClassificationChoices } from './useClassificationChoices.ts';
 import { useDetail } from './useDetail.tsx';
 import { useLinkCommands } from './useLinkCommands.tsx';
 import { useLinkFeedback } from './useLinkFeedback.tsx';
@@ -49,6 +49,11 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const picker = panel === 'filters' || panel === 'manage';
   const folders = wide || !!filters.folderId || panel === 'folders' || picker;
   const catalog = useClassificationChoices(import.meta.env.VITE_WEB_API_ENABLED === 'true' && folders, picker);
+  const [classificationRevision, setClassificationRevision] = useState(0);
+  function refreshClassifications() {
+    catalog.invalidate();
+    setClassificationRevision(value => value + 1);
+  }
   const search = useRef<SearchDraft>(null);
   const [editingSearch, setEditingSearch] = useState(false);
   const [lookup, setLookup] = useState<AbortSignal>();
@@ -67,7 +72,9 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     search.current?.cancel();
     select(null);
     setMenu(undefined);
-    closePanel();
+    // Back can change the list beneath an open classification editor.
+    // Only the sheet itself may dismiss its draft or pending operation.
+    setPanel(value => value === 'filters' || value === 'manage' ? value : undefined);
     list.reset(query, exact);
     results.current?.scrollTo(0, 0);
   }
@@ -82,7 +89,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   }
 
   function filter(query: ListQuery) {
-    apply({ ...query, q: search.current?.read() || undefined });
+    apply({ ...query, q: search.current?.read() || undefined }, false, () => search.current?.cancel());
   }
 
   function turnPage(next: string[]) {
@@ -220,9 +227,10 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     search: () => search.current?.focus(),
     create: destination && (() => destination.current?.focus()),
   });
-  return <div className={'sl-shell' + (current ? ' has-detail' : '')}>
+  return <ClassificationRevision value={classificationRevision}>
+  <div className={'sl-shell' + (current ? ' has-detail' : '')}>
     <Header inert={detail.modal} importLinks={importLinks} commands={commands.show}>
-      <Search ref={search} suspended={commands.open || detail.modal || panel === 'export' || !!batch} value={filters.q ?? ''} onEditing={setEditingSearch} search={(value, replace, cancel) =>
+      <Search ref={search} suspended={commands.open || detail.modal || !!panel || !!batch} value={filters.q ?? ''} onEditing={setEditingSearch} search={(value, replace, cancel) =>
         apply({ ...filters, q: value || undefined }, replace, cancel)} />
     </Header>
     <Navigation inert={detail.modal} filters={filters} catalog={catalog} change={apply}
@@ -303,7 +311,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       refresh(notice, action.item.id === current?.id);
     }} />}
     <FilterPanel mode={picker ? panel : undefined}
-      filters={filters} apply={filter} close={closePanel} catalog={catalog} />
+      filters={filters} apply={filter} close={closePanel} catalog={{ ...catalog, invalidate: refreshClassifications }} />
     {panel === 'folders' && <Panel title="フォルダ" close={closePanel}>
       <div className="sl-commands">
         {catalog.failed ? <button onClick={catalog.retry}>フォルダを再取得</button>
@@ -325,5 +333,6 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     {commands.dialog}
     {detail.confirmation}
     {feedback.feedback}
-  </div>;
+  </div>
+  </ClassificationRevision>;
 }

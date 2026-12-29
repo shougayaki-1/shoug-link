@@ -14,10 +14,17 @@ import { useDomainChoice } from './useDomainChoice.tsx';
 type Options = {
   title: string; slug: string; description: string; oneUse: boolean; protect: boolean;
   folderId?: string; folderName?: string; tagIds?: string[]; domain?: DomainChoice;
+  tagNames?: string[]; classificationRevision?: number;
 };
 export const defaults: Options = { title: '', slug: '', description: '', oneUse: false, protect: false };
 export type UnavailableSetting = 'missing' | 'renamedDomain';
 const unassigned = { folderId: null, tagIds: [] };
+
+export function sameClassification(choices: ReturnType<typeof useClassificationChoices>['choices'], value: Options) {
+  return availableClassification(choices, value)
+    && (!value.folderId || choices?.folders.find(item => item.id === value.folderId)?.name === value.folderName)
+    && !value.tagIds?.some((id, index) => choices?.tags.find(item => item.id === id)?.name !== value.tagNames?.[index]);
+}
 
 export function CreateOptions({ value, canRead, apply, close }: {
   value: Options; canRead: boolean; apply: (next: Options) => void; close: (unavailable?: UnavailableSetting) => void;
@@ -45,7 +52,7 @@ export function CreateOptions({ value, canRead, apply, close }: {
       if (!current) return close('missing');
       if (current.hostname !== value.domain.hostname) return close('renamedDomain');
     }
-    if (catalog.choices && !availableClassification(catalog.choices, value)) return close('missing');
+    if (catalog.choices && !sameClassification(catalog.choices, value)) return close('missing');
     close();
   }
   return <Panel title="作成オプション" close={dismiss}>
@@ -53,6 +60,8 @@ export function CreateOptions({ value, canRead, apply, close }: {
       event.preventDefault();
       if (!invalid) apply({ ...draft, title: draft.title.trim(), slug: slug.toLowerCase(),
         description: draft.description.trim() ? draft.description : '',
+        classificationRevision: assigned ? catalog.revision : undefined,
+        tagNames: draft.tagIds?.map(id => catalog.choices?.tags.find(tag => tag.id === id)?.name ?? ''),
         folderName: catalog.choices?.folders.find(folder => folder.id === draft.folderId)?.name });
     }}>
       <div className="sl-form-fields">

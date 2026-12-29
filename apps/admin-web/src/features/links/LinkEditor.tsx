@@ -3,7 +3,7 @@ import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import TextField from '@mui/material/TextField';
 import { Icon, IconButton } from '../../ui/Icon.tsx';
-import { ClassificationEditor, type ClassificationPatch } from './ClassificationEditor.tsx';
+import { availableClassification, ClassificationEditor, type ClassificationPatch } from './ClassificationEditor.tsx';
 import { editFields, editPatch, periodFields, periodKnown, type PeriodField } from './editModel.ts';
 import { PublicationPreview, publicationNotice } from './PublicationPreview.tsx';
 import { ConflictPreview } from './history/LinkHistory.tsx';
@@ -64,6 +64,9 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
   const locked = busy || starring || !!failure?.stale || !!failure?.uncertain;
   const catalog = useClassificationChoices(item.folderId !== undefined && !!item.tagIds);
   const assignment = { item, catalog, value: classification, onChange: setClassification, disabled: locked };
+  // A retry is bound to a previously submitted patch. Only a new submission
+  // must wait for its selected IDs to be present in the refreshed catalog.
+  const checkSelection = !failure?.uncertain && !availableClassification(catalog.choices, classification);
   const { changes, error, field } = editPatch(item, fields, classification);
   const incomplete = partial.startsAt || partial.expiresAt;
   const dirty = incomplete || !changes || Object.keys(changes).length > 0;
@@ -113,7 +116,7 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
     }}
     onChange={() => setMessage('')} onSubmit={async event => {
       event.preventDefault();
-      if (failure?.stale || busy || starring) return;
+      if (failure?.stale || busy || starring || checkSelection) return;
       if (incomplete) { reveal(partial.startsAt ? 'startsAt' : 'expiresAt'); return; }
       if (field && error) { reveal(field, error); return; }
       if (!changes || error) { setMessage(error ?? '入力内容を確認してください。'); return; }
@@ -135,6 +138,9 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
           readOnly: locked, spellCheck: false, autoCapitalize: 'none', inputMode: 'url', 'aria-required': true,
         } }} />
       <ClassificationEditor {...assignment} />
+      {checkSelection && !locked && (catalog.failed || catalog.choices) && <div>
+        <Button onClick={() => setClassification({})}>分類の変更を取り消す</Button>ほかの入力は残ります。
+      </div>}
       <label className="sl-select-field">
         <span>公開設定</span>
         <select name="status" value={fields.status} disabled={locked}
@@ -175,7 +181,7 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
     <div className="sl-save">
       {dirty && !failure && <span>未保存の変更</span>}
       {(failure?.stale || failure?.uncertain) && <Button onClick={() => complete()}>一覧を再取得</Button>}
-      {!failure?.stale && <Button type="submit" variant="contained" disabled={busy || starring}
+      {!failure?.stale && <Button type="submit" variant="contained" disabled={busy || starring || checkSelection}
         aria-keyshortcuts={locked ? undefined : 'Meta+Enter Control+Enter'} title={locked ? undefined : '保存（⌘Enter / Ctrl+Enter）'}>
         {busy ? '保存中…' : failure?.uncertain ? '同じ内容で再試行' : '保存'}
       </Button>}
