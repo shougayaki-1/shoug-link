@@ -401,7 +401,7 @@ async function verifyReuse(page,worker) {
   assert.doesNotMatch(await page.locator('body').innerText(),/private|hidden/);
 
   await plan([{items:[first],next:'more'},{status:503},{items:[first,second],next:'unused'}]);
-  await query.fill(second.shortUrl);
+  await query.fill(second.shortUrl.toUpperCase());
   await favorite.check();
   await button('短縮URLで探す').click();
   await button('続きを探す').waitFor();
@@ -440,7 +440,7 @@ async function verifyReuse(page,worker) {
   const long=fixture(6,host,{slug,shortUrl:'https://'+host+'.test/'+slug});
   assert.equal(long.shortUrl.length,326);
   await plan([{items:[long]}]);
-  await query.fill(long.shortUrl);
+  await query.fill(long.shortUrl.toUpperCase());
   await query.press('Enter');
   await copy(long).click();
   assert.equal(await page.evaluate(()=>globalThis.copied),long.shortUrl);

@@ -73,7 +73,7 @@ test('Raycast favorites discard late results and copy only the chosen URL during
   assert.equal(await page.getByRole('region').count(),0);
   await page.evaluate(()=>window.stale());
   await page.waitForFunction(()=>typeof window.release==='function');
-  await input.fill(second.shortUrl);
+  await input.fill(second.shortUrl.toUpperCase());
   await button('短縮URLで探す').waitFor();
   await page.evaluate(()=>window.release());
   await button('短縮URLで探す').click();

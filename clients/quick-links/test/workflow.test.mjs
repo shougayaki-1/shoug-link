@@ -434,10 +434,23 @@ test('primary lookup sends just the slug, verifies the domain and keeps a bounde
   assert.deepEqual(calls,[{...lookup,q:item.shortUrl,limit:'10'},lookup,
     {...lookup,cursor:'two'},{...lookup,cursor:'two'}]);
   for (const shortUrl of [item.shortUrl+'?private',item.shortUrl+'#extra',item.shortUrl+'/x',
-    'https://a@short.test/demo','https://short.test:443/demo','https://short.test/DEMO']) {
+    'https://a@short.test/demo','https://short.test:443/demo','https://short.test/Key',
+    'https://Key.test/demo','https://short.test/%64emo']) {
     assert.equal(primaryTerm(shortUrl),undefined);
     assert.equal((await run({kind:'primary',shortUrl})).kind,'error');
     assert.equal((await readPage(()=>assert.fail(),{...exact,query:shortUrl})).kind,'error');
+  }
+  const pasted = 'HTTPS://Short.Test/DEMO';
+  assert.deepEqual(primaryTerm(pasted),{shortUrl:item.shortUrl,slug:'demo'});
+  const actions=[];
+  const send=async action=>{actions.push(action);return {kind:'list',items:[],cursor:null};};
+  for (const primary of [false,true]) await readPage(send,{...filters,query:pasted,primary});
+  assert.deepEqual(actions,[
+    {kind:'list',q:pasted,favorite:true,cursor:undefined},
+    {kind:'primary',shortUrl:item.shortUrl,favorite:true,cursor:undefined},
+  ]);
+  for (const shortUrl of [pasted,'https://short.test/DEMO']) {
+    assert.equal((await run({kind:'primary',shortUrl})).kind,'error');
   }
   assert.equal(calls.length,4);
   const repeated = await readPage(async()=>({kind:'list',cursor:'two',items:[]}),{...exact,trail:['two','three']});

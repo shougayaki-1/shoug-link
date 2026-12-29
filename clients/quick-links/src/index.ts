@@ -103,7 +103,8 @@ export function quickLinks(p: Profile | null, store: TokenStore, authorize: () =
     // The API only searches the slug, not the full public URL. Inspect one
     // bounded page here, never forward unrelated candidates to either view.
     const target = action.kind === 'primary' ? primaryTerm(action.shortUrl) : undefined;
-    if (action.kind === 'primary' && !target) return error('短縮URLを確認してください。');
+    // The form normalizes pasted input. Messages must already be canonical.
+    if (action.kind === 'primary' && target?.shortUrl !== action.shortUrl) return error('短縮URLを確認してください。');
     const q = action.kind === 'list' ? action.q?.trim() || undefined : target?.slug;
     const limit = target ? 200 : 10;
     const page = await api.listLinks({q, favorite:action.favorite, limit, status:'active', cursor:action.cursor});

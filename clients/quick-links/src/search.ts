@@ -1,14 +1,11 @@
-import { isPublicShortUrl } from '@shoug-link/admin-contract/links';
+import { primaryUrlForLookup } from '@shoug-link/admin-contract/links';
 import type { Action, Item, Reply } from './index.js';
 
 export type SearchQuery = { query:string; favorites:boolean; trail:readonly string[]; primary?:boolean };
 export type SearchResult = Extract<Reply,{kind:'list'|'error'}>;
 
 export function primaryTerm(value:string) {
-  const shortUrl = value.trim();
-  if (shortUrl.length > 326 || !shortUrl.startsWith('https://')) return;
-  const slug = shortUrl.slice(shortUrl.lastIndexOf('/') + 1);
-  if (isPublicShortUrl({shortUrl,slug})) return {shortUrl,slug};
+  return primaryUrlForLookup(value.trim());
 }
 
 /** Keep cursors local to the current query. A previous page only needs its cursor, never a row cache. */
