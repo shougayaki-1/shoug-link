@@ -897,6 +897,29 @@ test('browser Back during a batch preserves the exact targets, progress and retr
   assert.equal(await rows(page).count(), 30);
 });
 
+test('an elapsed batch deadline preserves its first receipt but never sends the second write', async t => {
+  const { page, items, writes, holdNextPatch } = await workspace(t, 1280, 800);
+  const dialog = sheet(page);
+  const hold = holdNextPatch(items[0]);
+  for (const index of [0,1]) await rows(page).nth(index).getByRole('checkbox').check();
+  await button(page, '一括操作').click();
+  await button(dialog, '選択した公開設定のリンクを停止（2件）').click();
+  await button(dialog, '停止する').click();
+  await hold.sent;
+  await page.evaluate(() => {
+    const now = performance.now() + 23 * 3600_000;
+    Object.defineProperty(performance, 'now', { value:() => now });
+  });
+  hold.release();
+  await dialog.getByText(/再試行できる時間を過ぎました/).waitFor();
+  await dialog.getByText('停止済み 1 / 2 件').waitFor();
+  assert.deepEqual(writes.map(w => w.headers['if-match']), [etag(items[0].id, 1)]);
+  assert.equal(await button(dialog, '未確認・未実行分を再試行').count(), 0);
+  await button(dialog, '一覧を再取得').click();
+  await rows(page).first().getByText('停止中', { exact:true }).waitFor();
+  assert.equal(await rows(page).nth(1).getByText('停止中', { exact:true }).count(), 0);
+});
+
 test('a batch stops after the current write and resumes only the remaining items on mobile', async t => {
   const { page, items, writes, holdNextPatch } = await workspace(t, 320, 640, 'dark');
   const dialog = sheet(page);

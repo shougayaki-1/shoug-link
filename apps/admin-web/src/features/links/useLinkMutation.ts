@@ -4,7 +4,7 @@ import type { ListItem } from './list/model.ts';
 import { rulesRestricted, webMutation } from './quick-create/internal.ts';
 import { readLinkReceipt } from './link-receipt.ts';
 import { parseShortUrl } from './quick-create/model.ts';
-import { canRetryMutation } from './retry-window.ts';
+import { retryTime, withinRetryWindow, type RetryTime } from './retry-window.ts';
 
 export type Command = { kind: 'delete' | 'restore' } | { kind: 'duplicate' } | { kind: 'version'; version: number };
 type Change = Command | { kind: 'edit'; patch: UpdateLink };
@@ -14,7 +14,7 @@ type Failure = { message: string; stale?: boolean; conflict?: boolean; uncertain
 export function useLinkMutation() {
   const [failure, setFailure] = useState<Failure>();
   const [busy, setBusy] = useState(false);
-  const pending = useRef<{ key: string; intent: string; startedAt: number } | null>(null);
+  const pending = useRef<{ key: string; intent: string; startedAt: RetryTime } | null>(null);
   const sending = useRef(false);
 
   async function save(item: ListItem, change: Change): Promise<Receipt | undefined> {
@@ -24,7 +24,7 @@ export function useLinkMutation() {
       setFailure({ message: '直前の変更結果が不明です。一覧を再取得して確認してください。', stale: true });
       return;
     }
-    if (pending.current && !canRetryMutation(pending.current.startedAt, Date.now())) {
+    if (pending.current && !withinRetryWindow(pending.current.startedAt)) {
       setFailure({ message: '再試行できる時間を過ぎました。一覧を再取得して変更結果を確認してください。', stale: true });
       return;
     }
@@ -32,7 +32,7 @@ export function useLinkMutation() {
     setBusy(true);
     setFailure(undefined);
     try {
-      pending.current ??= { key: crypto.randomUUID(), intent, startedAt: Date.now() };
+      pending.current ??= { key: crypto.randomUUID(), intent, startedAt: retryTime() };
       const op = change.kind;
       const suffix = op === 'version' ? '/versions/' + change.version + '/restore'
         : op === 'duplicate' || op === 'restore' ? '/' + op : '';

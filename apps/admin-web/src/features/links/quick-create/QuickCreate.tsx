@@ -10,11 +10,12 @@ import { Icon, IconButton } from '../../../ui/Icon.tsx';
 import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
-import { canRetryCreate, createdReceipt, createErrors, createIntentKey, parseDestination, requestIntent,
+import { retryTime, withinRetryWindow, type RetryTime } from '../retry-window.ts';
+import { createdReceipt, createErrors, createIntentKey, parseDestination, requestIntent,
   type CreatedLink, type CreateInput, type CreateLink } from './model.ts';
 
 const MAX_PENDING_ATTEMPTS = 20;
-type PendingAttempt = Readonly<{ input: CreateInput; firstAttemptAt: number }> | 'expired';
+type PendingAttempt = Readonly<{ input: CreateInput; firstAttemptAt: RetryTime }> | 'expired';
 
 type Props = {
   onCreated: () => void;
@@ -126,8 +127,8 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
 
     const prior = pending.current.get(intentKey) ?? null;
     if (prior === 'expired') return;
-    const now = Date.now();
-    if (prior && !canRetryCreate(prior.firstAttemptAt, now)) {
+    const now = retryTime();
+    if (prior && !withinRetryWindow(prior.firstAttemptAt, now)) {
       // Keep this intent blocked even if the user edits the URL and comes back.
       pending.current.set(intentKey, 'expired');
       setInvalidPassword(false);

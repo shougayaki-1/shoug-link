@@ -406,6 +406,29 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     assert.deepEqual(calls[0], calls[2]);
   });
 
+  await t.test('monotonic expiry blocks an uncertain creation even when the wall clock stands still', async sub => {
+    const page = await pageFor(sub, { viewport: { width: 320, height: 800 } }, 'unknown');
+    const input = page.getByRole('textbox', { name: 'リンク先URL' });
+    const elapsed = value => page.evaluate(value => {
+      Object.defineProperty(performance, 'now', { configurable:true, value:() => value });
+    }, value);
+    await page.clock.setFixedTime(Date.now());
+    await elapsed(250);
+    await input.fill(destination);
+    await input.press('Enter');
+    const retry = page.getByRole('button', { name:'同じ操作を再試行' });
+    await retry.waitFor();
+    await elapsed(250 + 23 * 3600_000);
+    await retry.click();
+    await page.getByText(/再試行期限を過ぎました/).waitFor();
+    await elapsed(250);
+    await input.fill('https://target.test/other');
+    await input.fill(destination);
+    await input.press('Enter');
+    assert.ok(await page.getByRole('button', { name:'再試行期限切れ' }).isDisabled());
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 1);
+  });
+
   await t.test('a denied retry cannot extend the first attempt window or allocate a new key on re-entry', async sub => {
     const page = await pageFor(sub, { viewport: { width: 320, height: 800 } }, 'unknown-then-auth');
     const input = page.getByRole('textbox', { name: 'リンク先URL' });

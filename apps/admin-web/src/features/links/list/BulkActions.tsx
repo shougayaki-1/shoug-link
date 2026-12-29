@@ -12,7 +12,7 @@ import { displayJapanTime, fromJapanTime, periodKnown } from '../editModel.ts';
 import { periodLabels, usePublicationPreviews } from '../PublicationPreview.tsx';
 import { readLinkReceipt } from '../link-receipt.ts';
 import { webMutation } from '../quick-create/internal.ts';
-import { canRetryMutation, confirmDiscardRetry } from '../retry-window.ts';
+import { confirmDiscardRetry, retryTime, withinRetryWindow, type RetryTime } from '../retry-window.ts';
 import { planChange, type Action } from './bulk-plan.ts';
 import { useClassificationChoices } from './useClassificationChoices.ts';
 import { linkName, type ListItem } from './model.ts';
@@ -80,7 +80,7 @@ function Batch({items,initial,dismiss,onCommitted}:{items:ListItem[];initial:Act
   const [phase,setPhase]=useState<'idle'|'running'|'stopping'|'expired'>('idle');
   const busy=phase==='running' || phase==='stopping';
   const running=useRef<{stop:boolean} | null>(null);
-  const started=useRef<number | null>(null);
+  const started=useRef<RetryTime | null>(null);
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true; return ()=>{mounted.current=false;};},[]);
   const uncertain=jobs?.some(job => job.unconfirmed);
@@ -132,14 +132,14 @@ function Batch({items,initial,dismiss,onCommitted}:{items:ListItem[];initial:Act
     });
     const task={stop:false};
     running.current=task;
-    started.current ??= Date.now();
+    started.current ??= retryTime();
     setPhase('running');
     setJobs(batch);
     let expired=false;
     try {
       for (const job of batch.filter(retryable)) {
         if (!mounted.current || task.stop) break;
-        if (!canRetryMutation(started.current,Date.now())) {
+        if (!withinRetryWindow(started.current)) {
           expired=true;
           break;
         }

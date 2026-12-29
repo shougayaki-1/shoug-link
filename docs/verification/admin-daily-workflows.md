@@ -66,3 +66,17 @@ Context7 は月間利用上限のため、この作業ではブラウザー、Re
 幅320・文字サイズ125%で30件の末尾までスクロールしてから処理し、2件目で応答を失った場合、未確認の行が画面内に戻った。Esc・背景タップでの破棄をキャンセルしても同じキーで再試行できた。再試行が競合になった場合は最初の結果を未確認として表示し、後続の行には送信しない。
 
 最終確認は `pnpm check` 320件、`pnpm --filter @shoug-link/admin-web test:browser` 64件、WebKit の一覧23件と署名付き個別操作1件、セーフエリア5件が成功した。確認したツリーはこの操作メニューと一括編集の差分だけを含む。
+
+### 公開期間と再試行の確認
+
+[作成後の公開状態](sl-007-created-detail.md#作成後の公開状態) と [個別・一括での期間変更](sl-011-publication-edit.md) を組み合わせた。クイック作成・個別の編集や複製・一括操作の再試行では、最初の操作時点から端末の日時と [ページ内の経過時間](https://developer.mozilla.org/en-US/docs/Web/API/Performance/now) の両方を確認する。片方でも逆行したり23時間以上になったりした時点で再送を止める。スリープ中に経過時間が進まない端末や時計合わせを考慮した予防策で、両方の時計が同時に遅れた場合の経過時間は保証できない。サーバーの保持時間は変更しない。
+
+端末の日時を固定し、作成応答の消失後に経過時間だけを23時間進めた。期限切れ後に時計と入力を戻しても、同じ操作には新しいキーを発行せず、送信回数は1回だった。一括停止の最初の応答を保留し、経過時間だけを同様に進めた場合、1件目の完了を表示し、2件目に送信しなかった。
+
+合成データの通常試験339件、Chromium 91件、WebKit 54件が成功。クイック作成で時計を固定する試験は Chromium のみで、一括操作の試験は両方で行った。
+
+```sh
+pnpm check
+pnpm --filter @shoug-link/admin-web test:browser
+SHOUG_WORKSPACE_BROWSER=webkit SHOUG_SAFE_AREA_BROWSER=webkit pnpm --filter @shoug-link/admin-web exec node --test test/primary-search.browser.mjs test/workspace.browser.mjs test/webkit-origin.webkit.mjs test/safe-area.browser.mjs test/publication-edit.browser.mjs
+```
