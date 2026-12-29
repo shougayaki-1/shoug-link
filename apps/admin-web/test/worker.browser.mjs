@@ -169,6 +169,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
       await row.waitFor();
       assert.ok(lostSlug);
       assert.ok((await row.innerText()).includes('short.test/'+lostSlug));
+      assert.equal(await page.getByRole('textbox',{name:'短縮URL',exact:true}).count(),0);
       assert.deepEqual(statuses,[read,...createAttempt]);
       await page.getByRole('button',{name:'同じ操作を再試行'}).click();
     }
@@ -582,17 +583,25 @@ test('isolated web build → signed session → SQLite → public redirect', asy
       await page.getByRole('button',{name:'結果を閉じる'}).click();
 
       const destination='https://'+format+'.test/item?q=1#part';
-      const input=format==='csv'?'destinationUrl,status\r\n'+destination+',active\r\nhttps://skip.test/,paused':
-        JSON.stringify([{destinationUrl:destination},{destinationUrl:'https://skip.test/',expiresAt:'2020-01-01T00:00:00.000Z'}]);
+      const title='資料 '+format;
+      const input=format==='csv'?'destinationUrl,status,title\r\n'+destination+',active,'+title+
+        '\r\nhttps://skip.test/,paused,停止\r\nhttps://ONE.test,active,既存':
+        JSON.stringify([{destinationUrl:destination,title},{destinationUrl:'https://skip.test/',expiresAt:'2020-01-01T00:00:00.000Z'},
+          {destinationUrl:'https://one.test/',title:'既存'}]);
       await page.getByLabel(/ファイルを開く/).setInputFiles({
         name:'synthetic.'+format,mimeType:'text/plain',buffer:Buffer.from(input),
       });
       await page.waitForFunction(()=>document.querySelector('input[type=file]')?.disabled===false);
       assert.equal(await page.getByLabel('入力形式').inputValue(),format);
+      await page.getByRole('checkbox',{name:'名前（title）も取り込む'}).check();
       await page.getByText('登録内容を確認',{exact:true}).click();
+      await button(page,'登録済みの転送先を確認').click();
+      await page.getByText(/照合完了・登録済みの1件を除外/).waitFor();
       await page.getByRole('button',{name:'1件を公開登録'}).click();
       await page.getByText(/処理が完了しました/).waitFor();
       assert.equal(db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(destination).n,1);
+      assert.equal(db.prepare('SELECT title FROM links WHERE destination_url=?').get(destination).title,title);
+      assert.equal(db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get('https://one.test/').n,1);
     }
     assert.equal(count(),prior+4);
     // The sort persistence check reloaded without classification filters.
@@ -710,6 +719,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const importedCount=()=>db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(imported).n;
     assert.equal(importedCount(),1);
     await button(dialog, '閉じる').click();
+    const importedSlug=db.prepare('SELECT normalized_slug FROM public_urls JOIN links ON links.id=public_urls.link_id WHERE is_primary=1 AND destination_url=?').get(imported).normalized_slug;
+    await page.getByRole('listitem').filter({hasText:'short.test/'+importedSlug}).waitFor();
     // A successful single create must not clear the pending import.
     await page.getByRole('textbox',{name:'リンク先URL'}).fill('https://single.test/ok');
     await button(page, '作成オプション').click();
