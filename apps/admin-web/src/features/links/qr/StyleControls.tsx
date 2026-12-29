@@ -46,7 +46,7 @@ export function StyleControls({ style, ecc, change, canSave, children }: {
     <Box component="details" sx={{ fontSize:'0.875rem', borderTop:1, borderColor:'divider',
       '& summary':{ cursor:'pointer', py:1.5, minHeight:48 } }}>
       <summary>この端末のスタイル</summary>
-      <Typography variant="body2" color="text.secondary">色・背景・サイズ・余白・誤り訂正を1件保存します。URLとロゴは保存しません。</Typography>
+      <Typography variant="body2" color="text.secondary">色・背景・サイズ・余白・誤り訂正を1件保存します。URL・ラベルの表示設定・ロゴは保存しません。</Typography>
       {saved && <Typography variant="body2" sx={{ mt:1 }}>
         保存済み　{inks[saved.ink]}／{papers[saved.paper]}・{saved.pixels} px・余白{saved.border}・訂正{saved.ecc}
       </Typography>}
