@@ -33,4 +33,18 @@ require(set(data["actions"]) == {
     "CopyShortLink", "CreateShortLink", "FindLinks", "GenerateQR", "GetShortLink", "OpenLinkManager"
 }, "Unexpected App Intents")
 require(all(entry["isAuthPolExplicit"] for entry in data["actions"].values()), "Missing explicit authentication policy")
+create = {p["name"]: p["isOptional"] for p in data["actions"]["CreateShortLink"]["parameters"]}
+require(create == {"destination": False, "slug": True, "linkName": True}, "Unexpected creation parameters")
+find = {p["name"]: p for p in data["actions"]["FindLinks"]["parameters"]}
+require(set(find) == {"search", "favorites", "matchShortURL"} and find["search"]["isOptional"], "Unexpected search parameters")
+for name in ("favorites", "matchShortURL"):
+    require(find[name]["typeSpecificMetadata"] == [
+        "LNValueTypeSpecificMetadataKeyDefaultValue", {"int": {"wrapper": 0}}
+    ], f"{name} must be off by default")
+require(find["matchShortURL"]["valueType"] == find["favorites"]["valueType"], "Expected a Boolean search option")
+require(find["matchShortURL"]["title"]["key"] == "主URLの完全一致", "Missing explicit primary URL option")
+require(set(data["entities"]) == {"SavedLink"} and not data["entities"]["SavedLink"]["properties"],
+        "Unexpected public entity properties")
+result = data["actions"]["FindLinks"]["outputType"]["array"]["wrapper"]["memberValueType"]
+require(result["entity"]["wrapper"]["typeName"] == "SavedLink", "Search must return saved links")
 print("Unsigned default build checked. OAuth disabled, 1 Share Extension, 6 App Intents.")

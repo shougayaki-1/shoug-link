@@ -26,7 +26,7 @@ final class SelectionService: NSObject {
             return
         }
         guard receive(input) else {
-            error?.pointee = "先に shoug-link の確認画面を完了してください。"
+            error?.pointee = "新しい選択は受け取っていません。先に shoug-link の確認画面を完了してください。"
             return
         }
     }

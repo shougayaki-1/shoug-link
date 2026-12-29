@@ -6,40 +6,49 @@ struct SharePanel: View {
     let receive: @MainActor () async -> URL?
     let copy: (URL) -> Void
     let finish: () -> Void
-    @State private var initial: URL?
+    @State private var form: CreationForm?
     @State private var message = ""
-    @State private var sending = false
+    @State private var confirmClose = false
 
     var body: some View {
         NavigationStack {
             Group {
                 if !message.isEmpty {
                     ContentUnavailableView("短縮できません", systemImage: "lock.shield", description: Text(message))
-                } else if let initial, let client {
-                    ComposeView(client: client, initialURL: initial, sharing: true, copy: copy,
-                                sending: { sending = $0 })
+                } else if let form, let client {
+                    ComposeView(client: client, form: form, sharing: true, copy: copy)
                 } else {
                     ProgressView("共有されたリンクを確認中")
                 }
             }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完了", action: finish).disabled(sending).accessibilityIdentifier("finishShare")
+                    Button("完了") {
+                        if form?.hasUnconfirmed == true { confirmClose = true }
+                        else { finish() }
+                    }.disabled(form?.sending == true).accessibilityIdentifier("finishShare")
                 }
             }
         }
-        .interactiveDismissDisabled(sending)
+        .interactiveDismissDisabled(form?.sending == true || form?.hasUnconfirmed == true)
+        .alert("作成結果が未確認です", isPresented: $confirmClose) {
+            Button("確認に戻る", role: .cancel) {}
+            Button("再試行を破棄して閉じる", role: .destructive, action: finish)
+        } message: {
+            Text("閉じると同じ操作として再試行できません。次の作成前に本体の一覧を確認してください。")
+        }
         .task {
             guard let client else { message = LinkError.unconfigured.localizedDescription; return }
             guard (try? await client.connection()) == .connected else {
                 message = "shoug-link 本体で接続を確認し、もう一度共有してください。"
                 return
             }
-            guard let value = await receive(), CreateLink.webURL(value.absoluteString) != nil else {
+            guard form == nil else { return }
+            guard let value = await receive(), let input = try? CreateLink(destination: value.absoluteString) else {
                 message = "HTTP または HTTPS のリンクを1件共有してください。"
                 return
             }
-            initial = value
+            form = CreationForm(input)
         }
     }
 }
