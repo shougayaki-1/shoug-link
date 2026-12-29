@@ -490,7 +490,8 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
       assert.doesNotMatch(readFileSync(new URL(script, assetRoot), 'utf8'), /quickCreateFixture|short\.test\/(?:test-id|abc123)|合成テスト専用/);
     }
     const built = await preview({ root, preview: { host: '127.0.0.1', port: 0, strictPort: true } });
-    sub.after(() => new Promise((resolve, reject) => built.httpServer.close(error => error ? reject(error) : resolve())));
+    // Vite also closes unfinished sockets that can outlive the preview page.
+    sub.after(() => built.close());
     const addr = built.httpServer.address();
     assert.equal(addr.address, '127.0.0.1');
     const page = await pageFor(sub, {}, '', '/', 'http://127.0.0.1:' + addr.port);
