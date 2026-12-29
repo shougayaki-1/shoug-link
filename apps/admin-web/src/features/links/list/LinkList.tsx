@@ -222,7 +222,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   });
   return <div className={'sl-shell' + (current ? ' has-detail' : '')}>
     <Header inert={detail.modal} importLinks={importLinks} commands={commands.show}>
-      <Search ref={search} suspended={commands.open || detail.modal} value={filters.q ?? ''} onEditing={setEditingSearch} search={(value, replace, cancel) =>
+      <Search ref={search} suspended={commands.open || detail.modal || panel === 'export' || !!batch} value={filters.q ?? ''} onEditing={setEditingSearch} search={(value, replace, cancel) =>
         apply({ ...filters, q: value || undefined }, replace, cancel)} />
     </Header>
     <Navigation inert={detail.modal} filters={filters} catalog={catalog} change={apply}
@@ -232,7 +232,8 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
         <h1 ref={heading} tabIndex={-1} title={scope}>{scope}</h1>
         {!!page?.items.length && <>
           {!selection && <IconButton icon="select" label="複数選択" onClick={() => select([])} />}
-          <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" onClick={() => setPanel('export')} />
+          <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" disabled={editingSearch}
+            onClick={() => setPanel('export')} />
         </>}
       </div>
       {create(openCreated, !!page, publication)}

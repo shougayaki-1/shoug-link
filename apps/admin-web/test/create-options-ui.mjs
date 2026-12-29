@@ -83,6 +83,15 @@ export function createOptionTests(workspace, fixture) {
       assert.ok(await button(create, action).isDisabled());
       await create.getByLabel('リンク先URL').press('Enter');
       assert.equal(attempts.length, name === 'original.test' ? 0 : 1);
+      if (name === 'updated.test') {
+        await create.getByLabel('リンク先URL').fill('https://draft.test/other');
+        await button(create, '未確認の入力（1件）').click();
+        await button(page.getByRole('dialog', {name:'作成を再開'}), '入力に戻す').click();
+        assert.equal(await create.getByLabel('リンク先URL').inputValue(), destinationUrl);
+        assert.ok(await button(create, action).isDisabled());
+        await create.getByLabel('リンク先URL').press('Enter');
+        assert.equal(attempts.length, 1);
+      }
       await open();
       await choose();
       if (name === 'original.test') {

@@ -406,6 +406,33 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     assert.deepEqual(calls[0], calls[2]);
   });
 
+  await t.test('a parked draft is cleared if typed again and a recovered expired intent never submits', async sub => {
+    const page = await pageFor(sub, {}, 'unknown');
+    const input = page.getByRole('textbox', { name:'リンク先URL' });
+    const other = 'https://target.test/draft';
+    const start = Date.now();
+    await page.clock.setFixedTime(start);
+    await input.fill(destination);
+    await input.press('Enter');
+    await button(page, '同じ操作を再試行').waitFor();
+    const choose = button(page, '未確認の入力（1件）');
+    await input.fill(other);
+    await choose.click();
+    await button(page, '入力に戻す').click();
+    await button(page, '書きかけの入力を確認').waitFor();
+    await input.fill(other);
+    await input.press('Enter');
+    await button(page, 'URLをコピー').waitFor();
+    await choose.click();
+    assert.equal(await page.getByRole('combobox', { name:'入力を選択' }).count(), 0);
+    await page.clock.setFixedTime(start + 23 * 3600_000);
+    await button(page, '入力に戻す').click();
+    await page.getByText(/再試行期限を過ぎました/).waitFor();
+    assert.equal(await input.inputValue(), destination);
+    await input.press('Enter');
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 2);
+  });
+
   await t.test('monotonic expiry blocks an uncertain creation even when the wall clock stands still', async sub => {
     const page = await pageFor(sub, { viewport: { width: 320, height: 800 } }, 'unknown');
     const input = page.getByRole('textbox', { name: 'リンク先URL' });

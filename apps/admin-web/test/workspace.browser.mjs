@@ -357,6 +357,83 @@ test('a revision conflict on another action must never rebase the active draft o
 
 createOptionTests(workspace, fixture);
 
+for (const width of [320, 1280]) test('resume one of two uncertain creations without replacing an unsent draft at ' + width, async t => {
+  const { page } = await workspace(t, width, 640);
+  const create = page.getByRole('region', { name:'リンクを短縮' });
+  const input = create.getByLabel('リンク先URL', { exact:true });
+  const calls = [];
+  const saved = new Map();
+  const destinationUrl = 'https://target.test/doc?item=7#notes';
+  const unfinished = 'https://draft.test/working?item=';
+  await page.route('**/internal/api/links', async route => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.fallback();
+    const key = req.headers()['idempotency-key'];
+    const body = req.postDataJSON();
+    calls.push({key, body});
+    if (!saved.has(key)) {
+      saved.set(key, { ...body, index:100 + saved.size });
+      return route.fulfill({ status:503 });
+    }
+    const { index, slug, destinationUrl } = saved.get(key);
+    return route.fulfill({ status:201, headers:{ etag:etag(id(index),1) }, json:{
+      id:id(index), revision:1, slug, shortUrl:'https://s.example.test/' + slug, destinationUrl,
+      status:'active', createdAt:'2026-01-01T00:00:00.000Z',
+    } });
+  });
+  await input.fill(destinationUrl);
+  for (const [title, slug] of [['毎週の配布用', 'weekly'], ['記録用', 'archive']]) {
+    await button(create, '作成オプション').click();
+    await sheet(page).getByLabel('名前', { exact:true }).fill(title);
+    await sheet(page).getByLabel('短縮名', { exact:true }).fill(slug);
+    await button(sheet(page), '適用').click();
+    await button(create, '短縮する').click();
+    await create.getByText(/結果を確認できません/).waitFor();
+  }
+  assert.ok(calls[0].key && calls[1].key && calls[0].key !== calls[1].key);
+  await input.fill(unfinished);
+  const resume = button(create, '未確認の入力（2件）');
+  await resume.click();
+  const picker = sheet(page).getByRole('combobox', { name:'入力を選択' });
+  await sheet(page).getByText('記録用', { exact:true }).waitFor();
+  await picker.selectOption('1');
+  await sheet(page).getByText('毎週の配布用', { exact:true }).waitFor();
+  assert.equal(await sheet(page).getByLabel('リンク先URL', { exact:true }).inputValue(), destinationUrl);
+  assert.ok(await noOverflow(sheet(page)));
+  await page.keyboard.press('Escape');
+  await sheet(page).waitFor({state:'hidden'});
+  assert.equal(await input.inputValue(), unfinished);
+  await resume.click();
+  await picker.selectOption('1');
+  await button(sheet(page), '入力に戻す').click();
+  await sheet(page).waitFor({state:'hidden'});
+  await frame(page);
+  assert.ok(await focused(input));
+  assert.equal(await input.inputValue(), destinationUrl);
+  assert.equal(calls.length, 2);
+  await button(create, '同じ操作を再試行').click();
+  const output = create.getByLabel('短縮URL', { exact:true });
+  await output.waitFor();
+  assert.equal(await output.inputValue(), 'https://s.example.test/weekly');
+  assert.deepEqual(calls[2], calls[0]);
+  await button(create, '未確認の入力（1件）').click();
+  await button(sheet(page), '入力に戻す').click();
+  assert.equal(calls.length, 3);
+  await button(create, '同じ操作を再試行').click();
+  await output.waitFor();
+  assert.equal(await output.inputValue(), 'https://s.example.test/archive');
+  assert.deepEqual(calls[3], calls[1]);
+  await button(create, '書きかけの入力を確認').click();
+  await button(sheet(page), '入力に戻す').click();
+  assert.equal(await input.inputValue(), unfinished);
+  assert.equal(await button(create, '短縮する').count(), 1);
+  assert.equal(calls.length, 4);
+  assert.equal(saved.size, 2);
+  const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state]));
+  assert.doesNotMatch(stored, /target\.test|draft\.test|weekly|archive|毎週の配布用/);
+  for (const key of saved.keys()) assert.equal(stored.includes(key), false);
+});
+
 async function issueReceipt(page, items, ambiguous = false) {
   const created = { ...fixture(99), slug: 'new123', shortUrl: 'https://s.example.test/new123', title: '' };
   const { id, slug, shortUrl, destinationUrl, revision, status, createdAt } = created;
@@ -482,15 +559,21 @@ test('pending, invalid and composing search drafts cannot activate actions for t
   await search(page).press('Enter');
   const exact=button(page,'短縮URLで探す');
   await exact.waitFor();
+  const download=button(page,'エクスポート');
+  await download.waitFor();
+  assert.ok(await download.isEnabled());
   const oversized=other+'x'.repeat(327);
   await search(page).fill(oversized);
   await page.getByRole('alert').waitFor();
   assert.ok(await exact.isDisabled());
+  assert.ok(await download.isDisabled());
   assert.equal(await search(page).inputValue(),oversized);
   await search(page).fill(other);
   await search(page).dispatchEvent('compositionstart');
   assert.ok(await exact.isDisabled());
+  assert.ok(await download.isDisabled());
   await search(page).dispatchEvent('compositionend');
+  assert.ok(await download.isEnabled());
   await exact.click();
   const trash=button(page,'ごみ箱で探す');
   await trash.waitFor();

@@ -2,6 +2,7 @@ import { markCreateReview } from './review.ts';
 import { PasswordField, takePassword } from '../password/PasswordField.tsx';
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from 'react';
 import { defaults, CreateOptions, type UnavailableSetting } from './CreateOptions.tsx';
+import { ResumeCreation, type CreationDraft } from './ResumeCreation.tsx';
 import { CreatedDetailButton } from './CreatedDetailButton.tsx';
 import type { OpenCreated } from './created-detail.ts';
 import type { CreatedPublication } from './useCreatedPublication.ts';
@@ -15,7 +16,11 @@ import { createdReceipt, createErrors, createIntentKey, parseDestination, reques
   type CreatedLink, type CreateInput, type CreateLink } from './model.ts';
 
 const MAX_PENDING_ATTEMPTS = 20;
-type PendingAttempt = Readonly<{ input: CreateInput; firstAttemptAt: RetryTime }> | 'expired';
+type PendingAttempt = Readonly<{ input: CreateInput; firstAttemptAt: RetryTime; draft: CreationDraft }> | 'expired';
+
+function draftKey(draft: CreationDraft) {
+  return createIntentKey(parseDestination(draft.value), draft.options, draft.options.protect);
+}
 
 type Props = {
   onCreated: () => void;
@@ -54,6 +59,8 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
   const [options, setOptions] = useState(defaults);
   const [unavailable, setUnavailable] = useState<UnavailableSetting>();
   const [configuring, setConfiguring] = useState(false);
+  const [resuming, setResuming] = useState(false);
+  const [parked, setParked] = useState<CreationDraft>();
   const [qr, setQr] = useState(false);
   const { title, slug, description, folderId, folderName, tagIds, domain, oneUse, protect } = options;
   const additional = !!(description || folderId || tagIds?.length || domain);
@@ -90,7 +97,11 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
 
   const form = useRef<HTMLFormElement>(null);
   const focusCopy = useRef(false);
-  const hasDraft = Boolean(value || title || slug || additional || protect || oneUse || pending.current.size);
+  const unsent = !attempt && !!(value || title || slug || additional || protect || oneUse);
+  const hasDraft = Boolean(unsent || parked || pending.current.size);
+  const recoverable = [...pending.current.values()].flatMap(entry =>
+    entry !== 'expired' && entry !== attempt ? [entry.draft] : []).reverse();
+  const choices = parked ? [...recoverable, parked] : recoverable;
   useEffect(() => {
     if (!hasDraft) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -101,22 +112,55 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
     if (state.kind === 'success' && focusCopy.current) copyButton.current?.focus();
   }, [state.kind]);
 
-  function startAnother() {
-    if (copying.current) return;
+  function showInput(draft: CreationDraft) {
+    if (passwordInput.current) passwordInput.current.value = '';
+    setResuming(false);
     publication?.track();
-    setUnavailable(undefined);
+    setUnavailable(draft.unavailable);
     setCopyState('idle');
-    setValue('');
-    setOptions(defaults);
+    setValue(draft.value);
+    setOptions(draft.options);
     setInvalidPassword(false);
     setFieldError('');
     setState({ kind: 'idle' });
     requestAnimationFrame(() => input.current?.focus());
   }
 
+  function startAnother() {
+    if (!copying.current) showInput({ value:'', options:defaults });
+  }
+
+  function restore(draft: CreationDraft) {
+    if (submitting.current || copying.current) return;
+    const key = draftKey(draft);
+    const entry = pending.current.get(key);
+    if (entry && entry !== 'expired' && !withinRetryWindow(entry.firstAttemptAt)) {
+      pending.current.set(key, 'expired');
+    }
+    if (!parked || draft === parked) setParked(unsent ? { value, options, unavailable } : undefined);
+    showInput(draft);
+  }
+
+  function dismissOptions(reason?: UnavailableSetting) {
+    if (reason) setUnavailable(current => current === 'renamedDomain' ? current : reason);
+    if (reason === 'renamedDomain' && domain) {
+      // Returning to another draft for this hostname must not undo the
+      // requirement to choose the renamed domain again.
+      const usesOldHost = (draft: CreationDraft) =>
+        draft.options.domain?.id === domain.id && draft.options.domain.hostname === domain.hostname;
+      if (parked && usesOldHost(parked)) setParked({ ...parked, unavailable:reason });
+      for (const [key, entry] of pending.current) {
+        if (entry !== 'expired' && usesOldHost(entry.draft)) {
+          pending.current.set(key, { ...entry, draft:{ ...entry.draft, unavailable:reason } });
+        }
+      }
+    }
+    setConfiguring(false);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!createLink || !navigator.onLine || requiresRead || needsReview || submitting.current || state.kind === 'success') return;
+    if (!createLink || !navigator.onLine || requiresRead || needsReview || resuming || submitting.current || state.kind === 'success') return;
     const destinationUrl = parsedDestination;
     if (!destinationUrl) {
       setFieldError(value.trim().length > 4096 ? 'リンク先URLは4096文字以内で入力してください。'
@@ -147,7 +191,14 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
     setState({ kind: 'submitting' });
     try {
       const intent = requestIntent(destinationUrl, prior?.input ?? null, () => crypto.randomUUID(), options);
-      if (!prior) pending.current.set(intentKey, { input: intent, firstAttemptAt: now });
+      const firstAttemptAt = prior?.firstAttemptAt ?? now;
+      if (parked && draftKey(parked) === intentKey) {
+        // The same draft may have been retyped while a different result was open.
+        setParked(undefined);
+      }
+      pending.current.set(intentKey, {
+        input:intent, firstAttemptAt, draft:{ value:destinationUrl, options, submittedAt:firstAttemptAt.epoch },
+      });
       markCreateReview(true);
       const result = await createLink(password === null ? { ...intent } : { ...intent, password });
       if (result.kind === 'created') {
@@ -255,10 +306,14 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
         オフラインです。接続が戻ったら、短縮するボタンを押してください。自動送信はしません。
       </Alert>}
     </form>
-    {configuring && <CreateOptions value={options} canRead={canRead} close={reason => {
-      if (reason) setUnavailable(current => current === 'renamedDomain' ? current : reason);
-      setConfiguring(false);
-    }} apply={next => {
+    {createLink && !!choices.length && !busy && <>
+      <Button aria-haspopup="dialog" disabled={copyState === 'copying'} onClick={() => setResuming(true)}>
+        {recoverable.length ? (attempt ? 'ほかの未確認の入力' : '未確認の入力') + '（' + recoverable.length + '件）' : '書きかけの入力を確認'}
+      </Button>
+      {resuming && <ResumeCreation choices={choices} unsent={unsent} clearsPassword={protect}
+        close={() => setResuming(false)} restore={restore} />}
+    </>}
+    {configuring && <CreateOptions value={options} canRead={canRead} close={dismissOptions} apply={next => {
       setUnavailable(undefined);
       setConfiguring(false);
       setOptions(next);
