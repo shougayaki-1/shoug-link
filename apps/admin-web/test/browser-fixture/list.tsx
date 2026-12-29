@@ -8,6 +8,8 @@ const initial: ListItem = {
 };
 
 export const listFixture = { queries, created: false, finish: () => {} };
+const id = '019c181a-0000-7000-8000-000000000099';
+export const receipt = { id, revision: 1, etag: '"sl-' + id + '-v1"', slug: 'abc123', shortUrl: 'https://short.test/abc123' };
 export const listLinks: ListLinks = async query => {
   queries.push(query);
   if (query.q === '失敗' && queries.filter(item => item.q === query.q).length === 1) {
@@ -20,8 +22,8 @@ export const listLinks: ListLinks = async query => {
     items: [{ ...item, title: '次のリンク', shortUrl: 'https://short.test/two', id: 'two' }],
     nextCursor: null,
   };
-  if (listFixture.created && !query.q && !query.status) return {
-    items: [{ ...initial, title: '新しいリンク', shortUrl: 'https://short.test/test-id', id: 'new' }, item],
+  if (listFixture.created && (!query.q || query.q === receipt.slug) && !query.status) return {
+    items: [{ ...initial, ...receipt, title: '新しいリンク' }, item],
     nextCursor: null,
   };
   return { items: [item], nextCursor: 'synthetic-cursor' };

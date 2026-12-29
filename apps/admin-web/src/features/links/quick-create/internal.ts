@@ -1,4 +1,5 @@
-import { parseShortUrl, type CreateLink } from './model.ts';
+import { link } from '@shoug-link/admin-contract/links';
+import { createdReceipt, type CreateLink } from './model.ts';
 
 const options = {
   credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
@@ -54,14 +55,18 @@ export const internalCreate: CreateLink = async ({destinationUrl,idempotencyKey,
   if (!sent) return response.status === 401 || response.status === 403
     ? {kind:'rejected',reason:'auth'} : {kind:'unknown'};
   if (response.status === 201 && json(response)) {
-    const link = await response.json();
-    const shortUrl = parseShortUrl(link.shortUrl);
-    const expectedLimit=oneUse ? link.usageLimit?.maxCount===1 && link.usageLimit.requiresConfirmation===true
-      : link.usageLimit===undefined;
-    const expectedProtection = password === undefined ? link.passwordProtected === undefined : link.passwordProtected === true;
-    if ((!slug || slug === link.slug) && expectedLimit && expectedProtection && link.password === undefined && shortUrl && link.revision === 1 && link.status === 'active' &&
-        new URL(shortUrl).pathname === '/'+link.slug &&
-        new URL(destinationUrl).href === link.destinationUrl) return {kind:'created',shortUrl};
+    const body = await response.json().catch(() => null);
+    const parsed = link.safeParse(body);
+    if (!parsed.success) return { kind: 'unknown' };
+    const item = parsed.data;
+    const location = response.headers.get('location');
+    if (location !== null && location !== '/internal/api/links/' + item.id) return { kind: 'unknown' };
+    const receipt = createdReceipt({ ...item, etag: response.headers.get('etag') ?? '' }, slug);
+    const expectedLimit = oneUse ? item.usageLimit?.maxCount === 1 && item.usageLimit.requiresConfirmation
+      : item.usageLimit === undefined;
+    if (receipt && body.shortUrl === receipt.shortUrl && body.destinationUrl === new URL(destinationUrl).href &&
+        expectedLimit && item.passwordProtected === (password === undefined ? undefined : true) &&
+        !item.folderId && !item.tagIds?.length && item.status === 'active') return { kind: 'created', ...receipt };
   }
   // Access may expire after commit. Preserve the original key for ambiguous retries.
   if (response.status === 422) return {kind:'rejected',reason:'invalid'};

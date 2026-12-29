@@ -8,14 +8,20 @@ import useMediaQuery from '@mui/material/useMediaQuery';
 import type { ListItem } from './model.ts';
 
 type Leave = { proceed: () => void; cancel?: () => void };
+type Entry = { target: HTMLElement; source: 'row' | 'created'; revision: number };
 export type EditGuard = { dirty: boolean; busy: boolean };
 
 export function useDetail(restoreFilters: () => void) {
   const [item, setItem] = useState<ListItem>();
+  const [entry, setEntry] = useState<Entry>();
+  const fromCreation = entry?.source === 'created';
+  // Favorite edits can advance the revision while a form is dirty. Reset
+  // fields only on an explicit open, never on an in-place favorite change.
+  const editorKey = item && item.id + '-' + entry?.revision;
   const [leave, setLeave] = useState<Leave>();
   const guard = useRef<EditGuard>({ dirty: false, busy: false });
-  const opener = useRef<HTMLElement | null>(null);
   const closing = useRef(false);
+  const returnFocus = useRef<(() => void) | undefined>(undefined);
   const pane = useRef<HTMLElement>(null);
   const overlay = useMediaQuery('(max-width: 1099px)');
   const modal = !!item && overlay;
@@ -26,29 +32,34 @@ export function useDetail(restoreFilters: () => void) {
     else proceed();
   }
 
-  function open(next: ListItem, target: HTMLElement) {
-    if (next.id === item?.id) { pane.current?.focus({ preventScroll: true }); return; }
+  function open(next: ListItem, target: HTMLElement, source: Entry['source'] = 'row') {
+    if (next.id === item?.id && (source === 'row' || next.revision <= item.revision || guard.current.dirty || guard.current.busy)) {
+      setEntry(previous => previous && { ...previous, target, source });
+      pane.current?.focus({ preventScroll: true });
+      return;
+    }
     guardLeave(() => {
       // Only store a marker. No URL, link ID or editor fields go into history.
       if (!item) history.pushState({ shougDetail: true }, '', location.href);
-      opener.current = target;
+      setEntry({ target, source, revision: next.revision });
       setItem(next);
     });
   }
 
   function clear(restoreFocus: boolean) {
     setItem(undefined);
+    setEntry(undefined);
     guard.current = { dirty: false, busy: false };
-    const target = opener.current;
+    const target = entry?.target;
     const fallback = target?.classList.contains('sl-row-main') ? '.sl-row-main' : '[aria-haspopup="dialog"]';
-    opener.current = null;
-    if (restoreFocus) requestAnimationFrame(() => {
+    returnFocus.current = !restoreFocus ? undefined : () => {
       if (target?.isConnected && !target.closest('[inert]')) target.focus({ preventScroll: true });
+      else if (fromCreation) document.getElementById('quick-destination')?.focus({ preventScroll: true });
       else {
         const row = document.getElementById('row-' + item?.id);
         (row?.querySelector<HTMLElement>(fallback) ?? document.querySelector<HTMLElement>('.sl-work-heading h1'))?.focus({ preventScroll: true });
       }
-    });
+    };
   }
 
   function close(restoreFocus = true) {
@@ -68,11 +79,16 @@ export function useDetail(restoreFilters: () => void) {
   }
 
   useLayoutEffect(() => {
-    if (item) {
-      pane.current?.scrollTo(0, 0);
-      pane.current?.focus({ preventScroll: true });
-    }
-  }, [item?.id]);
+    if (editorKey) pane.current?.scrollTo(0, 0);
+  }, [editorKey]);
+  useEffect(() => {
+    // A frame scheduled during a save can run before React removes inert.
+    // Restore focus after the editor and any discard dialog have unmounted.
+    const restore = returnFocus.current;
+    returnFocus.current = undefined;
+    if (editorKey) pane.current?.focus({ preventScroll: true });
+    else restore?.();
+  }, [editorKey]);
 
   useEffect(() => {
     function back() {
@@ -137,5 +153,5 @@ export function useDetail(restoreFilters: () => void) {
     </DialogActions>
   </Dialog>;
 
-  return { item, setItem, guard, modal, pane, open, close, trapTab, navigate, confirmation, guardLeave };
+  return { item, setItem, editorKey, fromCreation, guard, modal, pane, open, close, trapTab, navigate, confirmation, guardLeave };
 }

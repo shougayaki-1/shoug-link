@@ -1,11 +1,22 @@
-// This is a UI adapter contract, not an HTTP wire schema. Production must
-// supply a verified same-origin Admin adapter after SL-006 is implemented.
+import { isPublicShortUrl, linkId } from '@shoug-link/admin-contract/links';
+
 export type CreateInput = Readonly<{ destinationUrl: string; idempotencyKey: string; oneUse?: true; title?: string; slug?: string }>;
+
+// Keep only the identity needed to find the new link. The destination,
+// password and other submitted fields have no place in a success receipt.
+export type CreatedLink = Readonly<{ id: string; revision: number; etag: string; shortUrl: string; slug: string }>;
+
+export function createdReceipt({ id, revision, etag, shortUrl, slug }: CreatedLink, requestedSlug?: string): CreatedLink | null {
+  if (!linkId.safeParse(id).success || revision !== 1 || etag !== '"sl-' + id + '-v1"' ||
+      typeof slug !== 'string' || typeof shortUrl !== 'string' || !isPublicShortUrl({ shortUrl, slug }) ||
+      (requestedSlug ? slug !== requestedSlug : !/^[a-z0-9]{6}$/.test(slug))) return null;
+  return { id, revision, etag, shortUrl, slug };
+}
 
 // A rejected response describes this call. It cannot settle an earlier
 // ambiguous attempt unless the adapter returns its confirmed created result.
 export type CreateOutcome =
-  | { kind: 'created'; shortUrl: string }
+  | ({ kind: 'created' } & CreatedLink)
   | { kind: 'rejected'; reason: 'auth' | 'forbidden' | 'invalid' | 'conflict' | 'slug' | 'rate' }
   | { kind: 'unknown' };
 

@@ -33,6 +33,11 @@ export function useLinkPage(listLinks: ListLinks, generation: number) {
       setRequest({ filters, cursors: [], generation, exact:keepExact }),
     moreMatches: () => setRequest({ ...request, after:result?.page?.searchAfter }),
     changePage: (cursors: string[]) => setRequest({ ...request, cursors }),
+    // A star does not move a matching link in creation order. Don't discard
+    // the continuation the user followed to find it when changing that flag.
+    reloadAfterFavorite: () => setRequest(previous => ({ ...previous,
+      after:previous.filters.sort==='updated' || previous.filters.favorite ? undefined : previous.after,
+    })),
     reload: () => setRequest(previous => ({ ...previous, after:result?.failure ? previous.after : undefined })),
   };
 }

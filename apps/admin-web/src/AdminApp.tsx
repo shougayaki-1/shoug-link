@@ -12,6 +12,7 @@ import { LinkList } from './features/links/list/LinkList.tsx';
 import type { ListLinks } from './features/links/list/model.ts';
 import { TextImport } from './features/links/TextImport.tsx';
 import { QuickCreate } from './features/links/quick-create/QuickCreate.tsx';
+import type { OpenCreated } from './features/links/quick-create/created-detail.ts';
 import type { CreateLink } from './features/links/quick-create/model.ts';
 import { markCreateReview, needsCreateReview } from './features/links/quick-create/review.ts';
 import styles from './ui/admin.css?inline';
@@ -33,7 +34,7 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
   const refresh = () => setGeneration(value => value + 1);
   const importLinks = createLink && !review ? () => setImporting(true) : undefined;
 
-  const create = review && createLink ? <Alert severity="warning">
+  const create = (openCreated?: OpenCreated) => review && createLink ? <Alert severity="warning">
     <strong>前回の作成結果を確認してください</strong>
     <div>短縮URLが発行済みの可能性があります。重複を防ぐため、一覧で登録状況を確認してください。</div>
     <Button onClick={() => {
@@ -41,13 +42,14 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
       markCreateReview(false, 'import');
       setReview(false);
     }}>一覧を確認しました</Button>
-  </Alert> : <QuickCreate destination={destination} createLink={createLink} writeClipboard={writeClipboard} onCreated={refresh} />;
+  </Alert> : <QuickCreate destination={destination} createLink={createLink} writeClipboard={writeClipboard}
+    onCreated={refresh} openCreated={openCreated} />;
 
   return <>
     {listLinks ? <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard}
       destination={createLink && !review ? destination : undefined} create={create} importLinks={importLinks} /> : <>
       <Header importLinks={importLinks} />
-      <Container component="main" maxWidth="md" className="sl-standalone"><h1>リンクを短縮</h1>{create}</Container>
+      <Container component="main" maxWidth="md" className="sl-standalone"><h1>リンクを短縮</h1>{create()}</Container>
     </>}
     {createLink && !review && importing !== undefined && <Panel title="インポート" open={importing} close={() => setImporting(false)} keepMounted>
       <TextImport createLink={createLink} onChange={refresh} />

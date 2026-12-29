@@ -186,6 +186,13 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await page.getByText(/短縮URLとの一致を確認/).waitFor();
     assert.ok(await page.getByRole('button',{name:'PNGで保存'}).isEnabled());
     await button(page.getByRole('dialog',{name:'QRコード'}),'閉じる').click();
+    const openCreated = button(page, '詳細を開く');
+    await openCreated.click();
+    await pane(page).getByText(short, {exact:true}).waitFor();
+    assert.equal(await pane(page).getByRole('textbox',{name:'リンク先URL'}).inputValue(),destination);
+    await closeLink(page);
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '詳細を開く');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM links').get().n,1);
     for (const method of ['GET','HEAD']) {
       const response = await redirect.fetch(new Request(short+'?drop=1',{method}),{CORE_DB:binding});
       assert.equal(response.status,302);

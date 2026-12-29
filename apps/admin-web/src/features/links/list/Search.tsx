@@ -7,10 +7,11 @@ type Props = {
   ref: Ref<SearchDraft>;
   suspended: boolean;
   value: string;
+  onEditing: (editing:boolean) => void;
   search: (value: string, replace: boolean, cancel: () => void) => void;
 };
 
-export function Search({ value, search, ref, suspended }: Props) {
+export function Search({ value, search, ref, suspended, onEditing }: Props) {
   const [draft, setDraft] = useState(value);
   const input = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
@@ -33,6 +34,9 @@ export function Search({ value, search, ref, suspended }: Props) {
     setDraft(value);
     setPending(undefined);
   }, [value]);
+  useLayoutEffect(() => {
+    onEditing(composing.current || invalid || draft.trim() !== value);
+  }, [draft, value, invalid, onEditing]);
   useLayoutEffect(() => {
     if (suspended || pending === undefined) return;
     const timer = window.setTimeout(() => submit(pending), 240);
@@ -64,8 +68,13 @@ export function Search({ value, search, ref, suspended }: Props) {
       value={draft} aria-invalid={invalid} autoComplete="off" spellCheck={false}
       onFocus={() => { lastSearchEntry.current = null; }}
       onChange={event => update(event.target.value)}
-      onCompositionStart={() => { composing.current = true; setPending(undefined); }}
-      onCompositionEnd={event => { composing.current = false; update(event.currentTarget.value); }}
+      onCompositionStart={() => { composing.current = true; setPending(undefined); onEditing(true); }}
+      onCompositionEnd={event => {
+        composing.current = false;
+        const text = event.currentTarget.value;
+        onEditing(!validSearch(text) || text.trim() !== value);
+        update(text);
+      }}
       onKeyDown={event => {
         if (event.key === 'Enter' && (event.nativeEvent.isComposing || composing.current)) event.preventDefault();
       }} />

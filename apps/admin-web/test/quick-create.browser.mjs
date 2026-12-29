@@ -44,7 +44,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
   }
 
   const destination = 'https://target.test/article?keep=1#fragment';
-  const shortUrl = 'https://short.test/test-id';
+  const shortUrl = 'https://short.test/abc123';
 
   for (const [name, profile] of [
     ['desktop', { viewport: { width: 1280, height: 900 } }],
@@ -278,7 +278,10 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
       assert.deepEqual(request.postDataJSON(), {destinationUrl:destination});
       keys.push(request.headers()['idempotency-key']);
       if (keys.length === 1) return route.fulfill({status:401,body:'Session expired'});
-      return route.fulfill({status:201,json:{shortUrl,slug:'test-id',revision:1,status:'active',destinationUrl:destination}});
+      const id = '019c181a-0000-7000-8000-000000000099';
+      return route.fulfill({status:201,headers:{etag:'"sl-'+id+'-v1"'},json:{
+        id,shortUrl,slug:'abc123',revision:1,status:'active',destinationUrl:destination,createdAt:'2026-01-01T00:00:00.000Z',
+      }});
     });
     await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
     const submit = page.getByRole('button', { name: '短縮する', exact:true });
@@ -484,7 +487,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     const scripts = readdirSync(assetRoot).filter(name => name.endsWith('.js'));
     assert.ok(scripts.length > 0);
     for (const script of scripts) {
-      assert.doesNotMatch(readFileSync(new URL(script, assetRoot), 'utf8'), /quickCreateFixture|short\.test\/test-id|合成テスト専用/);
+      assert.doesNotMatch(readFileSync(new URL(script, assetRoot), 'utf8'), /quickCreateFixture|short\.test\/(?:test-id|abc123)|合成テスト専用/);
     }
     const built = await preview({ root, preview: { host: '127.0.0.1', port: 0, strictPort: true } });
     sub.after(() => new Promise((resolve, reject) => built.httpServer.close(error => error ? reject(error) : resolve())));

@@ -8,6 +8,7 @@ import { IconButton } from '../../../ui/Icon.tsx';
 import { Panel } from '../../../ui/Panel.tsx';
 import { LinkCommand, type LinkAction } from '../LinkCommand.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
+import { findCreatedLink, type OpenCreated } from '../quick-create/created-detail.ts';
 import { useLinkMutation } from '../useLinkMutation.ts';
 import { confirmDiscardRetry } from '../retry-window.ts';
 import { BulkActions } from './BulkActions.tsx';
@@ -25,7 +26,8 @@ import { useLinkPage } from './useLinkPage.ts';
 import { fromLocation, saveFilters, type ListItem, type ListLinks, type ListQuery } from './model.ts';
 
 type Props = ManagementProps & {
-  generation: number; listLinks: ListLinks; writeClipboard?: (text: string) => Promise<void>; create: ReactNode;
+  generation: number; listLinks: ListLinks; writeClipboard?: (text: string) => Promise<void>;
+  create: (openCreated: OpenCreated) => ReactNode;
   destination?: RefObject<HTMLInputElement | null>;
 };
 
@@ -46,6 +48,8 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const folders = wide || !!filters.folderId || panel === 'folders' || picker;
   const catalog = useClassificationChoices(import.meta.env.VITE_WEB_API_ENABLED === 'true' && folders, picker);
   const search = useRef<SearchDraft>(null);
+  const [editingSearch, setEditingSearch] = useState(false);
+  const [lookup, setLookup] = useState<AbortSignal>();
   const heading = useRef<HTMLHeadingElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const height = useRef(0);
@@ -92,13 +96,20 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
 
   function refresh(notice?: string, closeCurrent = true) {
     if (closeCurrent && current) {
-      restore.current = { id: current.id, action: '.sl-row-main' };
-      detail.close(false);
+      if (!detail.fromCreation) restore.current = { id: current.id, action: '.sl-row-main' };
+      detail.close(detail.fromCreation);
     }
     select(null);
     list.reload();
     if (notice) feedback.notify(notice);
   }
+
+  // A create refresh returns to page one and can evict the old detail. Don't
+  // navigate back while the user is already opening its replacement.
+  useLayoutEffect(() => {
+    if (!page || lookup || !current || detail.fromCreation || page.items.some(row => row.id===current.id)) return;
+    if (!detail.guard.current.dirty && !detail.guard.current.busy) detail.close(false);
+  }, [page,lookup]);
 
   useLayoutEffect(() => {
     if (loading) {
@@ -109,9 +120,6 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     if (page) {
       const ids = new Set(page.items.map(item => item.id));
       select(previous => previous && ids.size ? previous.filter(id => ids.has(id)) : null);
-      if (current && !ids.has(current.id) && !detail.guard.current.dirty && !detail.guard.current.busy) {
-        detail.close(false);
-      }
     }
     const target = restore.current;
     restore.current = null;
@@ -146,21 +154,21 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       if (!result || !('updated' in result)) return;
       setStarTarget(undefined);
       // The detail may have been opened *after* this request began.
-      if (same && removes) detail.close(false);
+      if (same && removes && !detail.fromCreation) detail.close(false);
       else detail.setItem(value => value?.id === item.id && value.etag === item.etag ? result.updated : value);
       if (!detail.modal && fromRow && !removes) {
         restore.current = { id: item.id, action: '.sl-star' };
       }
       if (removes) select(previous => previous?.filter(id => id !== item.id) ?? null);
-      list.reload();
+      list.reloadAfterFavorite();
       feedback.notify(item.isFavorite ? 'お気に入りから解除しました。' : 'お気に入りに追加しました。');
     };
-    if (same && removes) detail.guardLeave(submit);
+    if (same && removes && !detail.fromCreation) detail.guardLeave(submit);
     else void submit();
   }
 
   function reloadFavorite() {
-    if (starTarget?.id === current?.id && !detail.guard.current.dirty) detail.close(false);
+    if (starTarget?.id === current?.id && !detail.guard.current.dirty) detail.close(detail.fromCreation);
     star.reset();
     setStarTarget(undefined);
     list.reload();
@@ -175,6 +183,19 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       favorite: () => favorite(item), starring: star.busy || lockedId === item.id,
     };
   }
+
+  const openCreated: OpenCreated = async (receipt, target, signal) => {
+    if (detail.guard.current.busy) return '保存が終わってから、もう一度お試しください。';
+    search.current?.cancel();
+    setLookup(signal);
+    try {
+      const item = await findCreatedLink(receipt, listLinks, signal);
+      if (typeof item === 'string') return item;
+      if (!signal.aborted) detail.open(item, target, 'created');
+    } finally {
+      setLookup(previous => previous === signal ? undefined : previous);
+    }
+  };
 
   function beginRelated(items: ListItem[], run: () => void) {
     if (current && items.some(item => item.id === current.id)) {
@@ -195,7 +216,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   });
   return <div className={'sl-shell' + (current ? ' has-detail' : '')}>
     <Header inert={detail.modal} importLinks={importLinks} commands={commands.show}>
-      <Search ref={search} suspended={commands.open || detail.modal} value={filters.q ?? ''} search={(value, replace, cancel) =>
+      <Search ref={search} suspended={commands.open || detail.modal} value={filters.q ?? ''} onEditing={setEditingSearch} search={(value, replace, cancel) =>
         apply({ ...filters, q: value || undefined }, replace, cancel)} />
     </Header>
     <Navigation inert={detail.modal} filters={filters} catalog={catalog} change={apply}
@@ -208,7 +229,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
           <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" onClick={() => setPanel('export')} />
         </>}
       </div>
-      {create}
+      {create(openCreated)}
       <section aria-label="リンク一覧" className={'sl-list' + (selection ? ' selecting' : '')}>
         {selection && page?.items.length ? <div className="sl-selection">
           <Checkbox checked={chosen.length === page.items.length} indeterminate={!!chosen.length && chosen.length < page.items.length}
@@ -219,7 +240,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
             <Button onClick={() => beginRelated(editable, () => setBatch(editable))} aria-haspopup="dialog">一括操作</Button>}
           <IconButton icon="close" label="選択解除" onClick={() => select(null)} />
         </div> : <Filters filters={filters} apply={filter} classify={() => classify('filters')} clear={() => apply({})} />}
-        {list.target && !selection && <PrimarySearch exact={list.exact} textAllowed={list.target.textAllowed}
+        {list.target && !selection && <PrimarySearch exact={list.exact} textAllowed={list.target.textAllowed} disabled={editingSearch}
           change={() => search.current?.read() === filters.q && detail.guardLeave(() => {
             detail.close(false);
             reset(filters, !list.exact);
@@ -229,7 +250,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
             {list.failure}
           </Alert> : !page ? <div className="sl-empty" role="status" style={{ minHeight: height.current }}><span>読み込み中…</span></div>
           : list.exact && !page.items.length ? <PrimarySearchEmpty checked={page.searchAfter?.checked} more={list.moreMatches}
-              deleted={filters.status === 'deleted'}
+              disabled={editingSearch} deleted={filters.status === 'deleted'}
               toggleTrash={() => apply({ ...filters, status:filters.status === 'deleted' ? undefined : 'deleted' })} />
           : !page.items.length ? <div className="sl-empty">
             <p role="status">{filtered ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}</p>
@@ -252,7 +273,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       {detail.modal && <div className="sl-scrim" onClick={() => detail.guardLeave(() => detail.close())} />}
       <aside className="sl-detail" ref={detail.pane} onKeyDown={detail.trapTab} tabIndex={-1} aria-labelledby="detail-heading"
         role={detail.modal ? 'dialog' : 'region'} aria-modal={detail.modal || undefined}>
-        <LinkEditor key={current.id} item={current} close={() => detail.guardLeave(() => detail.close())}
+        <LinkEditor key={detail.editorKey} item={current} close={() => detail.guardLeave(() => detail.close())}
           guard={detail.guard} copy={() => feedback.copy(current.shortUrl)} qr={() => feedback.qr(current.shortUrl)}
           starring={star.busy && starTarget?.id === current.id} favoriteBusy={star.busy || lockedId === current.id} lockFavorite={lockFavorite}
           toggleFavorite={() => favorite(current)} command={setAction} complete={refresh} />

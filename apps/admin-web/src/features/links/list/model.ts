@@ -78,10 +78,10 @@ export function saveFilters({ q, status, favorite, folderId, tagIds, sort }: Lis
   else if (url.href !== location.href) history.pushState(null, '', url);
 }
 
-export function listError(error: unknown) {
+export function listError(error: unknown, fallback = '一覧を取得できませんでした。接続を確認して再試行してください。') {
   const status = error && typeof error === 'object' && 'status' in error ? error.status : null;
   if (status === 401) return 'ログインの有効期限が切れました。再ログインしてください。';
   if (status === 403) return 'リンクを閲覧する権限がありません。';
   if (status === 429) return 'しばらく待ってから再試行してください。';
-  return '一覧を取得できませんでした。接続を確認して再試行してください。';
+  return fallback;
 }

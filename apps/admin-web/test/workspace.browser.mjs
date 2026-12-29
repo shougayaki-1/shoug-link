@@ -354,20 +354,326 @@ test('a revision conflict on another action must never rebase the active draft o
   assert.equal(await name.inputValue(), '作業中の名前');
 });
 
+async function issueReceipt(page, items, ambiguous = false) {
+  const created = { ...fixture(99), slug: 'new123', shortUrl: 'https://s.example.test/new123', title: '' };
+  const { id, slug, shortUrl, destinationUrl, revision, status, createdAt } = created;
+  const attempts = [];
+  await page.route('**/internal/api/links', async route => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.fallback();
+    attempts.push(req.headers()['idempotency-key']);
+    if (attempts.length === 1) items.unshift(created);
+    return route.fulfill({ status: 201, headers: ambiguous && attempts.length === 1 ? {} : { etag: created.etag },
+      json: { id, slug, shortUrl, destinationUrl, revision, status, createdAt } });
+  });
+  const create = page.getByRole('region', { name: 'リンクを短縮' });
+  const open = button(create, '詳細を開く');
+  await create.getByLabel('リンク先URL').fill(destinationUrl);
+  await button(create, '短縮する').click();
+  if (ambiguous) {
+    await create.getByText(/結果を確認できませんでした/).waitFor();
+    assert.equal(await open.count(), 0);
+    await button(create, '同じ操作を再試行').click();
+  }
+  await open.waitFor();
+  assert.ok(attempts[0]);
+  if (ambiguous) assert.equal(attempts[0], attempts[1]);
+  return { created, attempts, open, create };
+}
+
+async function issueLink(page, items, ambiguous = false) {
+  const issued = await issueReceipt(page, items, ambiguous);
+  await page.locator('.sl-results[aria-busy=false]').waitFor();
+  await frame(page);
+  assert.ok(await focused(button(issued.create, 'URLをコピー')));
+  return issued;
+}
+
+for (const back of [false,true]) test('the page-one refresh never cancels a created detail lookup; user Back does: '+back,async t=>{
+  const { page,items,holdNextRead } = await workspace(t,1440,900);
+  await search(page).fill('資料');
+  await search(page).press('Enter');
+  await button(page,'次へ').click();
+  await page.getByText(/2ページ目・25件/).waitFor();
+  const editor = await openLink(page,rows(page).first());
+  const name = editor.getByLabel('名前',{exact:true});
+  const prior = await name.inputValue();
+  const requested = q => page.waitForRequest(req => {
+    const url = new URL(req.url());
+    return url.pathname==='/internal/api/links' && url.searchParams.get('q')===q;
+  });
+  const releaseRefresh = holdNextRead();
+  const refresh = requested('資料');
+  let releaseLookup;
+  try {
+    const { open,created,attempts } = await issueReceipt(page,items);
+    await refresh;
+    releaseLookup = holdNextRead();
+    const lookup = requested(created.slug);
+    await open.click();
+    await lookup;
+    releaseRefresh();
+    await page.locator('.sl-results[aria-busy=false]').waitFor();
+    await frame(page);
+    assert.equal(await name.inputValue(),prior);
+    assert.equal(await open.getAttribute('aria-busy'),'true');
+    if (back) {
+      await page.goBack();
+      await editor.waitFor({state:'detached'});
+      assert.equal(await open.getAttribute('aria-busy'),'false');
+    }
+    releaseLookup();
+    if (back) {
+      await frame(page);
+      assert.equal(await editor.count(),0);
+    } else {
+      await editor.getByText(created.shortUrl,{exact:true}).first().waitFor();
+      assert.equal(await name.inputValue(),created.title);
+      await page.goBack();
+      await editor.waitFor({state:'detached'});
+      assert.equal(await search(page).inputValue(),'資料');
+    }
+    assert.equal(attempts.length,1);
+  } finally {
+    releaseRefresh();
+    releaseLookup?.();
+  }
+});
+
+test('changing a favorite preserves the exact result reached through later candidates in creation order',async t=>{
+  const {page,items,writes}=await workspace(t,1280);
+  const target=items[1];
+  const cursors=[];
+  await page.route('**/internal/api/links?*',route=>{
+    const params=new URL(route.request().url()).searchParams;
+    if (params.get('q')===target.shortUrl) return route.fulfill({json:{items:[],nextCursor:null}});
+    if (params.get('q')!==target.slug || params.get('limit')!=='200') return route.fallback();
+    const cursor=Number(params.get('cursor') || 0);
+    cursors.push(cursor);
+    const candidates=Array.from({length:200},(_,i)=>({...fixture(300+cursor*200+i),title:'資料 '+target.slug}));
+    return route.fulfill({json:cursor===4 ? {items:[target],nextCursor:null}
+      : {items:candidates,nextCursor:String(cursor+1)}});
+  });
+  await search(page).fill(target.shortUrl);
+  await search(page).press('Enter');
+  await button(page,'短縮URLで探す').click();
+  await page.getByText(/候補を400件/).waitFor();
+  await button(page,'続きを探す').click();
+  await page.getByText(/候補を800件/).waitFor();
+  await button(page,'続きを探す').click();
+  const editor=await openLink(page,rows(page).first());
+  await toggleFavorite(page,rows(page).first());
+  await page.getByText(/お気に入りに追加しました/).waitFor();
+  await page.locator('.sl-results[aria-busy=false]').waitFor();
+  await frame(page);
+  assert.deepEqual(cursors,[0,1,2,3,4,4]);
+  assert.equal(writes.length,1);
+  assert.equal(await rows(page).count(),1);
+  assert.equal(await editor.getByLabel('名前',{exact:true}).inputValue(),target.title);
+});
+
+test('pending, invalid and composing search drafts cannot activate actions for the previous primary URL',async t=>{
+  const {page,items,reads}=await workspace(t,1280);
+  const other='https://s.example.test/other';
+  await search(page).fill(other);
+  await search(page).press('Enter');
+  const exact=button(page,'短縮URLで探す');
+  await exact.waitFor();
+  const oversized=other+'x'.repeat(327);
+  await search(page).fill(oversized);
+  await page.getByRole('alert').waitFor();
+  assert.ok(await exact.isDisabled());
+  assert.equal(await search(page).inputValue(),oversized);
+  await search(page).fill(other);
+  await search(page).dispatchEvent('compositionstart');
+  assert.ok(await exact.isDisabled());
+  await search(page).dispatchEvent('compositionend');
+  await exact.click();
+  const trash=button(page,'ごみ箱で探す');
+  await trash.waitFor();
+  await search(page).fill(items[1].shortUrl);
+  assert.ok(await trash.isDisabled());
+  await search(page).press('Enter');
+  await exact.waitFor();
+  assert.equal(await search(page).inputValue(),items[1].shortUrl);
+  await page.locator('.sl-results[aria-busy=false]').waitFor();
+  assert.equal(reads.at(-1).q,items[1].shortUrl);
+  assert.ok(!reads.some(query=>query.status==='deleted'));
+});
+
+test('created details preserve a cursor and an unrelated draft, then save the latest matching list revision', async t => {
+  const { page, items, reads, writes } = await workspace(t, 1440, 900);
+  const { created, attempts, open, create } = await issueLink(page, items);
+  await search(page).fill('資料');
+  await search(page).press('Enter');
+  await button(page, '次へ').click();
+  await page.getByText(/2ページ目・26件/).waitFor();
+  const before = page.url();
+  const editor = await openLink(page, rows(page).first());
+  const name = editor.getByLabel('名前', { exact: true });
+  await name.fill('保存前の下書き');
+  Object.assign(created, { title: '作成後の名前', revision: 3, etag: etag(created.id, 3), status: 'paused' });
+  await open.click();
+  await button(sheet(page), '編集を続ける').click();
+  assert.equal(await name.inputValue(), '保存前の下書き');
+  assert.deepEqual(writes, []);
+  await open.click();
+  await button(sheet(page), '破棄する').click();
+  await editor.getByText(created.shortUrl, { exact: true }).waitFor();
+  await frame(page);
+  assert.ok(await focused(editor));
+  assert.equal(await name.inputValue(), '作成後の名前');
+  assert.equal(await editor.getByLabel('公開設定').inputValue(), 'paused');
+  assert.deepEqual(reads.at(-1), { q: created.slug, limit: '50' });
+  await name.fill('変更後');
+  await button(editor, '保存').click();
+  await editor.waitFor({ state: 'detached' });
+  await page.getByText(/2ページ目・26件/).waitFor();
+  await frame(page);
+  assert.ok(await focused(open));
+  assert.equal(page.url(), before);
+  assert.deepEqual(reads.at(-1), { q: '資料', cursor: 'page-two' });
+  assert.equal(attempts.length, 1);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].headers['if-match'], etag(created.id, 3));
+  assert.deepEqual(writes[0].body, { title: '変更後' });
+  await open.press('Enter');
+  await editor.waitFor();
+  assert.equal(await name.inputValue(), '変更後');
+  Object.assign(created, { title: '他の画面で変更', revision: 5, etag: etag(created.id, 5) });
+  await open.click();
+  await editor.getByText('他の画面で変更', { exact: true }).waitFor();
+  assert.equal(await name.inputValue(), '他の画面で変更');
+  await name.fill('同じリンクの未保存の編集');
+  Object.assign(created, { title: '別の版', revision: 6, etag: etag(created.id, 6) });
+  await open.click();
+  await page.waitForFunction(() => document.activeElement?.classList.contains('sl-detail'));
+  assert.equal(await name.inputValue(), '同じリンクの未保存の編集');
+  assert.equal(writes.length, 1);
+  await page.keyboard.press('Escape');
+  await button(sheet(page), '破棄する').click();
+  await editor.waitFor({ state: 'detached' });
+  await frame(page);
+  assert.ok(await focused(open));
+  await open.click();
+  await editor.waitFor();
+  await button(create, '別のリンクを作る').click();
+  await closeLink(page);
+  await frame(page);
+  assert.ok(await focused(create.getByLabel('リンク先URL')));
+  assert.equal(attempts.length, 1);
+});
+
+test('created details keep an off-list draft while toggling favorites under a folder filter', async t => {
+  const { page, items, reads, writes } = await workspace(t, 768, 960);
+  const folder = { id: id(100), name: '保存先', parentId: null, sortOrder: 0 };
+  await page.route('**/internal/api/folders?*', route => route.fulfill({ json: { items: [folder], nextCursor: null } }));
+  const filtered = [];
+  await page.route('**/internal/api/links?*', route => {
+    const query = Object.fromEntries(new URL(route.request().url()).searchParams);
+    if (query.folderId !== folder.id) return route.fallback();
+    filtered.push(query);
+    return route.fulfill({ json: { items: [], nextCursor: null } });
+  });
+  await button(page, '絞り込み').tap();
+  await sheet(page).getByRole('combobox', { name: 'フォルダ' }).selectOption(folder.id);
+  await sheet(page).getByLabel('お気に入りのみ').check();
+  await button(sheet(page), '適用').tap();
+  const empty = page.getByText('条件に合うリンクがありません。');
+  await empty.waitFor();
+  const before = page.url();
+  const { created, open } = await issueLink(page, items);
+  await open.tap();
+  const editor = pane(page);
+  const input = editor.getByLabel('名前', { exact: true });
+  await input.fill('編集中の名前');
+  assert.deepEqual(reads.at(-1), { q: created.slug, limit: '50' });
+  await button(editor, 'お気に入りに追加').tap();
+  await button(editor, 'お気に入りから解除').tap();
+  await button(editor, 'お気に入りに追加').waitFor();
+  assert.equal(await input.inputValue(), '編集中の名前');
+  await button(editor, '保存').tap();
+  await editor.waitFor({ state: 'detached' });
+  await empty.waitFor();
+  await frame(page);
+  assert.ok(await focused(open));
+  assert.equal(page.url(), before);
+  assert.deepEqual(filtered.at(-1), { folderId: folder.id, favorite: 'true' });
+  assert.deepEqual(writes.map(write => write.headers['if-match']), [1, 2, 3].map(version => etag(created.id, version)));
+  assert.deepEqual(writes.map(write => write.body), [{ isFavorite: true }, { isFavorite: false }, { title: '編集中の名前' }]);
+});
+
+test('created details retry only the failed read, ignore double activation and cancel a late response on next creation', async t => {
+  const { page, items, writes } = await workspace(t, 320, 640, 'dark');
+  const { created, attempts, open, create } = await issueLink(page, items, true);
+  const reads = [];
+  const sent = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/internal/api/links?*', async route => {
+    const query = Object.fromEntries(new URL(route.request().url()).searchParams);
+    if (query.q !== created.slug) return route.fallback();
+    reads.push(query);
+    if (reads.length === 1) return route.fulfill({ status: 503, body: 'hidden sample' });
+    if (reads.length === 3) { sent.resolve(); await release.promise; }
+    return route.fulfill({ json: { items: [created], nextCursor: null } });
+  });
+  assert.ok(await noOverflow(page.locator('html')));
+  assert.ok(await noOverflow(create));
+  for (const action of ['詳細を開く', 'URLをコピー', 'QRコードを表示', '別のリンクを作る']) {
+    const box = await button(create, action).boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44, action);
+  }
+  await open.tap();
+  await create.getByText(/詳細を取得できませんでした/).waitFor();
+  assert.doesNotMatch(await create.innerText(), /hidden sample/);
+  assert.equal(await pane(page).count(), 0);
+  await button(create, 'URLをコピー').tap();
+  assert.deepEqual(await page.evaluate(() => window.copies), [created.shortUrl]);
+  await open.tap();
+  await pane(page).getByText(created.shortUrl, { exact: true }).waitFor();
+  await closeLink(page);
+  await frame(page);
+  await open.evaluate(button => { button.click(); button.click(); });
+  await create.getByText('取得中…').waitFor();
+  await sent.promise;
+  await button(create, '別のリンクを作る').tap();
+  release.resolve();
+  await frame(page);
+  assert.equal(reads.length, 3);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(writes, []);
+  assert.equal(await pane(page).count(), 0);
+  assert.equal(await open.count(), 0);
+  assert.ok(await focused(create.getByLabel('リンク先URL')));
+});
+
 test('in a filtered view the create receipt, clipboard and decoded QR agree, including after an ambiguous custom slug', async t => {
-  const { page } = await workspace(t);
+  const { page, holdNextRead } = await workspace(t);
   await button(nav(page), 'お気に入り').tap();
   await page.getByRole('heading', { name: 'お気に入り' }).waitFor();
   const destinationUrl = 'https://example.test/pasted?mode=sample';
   const create = page.getByRole('region', { name: 'リンクを短縮' });
   const input = create.getByLabel('リンク先URL');
   const attempts = [];
+  const lookups = [];
+  const short = 'https://s.example.test/weekly';
+  const open = button(create, '詳細を開く');
+  await page.route('**/internal/api/links?*', async route => {
+    const query = Object.fromEntries(new URL(route.request().url()).searchParams);
+    if (query.q !== 'weekly') return route.fallback();
+    lookups.push(query);
+    return route.fulfill({ json: query.cursor ? {
+      items: [{ ...fixture(99), slug: 'weekly', shortUrl: short, destinationUrl, title: '週報' }], nextCursor: null,
+    } : {
+      items: [{ ...fixture(98), slug: 'weekly', shortUrl: 'https://other.example.test/weekly' }], nextCursor: 'next',
+    } });
+  });
   await page.route('**/internal/api/links', async route => {
     const request = route.request();
     if (request.method() !== 'POST') return route.fallback();
     attempts.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
     const slug = attempts.length === 1 ? 'unexpected' : 'weekly';
-    return route.fulfill({ status: 201, json: {
+    return route.fulfill({ status: 201, headers: { etag: etag(id(99), 1) }, json: {
       id: id(99), slug, shortUrl: 'https://s.example.test/' + slug, destinationUrl,
       status: 'active', createdAt: '2026-01-01T00:00:00.000Z', revision: 1,
     } });
@@ -385,22 +691,43 @@ test('in a filtered view the create receipt, clipboard and decoded QR agree, inc
   await button(create, '短縮する').tap();
   await create.getByText(/結果を確認できませんでした/).waitFor();
   assert.equal(await button(create, 'URLをコピー').count(), 0);
+  assert.equal(await open.count(), 0);
+  const release = holdNextRead();
   await button(create, '同じ操作を再試行').tap();
   await button(create, 'URLをコピー').tap();
   assert.equal(attempts.length, 2);
   assert.ok(attempts[0].key);
   assert.deepEqual(attempts[0], attempts[1]);
   assert.deepEqual(attempts[0].body, { title: '週報', slug: 'weekly', destinationUrl });
-  const short = 'https://s.example.test/weekly';
   assert.deepEqual(await page.evaluate(() => window.copies), [short]);
   assert.equal(await create.getByLabel('短縮URL', { exact: true }).inputValue(), short);
   assert.equal(await rows(page).filter({ hasText: 'weekly' }).count(), 0);
+  assert.deepEqual(lookups, []);
+  const before = page.url();
+  await open.tap();
+  await pane(page).getByText(short, { exact: true }).waitFor();
+  release();
+  await page.locator('.sl-results[aria-busy=false]').waitFor();
+  assert.equal(await pane(page).getByLabel('名前', { exact: true }).inputValue(), '週報');
+  assert.deepEqual(lookups, [{ q: 'weekly', limit: '50' }, { q: 'weekly', limit: '50', cursor: 'next' }]);
+  assert.equal(page.url(), before);
+  assert.deepEqual(await page.evaluate(() => history.state), { shougDetail: true });
+  assert.ok(await focused(pane(page)));
+  await page.goBack();
+  await pane(page).waitFor({ state: 'detached' });
+  await frame(page);
+  assert.ok(await focused(open));
+  assert.equal(page.url(), before);
+  assert.equal(await rows(page).count(), 1);
+  assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
   await button(create, 'QRコードを表示').tap();
   await sheet(page).getByText(short, { exact: true }).waitFor();
   await sheet(page).getByText(/短縮URLとの一致を確認/).waitFor();
   await button(sheet(page), '閉じる').tap();
   await input.fill('https://example.test/another');
   assert.equal(await button(create, 'URLをコピー').count(), 0);
+  assert.equal(await open.count(), 0);
+  assert.equal(attempts.length, 2);
   assert.ok(await button(create, '短縮する').isEnabled());
   assert.ok(await noOverflow(page.locator('html')));
 });
@@ -767,8 +1094,8 @@ test('an open alias draft survives a create receipt replacing the underlying cur
     if (route.request().method() !== 'POST') return route.fallback();
     sent.resolve();
     await release.promise;
-    return route.fulfill({ status: 201, json: {
-      id: id(99), slug: 'another', shortUrl: 'https://s.example.test/another', destinationUrl,
+    return route.fulfill({ status: 201, headers: { etag: etag(id(99), 1) }, json: {
+      id: id(99), slug: 'other1', shortUrl: 'https://s.example.test/other1', destinationUrl,
       status: 'active', createdAt: '2026-01-01T00:00:00.000Z', revision: 1,
     } });
   });
@@ -792,7 +1119,7 @@ test('an open alias draft survives a create receipt replacing the underlying cur
   assert.ok(await button(sheet(page), '別名を追加する').isEnabled());
   await button(sheet(page), '閉じる').click();
   await pane(page).waitFor({ state: 'detached' });
-  assert.equal(await page.getByLabel('短縮URL', { exact: true }).inputValue(), 'https://s.example.test/another');
+  assert.equal(await page.getByLabel('短縮URL', { exact: true }).inputValue(), 'https://s.example.test/other1');
   assert.deepEqual(writes, []);
 });
 
