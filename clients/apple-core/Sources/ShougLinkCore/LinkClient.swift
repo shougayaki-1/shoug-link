@@ -151,11 +151,10 @@ public actor LinkClient {
         return result
     }
 
+    /// Keep the entire trimmed query, including a destination that resembles a short URL.
     public func list(query: String = "", cursor: String? = nil, favorites: Bool = false) async throws -> LinkPage {
         let term = query.trimmed
-        guard term.utf16.count <= 256, term.rangeOfCharacter(from: .controlCharacters) == nil else {
-            throw LinkError.input
-        }
+        guard LinkSearch.acceptsText(term) else { throw LinkError.input }
         var params = ["limit":"20", "status":"active"]
         if !term.isEmpty { params["q"] = term }
         if favorites { params["favorite"] = "true" }
@@ -168,13 +167,14 @@ public actor LinkClient {
         }
         let reply = try await send(request(url))
         let page = try reply.decode(ListResponse.self)
-        guard page.items.count <= 20, Set(page.items.map(\.id)).count == page.items.count,
-              page.items.allSatisfy({ $0.etag == $0.expectedETag && (!favorites || $0.isFavorite == true) }) else {
+        guard page.items.count <= 20, Set(page.items.map(\.link.id)).count == page.items.count,
+              !favorites || page.items.allSatisfy({ $0.isFavorite == true }) else {
             throw LinkError.invalid
         }
         if let next = page.nextCursor {
-            guard !page.items.isEmpty, (1...140).contains(next.utf8.count), next != cursor else { throw LinkError.invalid }
+            guard !page.items.isEmpty, (1...140).contains(next.utf8.count) else { throw LinkError.invalid }
+            guard next != cursor else { throw LinkError.repeatedCursor }
         }
-        return try LinkPage(links: page.items.map(ShortLink.init), nextCursor: page.nextCursor)
+        return LinkPage(links: page.items.map(\.link), nextCursor: page.nextCursor)
     }
 }

@@ -3,7 +3,7 @@ import Network
 
 public enum LinkError: Error, LocalizedError, Equatable {
     case unconfigured, signIn, storage, authentication, callback, refused, input, unavailable, uncertain, conflict, limited, invalid, qr, busy
-    case retryExpired
+    case retryExpired, repeatedCursor
 
     public var errorDescription: String? {
         switch self {
@@ -17,6 +17,7 @@ public enum LinkError: Error, LocalizedError, Equatable {
         case .unavailable: "接続できませんでした。しばらく待ってから再度お試しください。"
         case .uncertain: "作成結果を確認できません。最近のリンクを確認してから再試行してください。"
         case .retryExpired: "最初の送信から23時間が過ぎたため、再送できません。一覧で作成結果を確認してください。"
+        case .repeatedCursor: "同じページが繰り返されたため、検索を中止しました。"
         case .conflict: "スラッグまたは作成内容が競合しています。"
         case .limited: "利用回数の上限です。しばらく待ってから再度お試しください。"
         case .invalid: "応答を確認できませんでした。"
@@ -170,20 +171,34 @@ public struct ShortLink: Identifiable, Sendable, Hashable {
     public let shortURL: URL
     public let title: String
     public let host: String
+    /// The list includes publication settings. A creation or single-link receipt does not.
+    public let period: PublicationPeriod?
 
-    init(_ row: LinkResponse) throws {
-        guard row.id.linkID, row.revision > 0, row.status == "active",
-              row.slug.matches("[a-z0-9][a-z0-9_-]{0,63}"),
-              let short = CreateLink.webURL(row.shortUrl, secure: true), let domain = short.host,
+    /// The public redirect treats the one ASCII slug and host as case insensitive.
+    public static func address(in query: String) -> URL? {
+        let input = query.trimmed
+        guard input.utf8.count <= 8 + 253 + 1 + 64, input.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+        let value = input.lowercased()
+        guard value.hasPrefix("https://"),
+              let short = CreateLink.webURL(value, secure: true), let domain = short.host,
               domain.utf8.count <= 253,
               domain.matches(#"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"#),
-              row.shortUrl == "https://" + domain + "/" + row.slug,
+              short.lastPathComponent.matches("[a-z0-9][a-z0-9_-]{0,63}"),
+              value == "https://" + domain + "/" + short.lastPathComponent else { return nil }
+        return short
+    }
+
+    init(_ row: LinkResponse, period: PublicationPeriod? = nil) throws {
+        guard row.id.linkID, row.revision > 0, row.status == "active",
+              let short = Self.address(in: row.shortUrl), short.absoluteString == row.shortUrl,
+              short.lastPathComponent == row.slug,
               let destination = CreateLink.webURL(row.destinationUrl), let host = destination.host,
               row.title?.utf16.count ?? 0 <= 512 else { throw LinkError.invalid }
         self.id = row.id
         self.shortURL = short
         self.title = row.title ?? ""
         self.host = host
+        self.period = period
     }
 }
 
@@ -212,7 +227,20 @@ struct LinkResponse: Decodable {
 }
 
 struct ListResponse: Decodable {
-    let items: [LinkResponse]
+    struct Item: Decodable {
+        let link: ShortLink
+        let isFavorite: Bool?
+
+        init(from decoder: Decoder) throws {
+            let row = try LinkResponse(from: decoder)
+            guard row.etag == row.expectedETag else { throw LinkError.invalid }
+            isFavorite = row.isFavorite
+            let period = (try? PublicationPeriod(from: decoder)) ?? .unknown
+            link = try ShortLink(row, period: period)
+        }
+    }
+
+    let items: [Item]
     let nextCursor: String?
 }
 

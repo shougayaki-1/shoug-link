@@ -119,6 +119,7 @@ struct ResultSections: View {
             Text(item.shortURL.absoluteString).font(.headline)
                 .textSelection(.enabled).accessibilityIdentifier("shortURL")
             Label(item.host, systemImage: "arrow.right.circle").foregroundStyle(.secondary)
+            if let period = item.period { PublicationLabel(period: period) }
             if verticalSize == .compact {
                 HStack {
                     copyButton.frame(maxWidth: .infinity)
@@ -133,6 +134,12 @@ struct ResultSections: View {
             if !sharing {
                 ShareLink(item: item.shortURL) { Label("共有", systemImage: "square.and.arrow.up") }
                 Link("管理画面を開く", destination: PublicClient.origin)
+            }
+        }
+        if !item.title.isEmpty {
+            Section("名前") {
+                Text(verbatim: item.title).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled).accessibilityIdentifier("fullName")
             }
         }
     }

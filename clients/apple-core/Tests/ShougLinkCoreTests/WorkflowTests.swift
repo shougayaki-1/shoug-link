@@ -174,7 +174,11 @@ private actor Fixture: HTTPTransport {
     #expect(store.read()?.refresh == "rotated")
     let created = try await client.create(CreateLink(destination: "https://site.test/path?private"), key: UUID())
     let found = try await client.list(query: "a+b &c", favorites: true)
-    #expect(found.links == [created])
+    #expect(found.links.count == 1)
+    let listed = try #require(found.links.first)
+    #expect(listed.id == created.id && listed.shortURL == created.shortURL)
+    #expect(listed.title == created.title && listed.host == created.host)
+    #expect(listed.period == .unknown && created.period == nil)
     #expect(found.nextCursor == "opaque")
     #expect(created.host == "site.test")
     #expect(try await client.get(id: id) == created)
@@ -398,6 +402,197 @@ private actor Gate {
     }
 }
 
+private func periodInList(_ settings: String) async throws -> PublicationPeriod {
+    let row = listBody.replacingOccurrences(of: #""revision":1"#, with: #""revision":1,"# + settings)
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app, store: Memory(credential()),
+                            transport: Fixture { _ in json(#"{"items":["# + row + #"],"nextCursor":null}"#) })
+    let page = try await client.list(favorites: true)
+    return try #require(page.links.first?.period)
+}
+
+@Test func listShowsThePublicationWindowAtItsExactBoundaries() async throws {
+    let midnight = try Date.ISO8601FormatStyle().parse("2028-02-29T00:00:00Z")
+    let start = midnight.addingTimeInterval(0.002)
+    let end = midnight.addingTimeInterval(0.300)
+    let window = try await periodInList(#""startsAt":"2028-02-29T00:00:00.002Z","expiresAt":"2028-02-29T00:00:00.300Z""#)
+    #expect(window.notice(at: midnight) == .upcoming(start))
+    #expect(window.notice(at: start) == .ends(end))
+    #expect(window.notice(at: end.addingTimeInterval(-0.001)) == .ends(end))
+    #expect(window.notice(at: end) == .expired(end))
+    let since = try await periodInList(#""startsAt":"2028-02-29T00:00:00.002Z","expiresAt":null"#)
+    #expect(since.notice(at: midnight) == .upcoming(start))
+    #expect(since.notice(at: start) == nil)
+    let until = try await periodInList(#""startsAt":null,"expiresAt":"2028-02-29T00:00:00.300Z""#)
+    #expect(until.notice(at: start) == .ends(end))
+    #expect(until.notice(at: end) == .expired(end))
+    let open = try await periodInList(#""startsAt":null,"expiresAt":null"#)
+    #expect(open.notice(at: midnight) == nil)
+    #expect(try ShortLink(json(body).decode(LinkResponse.self)).period == nil)
+}
+
+@Test func missingOrInvalidPublicationSettingsAreNeverAnOpenWindow() async throws {
+    for settings in [
+        #""startsAt":null"#, #""expiresAt":null"#, #""startsAt":null,"expiresAt":0"#,
+        #""startsAt":null,"expiresAt":"2027-02-29T00:00:00.000Z""#,
+        #""startsAt":null,"expiresAt":"2026-01-01T00:00:60.000Z""#,
+        #""startsAt":"2026-01-01T00:00:00Z","expiresAt":null"#,
+        #""startsAt":"2026-01-01T00:00:00.000+09:00","expiresAt":null"#,
+        #""startsAt":"1969-12-31T23:59:59.999Z","expiresAt":null"#,
+        #""startsAt":"2026-01-01T00:00:00.000Z","expiresAt":"2026-01-01T00:00:00.000Z""#,
+        #""startsAt":"2026-01-01T00:00:00.001Z","expiresAt":"2026-01-01T00:00:00.000Z""#,
+    ] {
+        let period = try await periodInList(settings)
+        #expect(period.notice(at: .now) == .unknown)
+    }
+}
+
+@Test func exactAddressLooksPastOtherHostsAndPreservesOrdinaryTextSearch() async throws {
+    let first = listBody.replacingOccurrences(of: id, with: "01940000-0000-7000-8000-000000000002")
+        .replacingOccurrences(of: "short.test", with: "other.test")
+        .replacingOccurrences(of: "https://site.test/path?private", with: "https://short.test/demo01")
+    let target = "https://short.test/demo01"
+    let fixture = Fixture { request in
+        let items = URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(items.contains(URLQueryItem(name: "favorite", value: "true")))
+        #expect(items.contains(URLQueryItem(name: "status", value: "active")))
+        if items.contains(URLQueryItem(name: "q", value: target)) {
+            return json(#"{"items":[\#(first)],"nextCursor":null}"#)
+        }
+        #expect(items.contains(URLQueryItem(name: "q", value: "demo01")))
+        if items.contains(URLQueryItem(name: "cursor", value: "another")) {
+            return json(#"{"items":[\#(listBody)],"nextCursor":"more"}"#)
+        }
+        return json(#"{"items":[\#(first)],"nextCursor":"another"}"#)
+    }
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app, store: Memory(credential()), transport: fixture)
+    let exact = LinkSearch(query: " HTTPS://Short.Test/DEMO01 ", favorites: true, matchShortURL: true)
+    let found = try await exact.load(using: client)
+    #expect(found.links.map(\.id) == [id])
+    #expect(found.links.first?.shortURL.absoluteString == target && found.next == nil)
+    #expect(await fixture.requests.count == 2)
+    let text = try await LinkSearch(query: target, favorites: true, matchShortURL: false).load(using: client)
+    #expect(text.links.map(\.shortURL.absoluteString) == ["https://other.test/demo01"])
+    let slug = try await client.list(query: "demo01", favorites: true)
+    #expect(slug.links == text.links && slug.nextCursor == "another")
+    #expect(await fixture.requests.count == 4)
+}
+
+@Test func addressScansHaveABoundAndCanContinue() async throws {
+    let fixture = Fixture { request in
+        let items = URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let index = Int(items.first { $0.name == "cursor" }?.value ?? "0") ?? 0
+        let row = listBody.replacingOccurrences(of: "short.test", with: "\(index).example.test")
+            .replacingOccurrences(of: id, with: String(format: "01940000-0000-7000-8000-%012d", index))
+        return json(#"{"items":[\#(row)],"nextCursor":"\#(index + 1)"}"#)
+    }
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app, store: Memory(credential()), transport: fixture)
+    let target = "https://3.example.test/demo01"
+    let partial = try await LinkSearch(query: target, matchShortURL: true).load(using: client)
+    #expect(partial.links.isEmpty && partial.next?.cursor == "3")
+    #expect(await fixture.requests.count == 3)
+    let next = try #require(partial.next)
+    let remaining = try await next.load(using: client)
+    #expect(remaining.links.map(\.shortURL.absoluteString) == [target] && remaining.next == nil)
+    #expect(await fixture.requests.count == 4)
+}
+
+@Test func cancellingAnAddressSearchStopsAtTheCurrentPage() async throws {
+    let fixture = Fixture { _ in
+        withUnsafeCurrentTask { $0?.cancel() }
+        return json(#"{"items":[\#(listBody)],"nextCursor":"more"}"#)
+    }
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app, store: Memory(credential()), transport: fixture)
+    let lookup = LinkSearch(query: "https://other.test/demo01", matchShortURL: true)
+    let search = Task { try await lookup.load(using: client) }
+    await #expect(throws: CancellationError.self) { try await search.value }
+    #expect(await fixture.requests.count == 1)
+}
+
+@Test func addressSearchNeverSubstitutesSimilarOrAmbiguousLinks() async throws {
+    let profile = try PublicClient(metadata)
+    let target = "https://short.test/demo01"
+    let anotherID = "01940000-0000-7000-8000-000000000002"
+    let duplicate = listBody.replacingOccurrences(of: id, with: anotherID)
+    let otherHost = listBody.replacingOccurrences(of: "short.test", with: "other.test")
+    let similar = duplicate.replacingOccurrences(of: "demo01", with: "demo010")
+    let none = LinkClient(profile: profile, role: .app, store: Memory(credential()),
+                          transport: Fixture { _ in json(#"{"items":[\#(otherHost),\#(similar)],"nextCursor":null}"#) })
+    let lookup = LinkSearch(query: target, matchShortURL: true)
+    let page = try await lookup.load(using: none)
+    #expect(page.links.isEmpty && page.next == nil)
+    for items in [listBody + "," + duplicate, otherHost.replacingOccurrences(of: "v1", with: "v2")] {
+        let client = LinkClient(profile: profile, role: .app, store: Memory(credential()),
+                                transport: Fixture { _ in json(#"{"items":[\#(items)],"nextCursor":null}"#) })
+        await #expect(throws: LinkError.invalid) { try await lookup.load(using: client) }
+    }
+    let cycle = Fixture { request in
+        let cursor = request.url?.query?.contains("cursor=first") == true ? "second" : "first"
+        return json(#"{"items":[\#(otherHost)],"nextCursor":"\#(cursor)"}"#)
+    }
+    let looping = LinkClient(profile: profile, role: .app, store: Memory(credential()), transport: cycle)
+    await #expect(throws: LinkError.repeatedCursor) { try await lookup.load(using: looping) }
+}
+
+@Test func defaultListSearchKeepsDestinationURLsAsText() async throws {
+    let destination = "https://source.test/article"
+    let row = listBody.replacingOccurrences(of: "https://site.test/path?private", with: destination)
+    let fixture = Fixture { request in
+        let fields = URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(fields.contains(URLQueryItem(name: "q", value: destination)))
+        return json(#"{"items":[\#(row)],"nextCursor":null}"#)
+    }
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app, store: Memory(credential()), transport: fixture)
+    for favorites in [false, true] {
+        let found = try await client.list(query: destination, favorites: favorites)
+        #expect(found.links.map(\.shortURL.absoluteString) == ["https://short.test/demo01"])
+    }
+    #expect(await fixture.requests.count == 2)
+}
+
+@Test func repeatedCursorsAreDetectedAcrossAutomaticAndManualPages() async throws {
+    for exact in [false, true] {
+        let fixture = Fixture { request in
+            let fields = URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let value = fields.first { $0.name == "cursor" }?.value ?? "0"
+            let current = try #require(Int(value))
+            let next = current == 4 ? 1 : current + 1
+            return json(#"{"items":[\#(listBody)],"nextCursor":"\#(next)"}"#)
+        }
+        let client = LinkClient(profile: try PublicClient(metadata), role: .app, store: Memory(credential()), transport: fixture)
+        var search = LinkSearch(query: "https://other.test/demo01", matchShortURL: exact)
+        for _ in 0..<(exact ? 1 : 4) {
+            let page = try await search.load(using: client)
+            search = try #require(page.next)
+        }
+        let final = search
+        await #expect(throws: LinkError.repeatedCursor) { try await final.load(using: client) }
+        #expect(await fixture.requests.count == 5)
+    }
+}
+
+@Test func onlyCanonicalPublicAddressShapesTriggerAnExactLookup() {
+    let longLabel = String(repeating: "a", count: 63)
+    let domain = [longLabel, longLabel, longLabel, String(longLabel.prefix(61))].joined(separator: ".")
+    let path = "/" + String(repeating: "b", count: 64)
+    let longest = "https://" + domain + path
+    #expect(ShortLink.address(in: longest)?.absoluteString == longest)
+    #expect(!LinkSearch.acceptsText(longest))
+    let prefix = "https://\(longLabel).\(longLabel)."
+    for length in 256...257 {
+        let tail = String(longLabel.prefix(length - prefix.count - path.count))
+        let address = prefix + tail + path
+        #expect(address.utf16.count == length)
+        #expect(ShortLink.address(in: address)?.absoluteString == address)
+        #expect(LinkSearch.acceptsText(address) == (length == 256))
+    }
+    for value in [longest + "c", "short.test/guide", "http://short.test/guide", "https://short.test:443/guide",
+                  "https://short.test/guide?token", "https://short.test/guide#section", "https://short.test/guide/",
+                  "https://short.test/%67uide", "https://short.test/a/guide", "https://user@short.test/guide",
+                  "https://short.test/K", "https://short.test/../guide", "https://short.1test/guide"] {
+        #expect(ShortLink.address(in: value) == nil)
+    }
+}
+
 @Test func titleAndSlugBelongToTheSameCreationAttempt() async throws {
     let destination = "https://site.test/path?private"
     let input = try CreateLink(destination: destination, slug: "EXAMPLE", title: "  旅行 🗾  ")
@@ -531,6 +726,7 @@ private actor Gate {
         "https://short.test/example/", "https://short.test/ex%61mple",
         "https://bad_domain.test/example", "https://short.test/../example", "https://localhost/example",
         "https://192.0.2.1/example", "https://short.0test/example", "https://short.xn--bad/example",
+        "https://SHORT.test/example", "https://short.test/EXAMPLE", " https://short.test/example ",
     ] {
         let row = try json(body.replacingOccurrences(of: "https://short.test/example", with: value)).decode(LinkResponse.self)
         #expect(throws: LinkError.invalid) { try ShortLink(row) }

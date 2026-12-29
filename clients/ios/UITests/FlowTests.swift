@@ -95,6 +95,15 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
         capture("Landscape search", in: app)
+        tap(app.buttons["clearSearch"])
+        tap(search)
+        search.typeText("https://short.test/second\n")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        capture("Landscape exact search", in: app)
+        let direct = app.buttons["copy-01940000-0000-7000-8000-000000000002"]
+        XCTAssertTrue(direct.isHittable)
+        tap(direct)
+        XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/second")
         tap(row)
         tap(app.buttons["copy"])
         XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/second")
@@ -165,6 +174,132 @@ final class FlowTests: XCTestCase {
         tap(app.buttons["copy"])
         tap(app.buttons["finishShare"])
         XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/demo01")
+    }
+
+    @MainActor
+    func testPeriodAndFullNameOnReusableLinks() {
+        let app = launch("--windows")
+        tap(app.buttons["signIn"])
+        tab("検索", in: app)
+        let first = "01940000-0000-7000-8000-000000000001"
+        let second = "01940000-0000-7000-8000-000000000002"
+        let third = "01940000-0000-7000-8000-000000000003"
+        let scheduled = app.buttons["row-" + first]
+        XCTAssertTrue(scheduled.waitForExistence(timeout: 10))
+        XCTAssertTrue(scheduled.label.contains("公開開始前"))
+        XCTAssertFalse(scheduled.label.contains("hidden"))
+        XCTAssertTrue(app.buttons["row-" + second].label.contains("期限切れ"))
+        XCTAssertTrue(app.buttons["row-" + third].label.contains("公開期間を確認できません"))
+        capture("Publication periods", in: app)
+        tap(app.buttons["copy-" + second])
+        XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/ended")
+        tap(scheduled)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '公開開始前'"))
+            .firstMatch.waitForExistence(timeout: 10))
+        tap(app.buttons["copy"])
+        XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/soon")
+        tap(app.buttons["showQR"])
+        XCTAssertTrue(app.images["qr"].waitForExistence(timeout: 10))
+        tap(app.buttons["closeQR"])
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'hidden'")).firstMatch.exists)
+        let fullName = app.staticTexts["fullName"]
+        XCTAssertTrue(fullName.waitForExistence(timeout: 10))
+        XCTAssertEqual(fullName.label, String(repeating: "案内", count: 255) + "末尾")
+        app.swipeUp()
+        capture("Full link title", in: app)
+    }
+
+    @MainActor
+    func testVisiblePeriodUpdatesWithoutAnotherSearch() {
+        let app = launch("--boundary")
+        tap(app.buttons["signIn"])
+        tab("検索", in: app)
+        let scheduled = app.buttons.matching(NSPredicate(format: "label CONTAINS '公開開始前'")).firstMatch
+        XCTAssertTrue(scheduled.waitForExistence(timeout: 10))
+        let ending = app.buttons.matching(NSPredicate(format: "label CONTAINS '公開終了予定'")).firstMatch
+        tap(ending)
+        let expired = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '期限切れ'")).firstMatch
+        XCTAssertTrue(expired.waitForExistence(timeout: 10))
+        tap(app.buttons["copy"])
+        XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/window")
+    }
+
+    @MainActor
+    func testExactAddressDoesNotCopyTheSameSlugOnAnotherHost() {
+        let app = launch("--addresses")
+        tap(app.buttons["signIn"])
+        tab("検索", in: app)
+        let first = "01940000-0000-7000-8000-000000000001"
+        let second = "01940000-0000-7000-8000-000000000002"
+        let query = app.textFields["search"]
+        let target = "https://short.test/guide"
+        tap(query)
+        query.typeText(target + "\n")
+        let retry = app.buttons["retrySearch"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["copy-" + first].exists)
+        tap(retry)
+        XCTAssertTrue(app.staticTexts["ここまでに一致する短縮URLはありません。"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["copy-" + first].exists)
+        tap(app.buttons["next"])
+        tap(app.buttons["copy-" + second])
+        XCTAssertEqual(app.staticTexts["clipboard"].label, target)
+        XCTAssertFalse(app.buttons["row-" + first].exists)
+        capture("Exact public URL", in: app)
+        tap(app.switches["favorites"].switches.firstMatch)
+        XCTAssertTrue(app.staticTexts["該当するリンクはありません。"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["copy-" + first].exists)
+        tap(app.buttons["文字列検索"])
+        tap(app.buttons["copy-" + first])
+        XCTAssertEqual(app.staticTexts["clipboard"].label, "https://other.test/guide")
+        XCTAssertFalse(app.buttons["row-" + second].exists)
+        tap(app.buttons["短縮URLに一致"])
+        XCTAssertTrue(app.staticTexts["該当するリンクはありません。"].waitForExistence(timeout: 10))
+        tap(app.switches["favorites"].switches.firstMatch)
+        tap(app.buttons["next"])
+        tap(app.buttons["row-" + second])
+        XCTAssertTrue(app.staticTexts["shortURL"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["shortURL"].label, target)
+    }
+
+    @MainActor
+    func testAddressCycleStopsBeforeReturningToAnEarlierBatch() {
+        let app = launch("--address-cycle")
+        tap(app.buttons["signIn"])
+        tab("検索", in: app)
+        let query = app.textFields["search"]
+        tap(query)
+        query.typeText("https://short.test/guide\n")
+        tap(app.buttons["next"])
+        let retry = app.buttons["retrySearch"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertEqual(retry.label, "最初から検索")
+        XCTAssertFalse(app.buttons["next"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'copy-'")).firstMatch.exists)
+        tap(retry)
+        XCTAssertTrue(app.buttons["next"].waitForExistence(timeout: 10))
+        XCTAssertFalse(retry.exists)
+    }
+
+    @MainActor
+    func testLongAddressOnlyOffersAnExactLookup() {
+        let app = launch("--long-address")
+        tap(app.buttons["signIn"])
+        tab("検索", in: app)
+        let query = app.textFields["search"]
+        let label = String(repeating: "a", count: 63)
+        let domain = [label, label, label, String(label.prefix(61))].joined(separator: ".")
+        let address = "https://" + domain + "/" + String(repeating: "b", count: 64)
+        tap(query)
+        query.typeText(address + "\n")
+        let row = app.buttons["row-01940000-0000-7000-8000-000000000001"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertEqual(query.value as? String, address)
+        XCTAssertFalse(app.buttons["文字列検索"].exists)
+        XCTAssertFalse(app.segmentedControls["searchMode"].exists)
+        tap(row)
+        XCTAssertTrue(app.staticTexts["shortURL"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["shortURL"].label, address)
     }
 
     @MainActor

@@ -21,17 +21,22 @@ private actor OfflineAPI: HTTPTransport {
         let slug: String
         let title: String
         var favorite = false
+        var domain = "short.test"
+        var startsAt: String?
+        var expiresAt: String?
         var id: String { String(format: "01940000-0000-7000-8000-%012d", index) }
         var etag: String { "\"sl-\(id)-v1\"" }
         var receipt: [String: Any] {
             [
                 "id": id, "slug": slug, "status": "active", "revision": 1,
-                "shortUrl": "https://short.test/\(slug)", "destinationUrl": destination,
+                "shortUrl": "https://\(domain)/\(slug)", "destinationUrl": destination,
                 "createdAt": "2026-12-01T00:00:00.000Z",
             ]
         }
         var row: [String: Any] {
-            receipt.merging(["title": title, "isFavorite": favorite, "etag": etag]) { _, value in value }
+            let fields: [String: Any] = ["title": title, "isFavorite": favorite, "etag": etag,
+                                         "startsAt": startsAt ?? NSNull(), "expiresAt": expiresAt ?? NSNull()]
+            return receipt.merging(fields) { _, value in value }
         }
     }
 
@@ -39,6 +44,8 @@ private actor OfflineAPI: HTTPTransport {
     private var entries: [Entry] = []
     private var loseFirstWrite = ProcessInfo.processInfo.arguments.contains("--lose-first-write")
     private var failSecondPage = false
+    private let windows = ProcessInfo.processInfo.arguments.contains("--windows")
+    private let addresses = ProcessInfo.processInfo.arguments.contains("--addresses")
 
     init() {
         if ProcessInfo.processInfo.arguments.contains("--paging") {
@@ -47,6 +54,29 @@ private actor OfflineAPI: HTTPTransport {
                 Entry(index: 2, destination: "https://source.test/two", slug: "second", title: "資料その2", favorite: true),
             ]
             failSecondPage = true
+        } else if addresses {
+            entries = [
+                Entry(index: 1, destination: "https://short.test/guide", slug: "guide",
+                      title: "案内", favorite: true, domain: "other.test"),
+                Entry(index: 3, destination: "https://source.test/three", slug: "guide", title: "案内", domain: "third.test"),
+                Entry(index: 4, destination: "https://source.test/four", slug: "guides", title: "案内"),
+                Entry(index: 2, destination: "https://source.test/two", slug: "guide", title: "案内"),
+            ]
+            failSecondPage = true
+        } else if ProcessInfo.processInfo.arguments.contains("--long-address") {
+            let label = String(repeating: "a", count: 63)
+            let domain = [label, label, label, String(label.prefix(61))].joined(separator: ".")
+            entries = [Entry(index: 1, destination: "https://source.test/one", slug: String(repeating: "b", count: 64),
+                             title: "長い短縮URL", domain: domain)]
+        } else if windows {
+            entries = [
+                Entry(index: 1, destination: "https://source.test/one?hidden#also-hidden", slug: "soon",
+                      title: String(repeating: "案内", count: 255) + "末尾", startsAt: "2099-01-01T00:00:00.000Z"),
+                Entry(index: 2, destination: "https://source.test/two", slug: "ended",
+                      title: "終了した案内", expiresAt: "2001-01-01T00:00:00.000Z"),
+                Entry(index: 3, destination: "https://source.test/three", slug: "check",
+                      title: "時刻不明の案内", expiresAt: "invalid"),
+            ]
         }
     }
 
@@ -83,18 +113,42 @@ private actor OfflineAPI: HTTPTransport {
             }
             return try json(entry.receipt, status: 201, etag: entry.etag)
         }
-        let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        let query = fields.first { $0.name == "q" }?.value ?? ""
-        let favorites = fields.contains { $0.name == "favorite" && $0.value == "true" }
-        let next = fields.contains { $0.name == "cursor" && $0.value == "second" }
-        let matches = entries.filter {
-            (!favorites || $0.favorite) && (query.isEmpty || $0.slug.contains(query) || $0.title.contains(query))
+        if ProcessInfo.processInfo.arguments.contains("--boundary") {
+            let now = Date.now
+            let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            let example = Entry(index: 1, destination: "https://source.test/window", slug: "window",
+                                title: "短い公開期間", startsAt: now.addingTimeInterval(5).formatted(style),
+                                expiresAt: now.addingTimeInterval(10).formatted(style))
+            return try json(["items": [example.row], "nextCursor": NSNull()])
         }
-        if next && failSecondPage {
+        let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let query = fields.first { $0.name == "q" }?.value?.lowercased() ?? ""
+        let favorites = fields.contains { $0.name == "favorite" && $0.value == "true" }
+        let cursor = fields.first { $0.name == "cursor" }?.value
+        if query == "guide", ProcessInfo.processInfo.arguments.contains("--address-cycle") {
+            let index = Int(cursor ?? "0") ?? 0
+            let next = index == 4 ? 1 : index + 1
+            let row = Entry(index: index + 1, destination: "https://source.test/page", slug: "guide",
+                            title: "案内", domain: "\(index).other.test")
+            return try json(["items": [row.row], "nextCursor": String(next)])
+        }
+        let matches = entries.filter {
+            (!favorites || $0.favorite) && (query.isEmpty || $0.slug.contains(query) ||
+                $0.title.lowercased().contains(query) || $0.destination.lowercased().contains(query))
+        }
+        let cursors = addresses ? matches.indices.dropFirst().map(String.init) : ["second"]
+        if let cursor, !cursors.contains(cursor) { throw LinkError.invalid }
+        if cursor != nil && failSecondPage {
             failSecondPage = false
             return try json([:], status: 503)
         }
-        if !next && matches.count > 1 {
+        if addresses {
+            let index = Int(cursor ?? "0") ?? 0
+            let next = index + 1 < matches.count ? String(index + 1) : nil
+            let page: [String: Any] = ["items": matches.dropFirst(index).prefix(1).map(\.row), "nextCursor": next ?? NSNull()]
+            return try json(page)
+        }
+        if !windows && cursor == nil && matches.count > 1 {
             return try json(["items": [matches[0].row], "nextCursor": "second"])
         }
         // Repeat the previous page's last row to simulate an update during pagination.

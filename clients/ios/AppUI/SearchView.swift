@@ -6,11 +6,12 @@ struct SearchView: View {
     let copy: (URL) -> Void
     let recentChange: UUID
     @State private var query = ""
+    @State private var matchShortURL = true
     @State private var favorites = false
     @State private var links: [ShortLink] = []
-    @State private var cursor: String?
+    @State private var continuation: LinkSearch?
     @State private var request: Task<Void, Never>?
-    @State private var error = ""
+    @State private var error: LinkError?
     @State private var loaded = false
     @State private var lastRefresh: UUID?
     @State private var detail: ShortLink?
@@ -20,15 +21,30 @@ struct SearchView: View {
 
     var body: some View {
         List {
-            Toggle("お気に入りのみ", isOn: $favorites).accessibilityIdentifier("favorites")
+            if !LinkSearch.acceptsText(query) || ShortLink.address(in: query) == nil {
+                favoritesToggle
+            } else if verticalSize == .compact {
+                HStack(spacing: 20) {
+                    searchMode
+                    favoritesToggle.fixedSize()
+                }
+            } else {
+                searchMode
+                favoritesToggle
+            }
             ForEach(links) { link in row(link) }
             if request != nil {
                 ProgressView("読み込み中")
-            } else if !error.isEmpty {
-                Label(error, systemImage: "exclamationmark.triangle")
-                Button("再試行") { load(after: cursor) }.accessibilityIdentifier("retrySearch")
-            } else if let cursor {
-                Button("さらに読み込む") { load(after: cursor) }.accessibilityIdentifier("next")
+            } else if let error {
+                Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
+                Button(error == .repeatedCursor ? "最初から検索" : "再試行") { load(after: continuation) }
+                    .accessibilityIdentifier("retrySearch")
+            } else if let continuation {
+                if links.isEmpty {
+                    Text("ここまでに一致する短縮URLはありません。")
+                }
+                Button(links.isEmpty ? "続きを検索" : "さらに読み込む") { load(after: continuation) }
+                    .accessibilityIdentifier("next")
             } else if links.isEmpty {
                 Text(loaded ? "該当するリンクはありません。" : "検索ボタンを押してください。")
             }
@@ -45,6 +61,7 @@ struct SearchView: View {
         .refreshable { await load().value }
         .onChange(of: query) { _, value in
             reset()
+            matchShortURL = true
             if value.isEmpty { load() }
         }
         .onChange(of: favorites) { _, _ in load() }
@@ -56,6 +73,22 @@ struct SearchView: View {
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled { copied = nil }
         }
+    }
+
+    private var favoritesToggle: some View {
+        Toggle("お気に入りのみ", isOn: $favorites).accessibilityIdentifier("favorites")
+    }
+
+    private var searchMode: some View {
+        Picker("検索方法", selection: Binding(get: { matchShortURL }, set: {
+            matchShortURL = $0
+            load()
+        })) {
+            Text("短縮URLに一致").tag(true)
+            Text("文字列検索").tag(false)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("searchMode")
     }
 
     // A persistent field leaves the iPad tab controls reachable while a filter is active.
@@ -96,6 +129,7 @@ struct SearchView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(link.title.isEmpty ? link.host : link.title).font(.headline).lineLimit(2)
                     Text(link.shortURL.absoluteString).font(.subheadline).foregroundStyle(.secondary)
+                    if let period = link.period { PublicationLabel(period: period) }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
@@ -119,34 +153,37 @@ struct SearchView: View {
     private func reset() {
         request?.cancel()
         request = nil
-        error = ""
+        error = nil
         loaded = false
         links = []
-        cursor = nil
+        continuation = nil
         copied = nil
     }
 
     @discardableResult
-    private func load(after: String? = nil) -> Task<Void, Never> {
+    private func load(after: LinkSearch? = nil) -> Task<Void, Never> {
         if !query.isEmpty { focused = false }
         if after == nil { reset() }
         else if let request { return request }
-        let term = query
-        let onlyFavorites = favorites
+        let search = after ?? LinkSearch(query: query, favorites: favorites, matchShortURL: matchShortURL)
+        let recent = after == nil && query.isEmpty
         let change = recentChange
-        error = ""
+        error = nil
         let task = Task {
             defer { if !Task.isCancelled { request = nil } }
             do {
-                let page = try await client.list(query: term, cursor: after, favorites: onlyFavorites)
+                let page = try await search.load(using: client)
                 guard !Task.isCancelled else { return }
                 let shown = Set(links.map(\.id))
                 links += page.links.filter { !shown.contains($0.id) }
-                cursor = page.nextCursor
+                continuation = page.next
                 loaded = true
-                if after == nil && term.isEmpty { lastRefresh = change }
+                if recent { lastRefresh = change }
             } catch {
-                if !Task.isCancelled { self.error = LinkError.message(error) }
+                guard !Task.isCancelled else { return }
+                let failure = error as? LinkError ?? .unavailable
+                if failure == .repeatedCursor { continuation = nil }
+                self.error = failure
             }
         }
         request = task
