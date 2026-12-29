@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { linkId } from '@shoug-link/admin-contract/links';
 import type { AnalyticsReport } from '@shoug-link/admin-contract/analytics';
 import Alert from '@mui/material/Alert';
@@ -8,7 +8,7 @@ import Container from '@mui/material/Container';
 import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
-import { LinkPicker } from './LinkPicker.tsx';
+import { LinkPicker, type PickerNavigation, type PickerOrigin } from './LinkPicker.tsx';
 import { Comparison, type ComparisonSelection } from './Comparison.tsx';
 import { errorText, invalidPeriod, japanDate, labels, loadAnalytics, type CheckAccess,
   preceding, query, readFilters, type Filters } from './model.ts';
@@ -56,19 +56,21 @@ function PeriodForm({current,apply}:{current:Filters;apply:(filters:Filters)=>vo
 
 type Loaded={data:AnalyticsReport;prior?:AnalyticsReport};
 
-function Report({id,filters,children}:{id?:string;filters:Filters;children:ReactNode}) {
+function Report({id,filters,children,navigation}:{id?:string;filters:Filters;children:ReactNode;navigation:PickerNavigation}) {
   const [result,setResult]=useState<Loaded>();
   const [error,setError]=useState('');
   const [attempt,setAttempt]=useState(0);
+  const {forget}=navigation;
   // A later denied or missing resource must also remove any already-visible
   // reports, identities and search results. Retrying starts with a fresh read.
   const checkAccess=useCallback((reason:unknown)=>{
     const status=(reason as {status?:number})?.status;
     if (status!==401 && status!==403 && status!==404) return false;
+    forget();
     setResult(undefined);
     setError(errorText(reason));
     return true;
-  },[]);
+  },[forget]);
   useEffect(()=>{
     const abort=new AbortController();
     const {signal}=abort;
@@ -76,9 +78,9 @@ function Report({id,filters,children}:{id?:string;filters:Filters;children:React
     Promise.all([loadAnalytics(filters,id,signal),
       filters.compare ? loadAnalytics(preceding(filters),id,signal) : undefined])
       .then(([data,prior])=>{ if (!signal.aborted) setResult({data,prior}); })
-      .catch(cause=>{ if (!signal.aborted) setError(errorText(cause)); });
+      .catch(cause=>{ if (!signal.aborted && !checkAccess(cause)) setError(errorText(cause)); });
     return ()=>abort.abort();
-  },[id,filters,attempt]);
+  },[id,filters,attempt,checkAccess]);
   if (error) return <>
     {children}
     <Box>
@@ -87,11 +89,11 @@ function Report({id,filters,children}:{id?:string;filters:Filters;children:React
     </Box>
   </>;
   if (!result) return <Typography role="status">集計を読み込んでいます。</Typography>;
-  return <ReportContent result={result} filters={filters} checkAccess={checkAccess}>{children}</ReportContent>;
+  return <ReportContent result={result} filters={filters} checkAccess={checkAccess} navigation={navigation}>{children}</ReportContent>;
 }
 
-function ReportContent({result,filters,checkAccess,children}:{
-  result:Loaded;filters:Filters;checkAccess:CheckAccess;children:ReactNode;
+function ReportContent({result,filters,checkAccess,children,navigation}:{
+  result:Loaded;filters:Filters;checkAccess:CheckAccess;children:ReactNode;navigation:PickerNavigation;
 }) {
   const [selection,setSelection]=useState<ComparisonSelection>();
   const link=result.data.link;
@@ -100,7 +102,8 @@ function ReportContent({result,filters,checkAccess,children}:{
     <Overview {...result} lookup={lookup} />
     <Box sx={{display:'grid',gap:2,gridTemplateColumns:{xs:'minmax(0,1fr)',md:link?'1fr':'minmax(0,3fr) minmax(0,2fr)'}}}>
       {children}
-      {!link && <LinkPicker filters={filters} selection={selection} change={setSelection} checkAccess={checkAccess} />}
+      {!link && <LinkPicker filters={filters} selection={selection} change={setSelection}
+        checkAccess={checkAccess} navigation={navigation} />}
     </Box>
     {selection?.active && <>
       <Comparison items={selection.items} filters={filters} checkAccess={checkAccess} />
@@ -110,30 +113,66 @@ function ReportContent({result,filters,checkAccess,children}:{
   </>;
 }
 
+function sameTab(event:MouseEvent<HTMLAnchorElement>) {
+  return !event.defaultPrevented && event.button===0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
 export default function AnalyticsPage() {
   const [filters,setFilters]=useState(()=>readFilters(location.search));
   const [version,setVersion]=useState(0);
+  const [origin,setOrigin]=useState<PickerOrigin>();
+  const forget=useCallback(()=>setOrigin(undefined),[]);
+  const title=useRef<HTMLHeadingElement>(null);
+  const leaving=useRef(false);
   const id=location.pathname==='/analytics' ? undefined : location.pathname.split('/')[2];
+  // Only the current same-tab round trip has a return point. Search text
+  // and cursors never enter history, the URL, or browser storage.
+  const navigation:PickerNavigation={origin,forget,open(event,source) {
+    if (!sameTab(event)) return;
+    event.preventDefault();
+    history.pushState(null,'',event.currentTarget.href);
+    setOrigin(source);
+    setVersion(n=>n+1);
+  }};
+  useLayoutEffect(()=>{
+    if (id && origin) {
+      title.current?.focus({preventScroll:true});
+      window.scrollTo(0,0);
+    }
+  },[id,origin]);
   useEffect(()=>{
     document.title='アクセス分析 | Shoug Link';
-    const pop=()=>{setFilters(readFilters(location.search));setVersion(n=>n+1);};
+    const pop=()=>{
+      leaving.current=false;
+      const next=readFilters(location.search);
+      if (query(next)!==query(filters)) forget();
+      setFilters(next);
+      setVersion(n=>n+1);
+    };
     window.addEventListener('popstate',pop);
     return ()=>window.removeEventListener('popstate',pop);
-  },[]);
+  },[filters,forget]);
   const problem=invalidPeriod(filters);
   const form=<PeriodForm key={'period'+version} current={filters} apply={next=>{
     const path=location.pathname+query(next);
     if (path!==location.pathname+location.search) history.pushState(null,'',path);
+    forget();
     setFilters(next);setVersion(n=>n+1);
   }} />;
   return <Container component="main" maxWidth="lg" sx={{py:3}}>
     <Stack spacing={2}>
-      <Typography component="h1" variant="h4">{id?'リンク別のアクセス分析':'アクセス分析'}</Typography>
+      <Typography key={id} component="h1" variant="h4" tabIndex={-1} ref={title}>{id?'リンク別のアクセス分析':'アクセス分析'}</Typography>
       <Typography variant="body2" color="text.secondary">転送が成立した回数を日本時間（JST）で集計します。</Typography>
-      {id && <Box><Button href={'/analytics'+query(filters)}>すべてのリンクの分析へ</Button></Box>}
+      {id && <Box><Button href={'/analytics'+query(filters)} onClick={event=>{
+        if (origin?.id!==id || !sameTab(event)) return;
+        event.preventDefault();
+        if (leaving.current) return;
+        leaving.current=true;
+        history.back();
+      }}>すべてのリンクの分析へ</Button></Box>}
       {problem ? <>{form}<Alert severity="warning">{problem}</Alert></> :
         (id!==undefined && !linkId.safeParse(id).success ? <Alert severity="warning">リンクを確認してください。</Alert> :
-          <Report key={version} id={id} filters={filters}>{form}</Report>)}
+          <Report key={version} id={id} filters={filters} navigation={navigation}>{form}</Report>)}
     </Stack>
   </Container>;
 }

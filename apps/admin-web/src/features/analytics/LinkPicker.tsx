@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import type { AnalyticsTopLinks } from '@shoug-link/admin-contract/analytics';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -9,13 +9,24 @@ import { listError } from '../links/list/model.ts';
 import { Choices, LinkLabel, type ChooseLinks } from './Comparison.tsx';
 import { controls, panel } from './Results.tsx';
 import { RankedUrl } from './ReportUrl.tsx';
-import { errorText, loadRanking, query, SearchChanged, searchLinks, type CheckAccess, type Filters, type SearchPage } from './model.ts';
+import { errorText, loadRanking, query, SearchChanged, searchLinks, type CheckAccess, type Filters,
+  type PagePosition, type SearchPage } from './model.ts';
 
-type Action='search'|'next'|'top';
-type Results={ranking:AnalyticsTopLinks} | {pages:SearchPage[];index:number};
+type Action='search'|'next'|'previous'|'resume'|'top';
+type Results={ranking:AnalyticsTopLinks} | {pages:(SearchPage|PagePosition)[];index:number};
+
+// No titles, URLs or old rows cross the individual-report boundary.
+export type PickerOrigin={id:string;search:string;previous?:PagePosition[]};
+export type PickerNavigation={
+  origin?:PickerOrigin;
+  open:(event:MouseEvent<HTMLAnchorElement>,source:PickerOrigin)=>void;
+  forget:()=>void;
+};
 
 type Props={filters:Filters;checkAccess:CheckAccess};
-function Ranking({ranking,filters,checkAccess}:Props & {ranking:AnalyticsTopLinks}) {
+function Ranking({ranking,filters,checkAccess,open}:Props & {
+  ranking:AnalyticsTopLinks;open:(event:MouseEvent<HTMLAnchorElement>,id:string)=>void;
+}) {
   const sameSlug=new Set(ranking.links.map(link=>link.slug)).size!==ranking.links.length;
   return <>
     {ranking.daily.some(row=>row.sampled || row.status!=='complete') &&
@@ -27,7 +38,7 @@ function Ranking({ranking,filters,checkAccess}:Props & {ranking:AnalyticsTopLink
     <Box component="ol" sx={{m:0,pl:0,listStyle:'none'}}>
       {ranking.links.map((link,index)=><Box component="li" key={link.id} sx={{borderBottom:1,borderColor:'divider',
         display:'flex',alignItems:'center',flexWrap:'wrap',justifyContent:'space-between',gap:0.5,py:0.5}}>
-        <Button href={'/links/'+link.id+'/analytics'+query(filters)} sx={{textAlign:'left',
+        <Button href={'/links/'+link.id+'/analytics'+query(filters)} onClick={event=>open(event,link.id)} sx={{textAlign:'left',
           justifyContent:'flex-start',px:0.5,maxWidth:'100%',flexWrap:'wrap',gap:0.75,borderRadius:2}}>
           <Box component="span" sx={{color:'text.secondary'}}>{index+1}位</Box>
           <bdi dir="ltr">/{link.slug}</bdi> 推定 {link.clicks.toLocaleString('ja-JP')}件
@@ -38,8 +49,9 @@ function Ranking({ranking,filters,checkAccess}:Props & {ranking:AnalyticsTopLink
   </>;
 }
 
-export function LinkPicker({filters,selection,change,checkAccess}:Props & ChooseLinks) {
-  const [search,setSearch]=useState('');
+export function LinkPicker({filters,selection,change,checkAccess,navigation}:Props & ChooseLinks & {navigation:PickerNavigation}) {
+  const {origin}=navigation;
+  const [search,setSearch]=useState(origin?.search ?? '');
   const [busy,setBusy]=useState<Action>();
   const [error,setError]=useState<{text:string;retry:Action}>();
   const [result,setResult]=useState<Results>();
@@ -49,15 +61,28 @@ export function LinkPicker({filters,selection,change,checkAccess}:Props & Choose
   const section=useRef<HTMLElement>(null);
   const heading=useRef<HTMLHeadingElement>(null);
   const alert=useRef<HTMLDivElement>(null);
-  useLayoutEffect(()=>()=>request.current?.abort(),[]);
+  const returning=useRef(origin?.id);
   useLayoutEffect(()=>{
+    if (origin) void run(origin.previous ? 'resume' : 'top');
+    return ()=>{
+      request.current?.abort();
+      request.current=null;
+    };
+  },[]);
+  useLayoutEffect(()=>{
+    if (busy || (!result && !error)) return;
+    const id=returning.current;
+    if (!error) returning.current=undefined;
     const active=document.activeElement;
-    if (busy || active?.matches('input') || (active!==document.body && !section.current?.contains(active))) return;
-    const target=error ? alert.current : heading.current;
+    if (active?.matches('input') || (active!==document.body && (id || !section.current?.contains(active)))) return;
+    const link=id && section.current?.querySelector<HTMLAnchorElement>('a[href^="/links/'+id+'/analytics"]');
+    const target=error ? alert.current : link || heading.current;
     target?.focus();
   },[result,busy,error]);
 
   function clear() {
+    navigation.forget();
+    returning.current=undefined;
     request.current?.abort();
     request.current=null;
     setBusy(undefined);
@@ -68,21 +93,26 @@ export function LinkPicker({filters,selection,change,checkAccess}:Props & Choose
   const found=result && 'pages' in result ? result : undefined;
   const current=found?.pages[found.index];
   const ranking=result && 'ranking' in result ? result.ranking : undefined;
-  const offset=found ? found.pages.slice(0,found.index).reduce((sum,page)=>sum+page.items.length,0) : 0;
+  const earlier=found?.pages.slice(0,found.index) ?? [];
+  // A valid cursor lets us continue, not infer how many preceding rows still exist.
+  const offset=earlier.some(page=>!page.items) ? undefined : earlier.reduce((n,page)=>n+page.items!.length,0);
   async function run(action:Action) {
     if (request.current || (action!=='top' && !search.trim())) return;
     const controller=request.current=new AbortController();
     const {signal}=controller;
     setBusy(action);
     setError(undefined);
-    if (action!=='next') setResult(undefined);
+    if (action!=='next' && action!=='previous') setResult(undefined);
     try {
       if (action==='top') {
         const ranking=await loadRanking(filters,signal);
         if (!signal.aborted) setResult({ranking});
       } else {
-        const previous=action==='next' && found ? found.pages : [];
+        const previous=action==='next' && found ? found.pages :
+          action==='previous' && found ? found.pages.slice(0,found.index-1) :
+          action==='resume' ? origin?.previous ?? [] : [];
         const page=await searchLinks(search.trim(),previous,signal);
+        if (action==='resume' && !page.items.some(item=>item.id===origin?.id)) throw new SearchChanged();
         if (latestSelection.current?.items.some(selected=>page.items.some(item=>item.id===selected.id ?
           item.shortUrl!==selected.shortUrl || item.title!==selected.title : item.shortUrl===selected.shortUrl))) {
           throw new SearchChanged();
@@ -94,6 +124,8 @@ export function LinkPicker({filters,selection,change,checkAccess}:Props & Choose
       const changed=reason instanceof SearchChanged;
       const text=action==='top' ? errorText(reason) : listError(reason);
       if (changed) {
+        navigation.forget();
+        returning.current=undefined;
         setResult(undefined);
         change();
         setError({text:'検索結果が変わりました。先頭から検索し直してください。',retry:'search'});
@@ -109,11 +141,11 @@ export function LinkPicker({filters,selection,change,checkAccess}:Props & Choose
   function turn(index:number) {
     if (!found || request.current) return;
     setError(undefined);
-    if (found.pages[index]) setResult({...found,index});
-    else void run('next');
+    if (found.pages[index]?.items) setResult({...found,index});
+    else void run(index<found.index?'previous':'next');
   }
 
-  const empty=(current?.items.length ?? ranking?.links.length)===0;
+  const empty=(current?.items?.length ?? ranking?.links.length)===0;
   return <Paper component="section" ref={section} elevation={0} sx={{...panel,...controls}}>
     <Typography component="h2" variant="h6">リンク別の分析</Typography>
     <Box component="form" sx={{display:'flex',flexWrap:'wrap',gap:1,mt:1,alignItems:'end',
@@ -137,11 +169,17 @@ export function LinkPicker({filters,selection,change,checkAccess}:Props & Choose
       <Box><Button onClick={()=>run(error.retry)}>{error.retry==='next'?'続きを再試行':'再試行'}</Button></Box>
     </Alert>}
     {result && <Typography component="h3" variant="subtitle2" ref={heading} tabIndex={-1} sx={{mt:1}}>
-      {ranking ? '転送数の上位' : current?.items.length ? '検索結果　'+(offset+1)+'〜'+(offset+current.items.length)+'件目' : '検索結果'}
+      {ranking ? '転送数の上位' : !current?.items?.length ? '検索結果' :
+        offset===undefined ? '検索結果　前回の続き（'+current.items.length+'件）' :
+          '検索結果　'+(offset+1)+'〜'+(offset+current.items.length)+'件目'}
+    </Typography>}
+    {ranking && search.trim() && <Typography variant="body2">
+      上位はすべてのリンクが対象です。検索語では絞り込みません。
     </Typography>}
     {empty ? <Typography>表示できるリンクがありません。</Typography> :
-      ranking ? <Ranking ranking={ranking} filters={filters} checkAccess={checkAccess} /> :
-      current && found && <>
+      ranking ? <Ranking ranking={ranking} filters={filters} checkAccess={checkAccess}
+        open={(event,id)=>navigation.open(event,{id,search})} /> :
+      current?.items && found && <>
         <Box component="ul" sx={{listStyle:'none',p:0,m:0}}>
           {current.items.map(item=>{
             const checked=selection?.items.some(other=>other.id===item.id);
@@ -153,6 +191,8 @@ export function LinkPicker({filters,selection,change,checkAccess}:Props & Choose
                     [...selection.items,item],active:false})} />
                 <LinkLabel item={item} />
               </Box> : <Button href={'/links/'+item.id+'/analytics'+query(filters)}
+                onClick={event=>navigation.open(event,{id:item.id,search,
+                  previous:earlier.map(({nextCursor})=>({nextCursor}))})}
                 sx={{width:'100%',display:'block',textAlign:'left',py:1.25,px:1,borderRadius:2}}>
                 <LinkLabel item={item} />
               </Button>}

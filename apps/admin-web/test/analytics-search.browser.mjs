@@ -132,6 +132,139 @@ for (const width of [1280,320]) test('find the right report across pages and rec
   await fits(page);
 });
 
+for (const width of [1280,320]) test('return to a fresh candidate page without another history entry at '+width,async t=>{
+  const {page,state}=await open(t,width);
+  const visit=target=>width===320 ? target.tap() : target.press('Enter');
+  const input=page.getByLabel('リンク検索');
+  const size=()=>page.evaluate(()=>history.length);
+  const before=await size();
+  if (width===320) await page.locator('html').evaluate(el=>{el.style.fontSize='125%';});
+  await input.fill('上映会');
+  await input.press('Enter');
+  await button(page,'次のページ').click();
+  await visit(page.getByRole('link',{name:/上映会 11.*event11\.test/}));
+  await page.getByText(rows[10].shortUrl,{exact:true}).waitFor();
+  assert.equal(await size(),before+1);
+  assert.ok(await page.getByRole('heading',{level:1}).evaluate(el=>document.activeElement===el));
+  const hold=Promise.withResolvers();
+  state.reply=async(path,url)=>{
+    if (path!=='links' || !url.searchParams.has('cursor')) return;
+    await hold.promise;
+    return {json:{items:[{...rows[10],title:'変更後の上映会'},rows[11]],nextCursor:null}};
+  };
+  await visit(page.getByRole('link',{name:'すべてのリンクの分析へ'}));
+  await page.getByText('リンクを確認しています。').waitFor();
+  assert.equal(await page.getByText(rows[10].shortUrl,{exact:true}).count(),0);
+  hold.resolve();
+  const refreshed=page.getByRole('link',{name:/変更後の上映会.*event11\.test/});
+  await refreshed.waitFor();
+  await page.getByRole('heading',{name:/前回の続き（2件）/}).waitFor();
+  assert.equal(await input.inputValue(),'上映会');
+  assert.equal(await size(),before+1);
+  assert.equal(page.url(),origin+'/analytics'+period);
+  assert.ok(await refreshed.evaluate(el=>document.activeElement===el && el.getBoundingClientRect().top>=0 &&
+    el.getBoundingClientRect().top<innerHeight));
+  const pages=state.paths.filter(path=>path.startsWith('links?'));
+  assert.equal(pages.length,3);
+  assert.equal(pages[1],pages[2]);
+  assert.equal(await page.evaluate(()=>history.state),null);
+  assert.doesNotMatch(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage])),/上映会|event11|cursor/);
+  await page.goForward();
+  await page.getByText(rows[10].shortUrl,{exact:true}).waitFor();
+  await page.goBack();
+  await refreshed.waitFor();
+  assert.ok(await refreshed.evaluate(el=>document.activeElement===el));
+  await button(page,'前のページ').click();
+  await page.getByRole('link',{name:/上映会 2.*event2\.test/}).waitFor();
+  await button(page,'2件を比較').click();
+  await selected(page,2).check();
+  await button(page,'次のページ').click();
+  await selected(page,11).check();
+  await button(page,'比較する').click();
+  await button(page,'比較した2件をJSONで保存').waitFor();
+  await button(page,'比較対象を変更').click();
+  assert.ok(await selected(page,11).isChecked());
+  assert.ok(await button(page,'比較結果へ').isEnabled());
+  assert.equal(await size(),before+1);
+  await fits(page);
+  await page.reload();
+  assert.equal(await input.inputValue(),'');
+  assert.equal(await comparison(page).count(),0);
+});
+
+test('leaving a denied report or retrying a denied return forgets the search',async t=>{
+  const {page,state}=await open(t,320);
+  const input=page.getByLabel('リンク検索');
+  for (const status of [401,403]) {
+    await input.fill('上映会');
+    await input.press('Enter');
+    const item=page.getByRole('link',{name:/上映会 1.*event1\.test/});
+    await item.waitFor();
+    if (status===401) state.reply=path=>path===reportPath(1) ? {status} : undefined;
+    await item.click();
+    if (status===401) await page.getByText(/ログインの有効期限/).waitFor();
+    else {
+      await page.getByText(rows[0].shortUrl,{exact:true}).waitFor();
+      state.reply=path=>path==='links' ? {status} : undefined;
+    }
+    await page.goBack();
+    if (status===403) {
+      await page.getByText(/権限がありません/).waitFor();
+      assert.doesNotMatch(await page.locator('body').innerText(),/上映会|event1|poster/);
+      await button(page,'再試行').click();
+    }
+    state.reply=undefined;
+    assert.equal(await input.inputValue(),'');
+    assert.equal(await item.count(),0);
+  }
+  assert.equal(state.paths.filter(path=>path.startsWith('links?')).length,3);
+});
+
+test('a changed return page restarts at the beginning and typing cancels a delayed return',async t=>{
+  const {page,state}=await open(t,320);
+  const input=page.getByLabel('リンク検索');
+  await input.fill('上映会');
+  await input.press('Enter');
+  await button(page,'次のページ').click();
+  await page.getByRole('link',{name:/上映会 11.*event11\.test/}).click();
+  await page.getByText(rows[10].shortUrl,{exact:true}).waitFor();
+  state.reply=(path,url)=>path==='links' && url.searchParams.has('cursor') ?
+    {json:{items:rows.slice(11),nextCursor:null}} : undefined;
+  await page.goBack();
+  await page.getByText(/検索結果が変わりました/).waitFor();
+  assert.equal(await page.getByText(rows[11].shortUrl,{exact:true}).count(),0);
+  await button(page,'再試行').click();
+  await page.getByRole('link',{name:/上映会 1.*event1\.test/}).click();
+  await page.getByText(rows[0].shortUrl,{exact:true}).waitFor();
+  const wait=Promise.withResolvers();
+  state.reply=async path=>{if (path==='links') await wait.promise;};
+  await page.goBack();
+  await page.getByText('リンクを確認しています。').waitFor();
+  await input.fill('別の検索');
+  wait.resolve();
+  await input.press('End');
+  await input.press('1');
+  assert.equal(await input.inputValue(),'別の検索1');
+  assert.equal(await page.getByText(rows[0].shortUrl,{exact:true}).count(),0);
+});
+
+test('return from a ranked link follows its current rank and does not repeat its URL lookup',async t=>{
+  const {page,state}=await open(t,320);
+  await page.getByLabel('リンク検索').fill('上映会');
+  await button(page,'転送数の上位を表示').click();
+  await page.getByRole('link',{name:/^12位/}).click();
+  await page.getByText(rows[11].shortUrl,{exact:true}).waitFor();
+  state.reply=path=>path==='analytics/top-links' ? {json:{timeZone:'Asia/Tokyo',daily:[quality],
+    links:[{id:id(12),slug,clicks:6}],truncated:false}} : undefined;
+  await page.goBack();
+  const first=page.getByRole('link',{name:/^1位.*6件/});
+  await first.waitFor();
+  assert.ok(await first.evaluate(el=>document.activeElement===el));
+  await page.getByText(/検索語では絞り込みません/).waitFor();
+  assert.equal(await page.getByText(rows[11].shortUrl,{exact:true}).count(),0);
+  assert.deepEqual(state.paths.filter(path=>path.startsWith('links/') && !path.includes('?')),['links/'+id(12)]);
+});
+
 test('ranking resolves only requested URLs and does not substitute another link',async t=>{
   const {page,state}=await open(t,320);
   await button(page,'転送数の上位を表示').click();

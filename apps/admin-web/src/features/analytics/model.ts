@@ -70,6 +70,7 @@ export type SearchPage = {
   items: SearchLink[];
   nextCursor: string|null;
 };
+export type PagePosition = {nextCursor:string|null; items?:never};
 
 // Rankings and individual reports only have an ID and slug. Never infer the
 // host from the slug, another search result, or a default domain.
@@ -85,14 +86,14 @@ export async function loadShortUrl(target:ReportLink, signal:AbortSignal) {
 
 export class SearchChanged extends Error {}
 
-export async function searchLinks(q:string, pages:SearchPage[], signal:AbortSignal):Promise<SearchPage> {
+export async function searchLinks(q:string, pages:(SearchPage|PagePosition)[], signal:AbortSignal):Promise<SearchPage> {
   const cursor=pages.at(-1)?.nextCursor;
   if (pages.length && !cursor) throw new SearchChanged();
   const {items,nextCursor}=await internalList({q,limit:10,...(cursor && {cursor})},signal);
   const ids=new Set<string>(), urls=new Set<string>();
   for (const page of pages) {
     if (nextCursor && page.nextCursor===nextCursor) throw new SearchChanged();
-    for (const item of page.items) { ids.add(item.id); urls.add(item.shortUrl); }
+    for (const item of page.items ?? []) { ids.add(item.id); urls.add(item.shortUrl); }
   }
   if (items.length>10 || (pages.length && !items.length) ||
       (nextCursor!==null && (!nextCursor || nextCursor.length>140 || !items.length))) {
