@@ -24,9 +24,19 @@ function captureTime(record, now) {
   return time;
 }
 
-function reviewHistory(since, verified, latestCapture) {
+function reviewHistory({since, now, captures, verified, latestCapture}) {
   // Older weekly and monthly samples do not describe a continuous history.
   const times = verified.filter(time => time >= since).sort((a,b) => a - b);
+  // The declared history may begin long before the first verified capture.
+  // Count incomplete attempts separately, including one exactly at 'now'.
+  const through = times[0] ?? now;
+  let first;
+  let unverifiedCaptures = 0;
+  for (const time of captures) {
+    if (time < since || time > through) continue;
+    first = Math.min(first ?? time, time);
+    if (time !== times[0]) unverifiedCaptures++;
+  }
   const intervalsOver24h = [];
   for (let i = 1; i < times.length; i++) {
     const overdueMs = times[i] - times[i - 1] - day;
@@ -36,6 +46,13 @@ function reviewHistory(since, verified, latestCapture) {
   }
   return {
     allCapturesSince:new Date(since).toISOString(),
+    initialInterval:{
+      through:new Date(through).toISOString(),
+      firstCaptureAt:first === undefined ? null : new Date(first).toISOString(),
+      unverifiedCaptures,
+      elapsedMs:through - since,
+      overdueMs:Math.max(0, through - since - day),
+    },
     latestCapture,
     firstVerifiedAt:times.length ? new Date(times[0]).toISOString() : null,
     verifiedCount:times.length,
@@ -91,7 +108,7 @@ export function backupCoverage(input, now = Date.now()) {
     latestVerifiedAt:latest === undefined ? null : new Date(latest).toISOString(),
     nextDueAt:latest === undefined ? null : new Date(latest + day).toISOString(),
     unverified, throughUTC:periodStart('daily', anchor), gaps,
-    ...(since === undefined ? {} : {review:reviewHistory(since, verified, latestCapture)}),
+    ...(since === undefined ? {} : {review:reviewHistory({since, now, captures:times, verified, latestCapture})}),
   };
 }
 

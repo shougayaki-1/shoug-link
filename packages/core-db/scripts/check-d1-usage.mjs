@@ -91,19 +91,22 @@ export function checkD1Usage(input, now = Date.now()) {
   const known = [coreBytes, analyticsBytes].filter(db => db.used != null);
   const aligned = known.filter(db => db.time === account.time);
   const subtotal = aligned.reduce((bytes, db) => bytes + BigInt(db.used), 0n);
-  const total = report.accountBytes;
   if (account.used != null) {
     const inconsistent = BigInt(account.used) < subtotal;
     const differentTimes = known.length !== aligned.length;
     if (inconsistent || differentTimes) {
-      if (total.level === 'below-warning') report.accountBytes = { level:'unknown' };
+      if (report.accountBytes.level === 'below-warning') report.accountBytes = { level:'unknown' };
       if (inconsistent) report.accountBytes.inconsistent = true;
       if (differentTimes) report.accountBytes.reason ??= 'different-times';
       delete report.accountBytes.remaining;
     }
-  } else if (timed && account.limit != null) {
-    const bound = assess(subtotal, account.limit);
-    if (bound.threshold) total.lowerBound = bound;
+  }
+  if (timed && account.limit != null && (account.used == null || report.accountBytes.inconsistent)) {
+    // A contradiction leaves both sources in doubt. Use the subtotal only
+    // to prioritize remeasurement, never to replace the total or its review.
+    const assessment = assess(subtotal, account.limit);
+    const field = account.used == null ? 'lowerBound' : 'subtotalAdvisory';
+    if (assessment.threshold) report.accountBytes[field] = assessment;
   }
   return report;
 }

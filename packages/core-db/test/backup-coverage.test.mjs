@@ -81,12 +81,56 @@ test('a complete inventory can still show a past delay in its continuous history
   assert.deepEqual(coverage, baseline);
   assert.deepEqual(review, {
     allCapturesSince, firstVerifiedAt:allCapturesSince, verifiedCount:4,
+    initialInterval:{through:allCapturesSince, firstCaptureAt:allCapturesSince, unverifiedCaptures:0, elapsedMs:0, overdueMs:0},
     latestCapture:{capturedAt:records[0].capturedAt, unverified:[]},
     intervalsOver24h:[{from:records[1].capturedAt, through:records[0].capturedAt, overdueMs:3600000}],
   });
   const newer = backupCoverage({allCapturesSince:entry(now - day).capturedAt, records}, now);
   assert.equal(newer.review.verifiedCount, 1);
   assert.deepEqual(newer.review.intervalsOver24h, []);
+});
+
+test('a long lead-in is visible even when every retention period is covered', () => {
+  const now = Date.parse('2026-12-29T10:00:00Z');
+  const allCapturesSince = '2026-12-17T00:00:00Z';
+  const records = [
+    ...history(now).slice(0,7),
+    entry(Date.UTC(2026,11,7)), entry(Date.UTC(2026,11,14)),
+    ...Array.from({length:11}, (_, month)=>entry(Date.UTC(2026,month,1))),
+  ];
+  const result = backupCoverage({allCapturesSince,records},now);
+  assert.equal(result.complete,true);
+  assert.deepEqual(result.review.intervalsOver24h,[]);
+  const through = '2026-12-23T10:00:00.000Z';
+  assert.deepEqual(result.review.initialInterval,{
+    through, firstCaptureAt:through, unverifiedCaptures:0, elapsedMs:154*3600000, overdueMs:130*3600000,
+  });
+  const earlier = {...entry(Date.UTC(2026,11,17,1)),pairVerified:false,externalVerified:false};
+  const pending = backupCoverage({allCapturesSince, records:[
+    {...entry(now-1),keyVerified:false}, ...records, earlier,
+  ]},now);
+  assert.equal(pending.complete,false);
+  assert.deepEqual(pending.review.initialInterval,{
+    ...result.review.initialInterval, firstCaptureAt:earlier.capturedAt, unverifiedCaptures:1,
+  });
+});
+
+test('the initial interval ends at inspection if none of the recent captures are verified', () => {
+  const now = Date.parse('2026-12-29T00:00:00Z');
+  for (const elapsedMs of [0, day, day+1]) {
+    const start=now-elapsedMs;
+    const allCapturesSince=entry(start).capturedAt;
+    for (const pending of [false,true]) {
+      const records=[entry(start-1)];
+      if (pending) records.push({...entry(now),keyVerified:false});
+      const {review}=backupCoverage({allCapturesSince,records},now);
+      assert.equal(review.firstVerifiedAt,null);
+      assert.deepEqual(review.initialInterval,{
+        through:entry(now).capturedAt, firstCaptureAt:pending?entry(now).capturedAt:null,
+        unverifiedCaptures:pending?1:0, elapsedMs, overdueMs:Math.max(0,elapsedMs-day),
+      });
+    }
+  }
 });
 
 test('only consecutive verified captures count, including one millisecond beyond the deadline', () => {

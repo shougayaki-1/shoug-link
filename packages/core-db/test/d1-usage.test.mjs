@@ -154,6 +154,47 @@ test('a simultaneous known subtotal can establish a warning but never prove acco
   assert.deepEqual(small.accountBytes, { level:'unknown', reason:'missing-used' });
 });
 
+test('a disputed total keeps its own warning separate from an advisory on the simultaneous subtotal', () => {
+  const base = { maxAgeSeconds:60, coreBytes:observation(500, 600), analyticsBytes:observation(450, 600), active };
+  const check = used => checkD1Usage({ ...base, accountBytes:observation(used, 1000) }, now).accountBytes;
+  const advisory = { level:'P1', percent:95, threshold:95 };
+  assert.deepEqual(check(100), { level:'unknown', inconsistent:true, subtotalAdvisory:advisory });
+  assert.deepEqual(check(799), {
+    level:'warning', percent:79.9, threshold:75, review:['clickNotifications'],
+    unit:'bytes', inconsistent:true, subtotalAdvisory:advisory,
+  });
+  assert.deepEqual(check(null), { level:'unknown', reason:'missing-used', lowerBound:advisory });
+  assert.equal(check(950).subtotalAdvisory, undefined);
+  assert.equal(check(950).remaining, 50);
+
+  const time = Date.now();
+  const result = run({ ...base, accountBytes:observation(100, 1000, time),
+    coreBytes:observation(500, 600, time), analyticsBytes:observation(450, 600, time) });
+  assert.equal(result.status, 1);
+  assert.deepEqual(JSON.parse(result.stdout).accountBytes, check(100));
+  assert.equal(result.stderr, '');
+});
+
+test('the advisory requires an aligned, fresh subtotal at the warning threshold and a known account limit', () => {
+  const base = { maxAgeSeconds:60, accountBytes:observation(100, 1000), coreBytes:observation(599, 600) };
+  const check = extra => checkD1Usage({ ...base, ...extra }, now).accountBytes;
+  for (const db of [null, observation(1, 600, now - 1), observation(1, 600, now - 60001),
+    observation(1, 600, now + 1), sample(1)]) {
+    const result = check({ analyticsBytes:db });
+    assert.equal(result.inconsistent, true);
+    assert.equal(result.subtotalAdvisory, undefined);
+  }
+  assert.deepEqual(check({ analyticsBytes:observation(1) }).subtotalAdvisory,
+    { level:'warning', percent:60, threshold:60 });
+  assert.equal(check({ accountBytes:observation(100, null), analyticsBytes:observation(1) }).subtotalAdvisory, undefined);
+  assert.equal(check({ accountBytes:observation(100, 1000, now - 60001) }).subtotalAdvisory, undefined);
+  const high = check({ accountBytes:observation(950, 1000), analyticsBytes:observation(501, 600) });
+  assert.equal(high.level, 'P1');
+  assert.deepEqual(high.subtotalAdvisory, { level:'P1', percent:110, threshold:100 });
+  assert.equal(high.remaining, undefined);
+  assert.equal(high.overBy, undefined);
+});
+
 test('different capacity timestamps cannot falsely confirm or contradict an account total', () => {
   const base = { maxAgeSeconds:60, accountBytes:observation(20), coreBytes:observation(100, 100, now - 1) };
   const different = checkD1Usage(base, now);

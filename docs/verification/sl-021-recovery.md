@@ -64,6 +64,14 @@ Core と Analytics の容量はそれぞれ P2 で、DB ごとに異なる確認
 node --test packages/core-db/test/d1-usage.test.mjs
 ```
 
+### 月次の確認と総容量の不整合（2026-12-29、基点 db2130c）
+
+Context7 は月間上限のため、[D1 の日次枠と月次契約](https://developers.cloudflare.com/d1/platform/pricing/) と [R2 の保管量・操作区分](https://developers.cloudflare.com/r2/pricing/) を公式資料で確認した。[月次の記入例](../operations/recovery.md#月次の費用確認)は合成の机上確認。D1 の日次点検から月次費用を推定しない。実際の契約・使用量・料金の照会や変更は行っていない。
+
+時刻付きの合成例で、総容量の使用量を欠測から799に変えると、小計95%相当の警戒が消えていた。修正後に標準入力で、欠測なら `lowerBound`、100・799なら `inconsistent:true` と `subtotalAdvisory`、950なら総容量の残り50を確認した。矛盾がある場合は残量を表示せず、総容量の入力値に基づく警告と再計測の目安を分けて表示した。
+
+`node --test packages/core-db/test/d1-usage.test.mjs` は13件成功。時刻違い・古い値・未来・時刻の欠落・上限不明を小計の警戒根拠に使わないことを含む。Node.js 24.12.0、pnpm 10.34.10 の `pnpm check` は合成 CLI のループバック通信を許可した環境で345件成功した。
+
 ## 入力の取り違えを想定した追試
 
 2026-12-29、Node.js 24.12.0 の一時領域で合成訓練と20件の試験（復旧9、台帳5、使用量6）が成功した。Context7 は月間上限のため、以下の公式資料を確認した。
@@ -101,6 +109,14 @@ node --test packages/core-db/test/d1-usage.test.mjs
 node --test packages/core-db/test/backup-coverage.test.mjs
 node --test --test-name-pattern='offline comparison is read only|standalone WAL-mode|permissions, dangling|an incident can affect tombstones|Analytics snapshots require|a second name for the same' packages/core-db/test/recovery.test.mjs
 ```
+
+## 取得記録の先頭と復元実績の追試（2026-12-29）
+
+全履歴の開始を12月17日00時 UTC とし、1〜11月に各1世代、12月7日・14日・23〜29日の10時に各1世代を置いた。20世代とも台帳の3項目は確認済み。標準入力から世代点検を実行すると、日・週・月の保持条件を満たして終了値0、検証済み世代間の超過は0件だった。一方、先頭から23日10時までは154時間あり、`review.initialInterval` に `elapsedMs: 554400000`、`overdueMs: 468000000` が出た。
+
+検証済み世代が範囲内にないとき、最初の記録が未検証のとき、開始から24時間ちょうど・1ミリ秒超過を含め、世代と使用量と復旧の合成試験34件が成功した。Core 1万件と Analytics の隔離訓練も再実行し、移行版0016・0001、失敗工程なし、後片付け完了を確認した。
+
+[復旧候補の記録](../operations/recovery.md#復旧候補を絞り込む) では、日次台帳の最終確認世代と、両DBが隔離先で一致した実績を別に確認した。片方の取得が初回異常と重なる世代は保全だけに留める。候補例は机上の合成記録で、本番に戻せる世代を自動判定する機能は設けていない。
 
 ## 未検証の範囲
 
