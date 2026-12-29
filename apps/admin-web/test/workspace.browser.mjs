@@ -420,6 +420,72 @@ test('a revision conflict on another action must never rebase the active draft o
 createOptionTests(workspace, fixture);
 classificationTests(workspace, fixture);
 
+test('an unconfirmed issuance rechecks the visible regular page without losing the search or edit',async t=>{
+  const {page,reads}=await workspace(t,1280);
+  await search(page).fill('資料');
+  await search(page).press('Enter');
+  await button(page,'次へ').click();
+  await rows(page).first().getByText('資料 6',{exact:true}).waitFor();
+  const detail=await openLink(page,rows(page).first());
+  const name=detail.getByLabel('名前',{exact:true});
+  await name.fill('編集中');
+  const create=page.getByRole('region',{name:'リンクを短縮'});
+  await page.route('**/internal/api/links',route=>route.request().method()==='POST'
+    ? route.fulfill({status:503}) : route.fallback());
+  const n=reads.length;
+  await create.getByLabel('リンク先URL',{exact:true}).fill('https://example.test/new');
+  await button(create,'短縮する').click();
+  await create.getByText(/結果を確認できません/).waitFor();
+  await page.locator('.sl-results[aria-busy=false]').waitFor();
+  assert.deepEqual(reads.slice(n),[{q:'資料',cursor:'page-two'}]);
+  assert.equal(await name.inputValue(),'編集中');
+  assert.equal(await sheet(page).count(),0);
+});
+
+for (const width of [320,1280]) test('an uncertain creation can now match the beginning of a previously exhausted primary search at '+width,async t=>{
+  const {page}=await workspace(t,width,800);
+  const target=fixture(2000);
+  const cursors=[];
+  let write;
+  await page.route('**/internal/api/links?*',route=>{
+    const params=new URL(route.request().url()).searchParams;
+    if (params.get('q')===target.shortUrl) return route.fulfill({json:{items:[],nextCursor:null}});
+    if (params.get('q')!==target.slug || params.get('limit')!=='200') return route.fallback();
+    const cursor=Number(params.get('cursor') || 0);
+    cursors.push(cursor);
+    if (write && !cursor) return route.fulfill({json:{items:[target],nextCursor:'1'}});
+    const items=Array.from({length:200},(_,i)=>({...fixture(300+cursor*200+i),title:'資料 '+target.slug}));
+    return route.fulfill({json:{items,nextCursor:cursor===2 ? null : String(cursor+1)}});
+  });
+  await page.route('**/internal/api/links',route=>{
+    if(route.request().method()!=='POST') return route.fallback();
+    write=route.request().postDataJSON();
+    return route.fulfill({status:503});
+  });
+  await search(page).fill(target.shortUrl);
+  await search(page).press('Enter');
+  await button(page,'短縮URLで探す').click();
+  await page.getByText(/候補を400件/).waitFor();
+  await button(page,'続きを探す').click();
+  await page.getByText('この条件で一致する主URLはありません。').waitFor();
+  assert.deepEqual(cursors,[0,1,2]);
+  const create=page.getByRole('region',{name:'リンクを短縮'});
+  await create.getByLabel('リンク先URL',{exact:true}).fill(target.destinationUrl);
+  await button(create,'作成オプション').click();
+  await sheet(page).getByLabel('短縮名',{exact:true}).fill(target.slug);
+  await button(sheet(page),'適用').click();
+  await button(create,'短縮する').click();
+  await create.getByText(/結果を確認できません/).waitFor();
+  await page.locator('.sl-results[aria-busy=false]').waitFor();
+  assert.equal(write.slug,target.slug);
+  assert.deepEqual(cursors,[0,1,2,0]);
+  assert.equal(await search(page).inputValue(),target.shortUrl);
+  assert.equal(await rows(page).count(),1);
+  assert.equal(await rows(page).first().getAttribute('id'),'row-'+target.id);
+  assert.equal(await button(create,'同じ操作を再試行').count(),1);
+  assert.equal(await button(create,'URLをコピー').count(),0);
+});
+
 for (const width of [320, 1280]) test('resume one of two uncertain creations without replacing an unsent draft at ' + width, async t => {
   const { page } = await workspace(t, width, 640);
   const create = page.getByRole('region', { name:'リンクを短縮' });

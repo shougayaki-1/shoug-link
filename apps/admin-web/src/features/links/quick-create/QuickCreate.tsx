@@ -25,6 +25,7 @@ function draftKey(draft: CreationDraft) {
 
 type Props = {
   onCreated: () => void;
+  onUnconfirmed: () => void;
   canRead: boolean;
   openCreated?: OpenCreated;
   publication?: CreatedPublication;
@@ -54,7 +55,7 @@ function subscribeToNetwork(update: () => void) {
   };
 }
 
-export function QuickCreate({ destination: input, createLink, onCreated, openCreated, canRead, publication, writeClipboard = copyToBrowserClipboard }: Props) {
+export function QuickCreate({ destination: input, createLink, onCreated, onUnconfirmed, openCreated, canRead, publication, writeClipboard = copyToBrowserClipboard }: Props) {
   const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine);
   const [value, setValue] = useState('');
   const [options, setOptions] = useState(defaults);
@@ -231,13 +232,14 @@ export function QuickCreate({ destination: input, createLink, onCreated, openCre
         onCreated();
         return;
       }
-      setState({ kind: 'unknown' });
     } catch {
-      setState({ kind: 'unknown' });
+      // A lost response and an inconsistent receipt both need review.
     } finally {
       if (pending.current.size === 0) markCreateReview(false);
       submitting.current = false;
     }
+    setState({ kind: 'unknown' });
+    onUnconfirmed();
   }
 
   async function copy() {

@@ -34,3 +34,9 @@ cd apps/admin-web
 node --test --test-concurrency=2 test/primary-search.browser.mjs test/quick-create.browser.mjs test/workspace.browser.mjs test/safe-area.browser.mjs test/page-export.browser.mjs test/worker.browser.mjs
 SHOUG_WORKSPACE_BROWSER=webkit node --test --test-concurrency=2 test/primary-search.browser.mjs test/workspace.browser.mjs
 ```
+
+## 応答を受け取れないときの再確認
+
+主URLの検索で400件を見た後、次の200件で「一致なし」になったケースを確認した。同じ短縮名を指定して新規作成し、保存後に応答を受け取れないと、新しいリンクは先頭側の候補に入ることがある。従来の画面では検索結果を更新せず、最後の候補からだけ読み直してもその新規リンクを見落とした。
+
+結果不明の後で、一致した主URLがなければ先頭の候補から再確認する。すでに一致した主URLと通常の一覧では、表示しているページを再取得する。どちらも入力中の再試行キーを維持し、一覧の一致だけでは作成成功と判定しない。幅320と1280の合成試験で読み込み位置が先頭、200件目の後、400件目の後、先頭となり、追加された1件だけが表示された。同じ操作を Chromium と WebKit で確認した。

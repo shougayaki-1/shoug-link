@@ -28,12 +28,13 @@ import { fromLocation, saveFilters, type ListItem, type ListLinks, type ListQuer
 
 type Props = ManagementProps & {
   generation: number; listLinks: ListLinks; writeClipboard?: (text: string) => Promise<void>;
+  pageRefresh: number;
   create: (openCreated: OpenCreated, canRead: boolean, publication: CreatedPublication) => ReactNode;
   destination?: RefObject<HTMLInputElement | null>;
 };
 
-export function LinkList({ generation, listLinks, writeClipboard, create, importLinks, destination }: Props) {
-  const list = useLinkPage(listLinks, generation);
+export function LinkList({ generation, listLinks, writeClipboard, create, importLinks, destination, pageRefresh }: Props) {
+  const list = useLinkPage(listLinks, generation, pageRefresh);
   const { filters, cursors, page, loading } = list;
   const publication = useCreatedPublication(page?.items);
   const [selection, select] = useState<string[] | null>(null);

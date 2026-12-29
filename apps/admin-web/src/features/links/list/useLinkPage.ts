@@ -2,15 +2,22 @@ import { useEffect, useState } from 'react';
 import { fromLocation, listError, type ListLinks, type ListQuery } from './model.ts';
 import { findPrimary, primarySearch, type SearchPage, type SearchProgress } from './primary-search.ts';
 
-type Request = { filters: ListQuery; cursors: string[]; generation: number; exact?: boolean; after?: SearchProgress };
+type Request = { filters: ListQuery; cursors: string[]; generation: number; pageRefresh: number; exact?: boolean; after?: SearchProgress };
 type Snapshot = { request: Request; listLinks: ListLinks; page?: SearchPage; failure?: string };
 
-export function useLinkPage(listLinks: ListLinks, generation: number) {
-  const [request, setRequest] = useState<Request>(() => ({ filters: fromLocation(), cursors: [], generation }));
+export function useLinkPage(listLinks: ListLinks, generation: number, pageRefresh: number) {
+  const [request, setRequest] = useState<Request>(() => ({ filters: fromLocation(), cursors: [], generation, pageRefresh }));
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const target = primarySearch(request.filters.q);
   const exact = !!target && (!!request.exact || !target.textAllowed);
-  if (request.generation !== generation) setRequest({ ...request, cursors: [], generation, after:undefined });
+  if (request.generation !== generation) {
+    setRequest({ ...request, cursors: [], generation, pageRefresh, after:undefined });
+  } else if (request.pageRefresh !== pageRefresh) {
+    // A new reservation may now precede all the candidates we checked.
+    // Preserve a located primary and normal pagination, but restart a miss.
+    const found = snapshot?.request === request && snapshot.listLinks === listLinks && snapshot.page?.items.length;
+    setRequest({ ...request, pageRefresh, after:found ? request.after : undefined });
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -30,7 +37,7 @@ export function useLinkPage(listLinks: ListLinks, generation: number) {
   return {
     ...request, target, exact, page: result?.page, failure: result?.failure, loading: !result,
     reset: (filters: ListQuery, keepExact = exact && filters.q === request.filters.q) =>
-      setRequest({ filters, cursors: [], generation, exact:keepExact }),
+      setRequest({ filters, cursors: [], generation, pageRefresh, exact:keepExact }),
     moreMatches: () => setRequest({ ...request, after:result?.page?.searchAfter }),
     changePage: (cursors: string[]) => setRequest({ ...request, cursors }),
     // A star does not move a matching link in creation order. Don't discard

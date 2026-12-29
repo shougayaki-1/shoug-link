@@ -30,6 +30,8 @@ type Props = { listLinks?: ListLinks; createLink?: CreateLink; writeClipboard?: 
 function Links({ createLink, listLinks, writeClipboard }: Props) {
   const [review, setReview] = useState(needsCreateReview);
   const [generation, setGeneration] = useState(0);
+  const [pageRefresh, setPageRefresh] = useState(0);
+  const refreshCurrent = () => setPageRefresh(value => value + 1);
   const [importing, setImporting] = useState<boolean>();
   const destination = useRef<HTMLInputElement>(null);
   const refresh = () => setGeneration(value => value + 1);
@@ -44,16 +46,16 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
       setReview(false);
     }}>一覧を確認しました</Button>
   </Alert> : <QuickCreate destination={destination} createLink={createLink} writeClipboard={writeClipboard}
-    onCreated={refresh} openCreated={openCreated} canRead={canRead} publication={publication} />;
+    onCreated={refresh} onUnconfirmed={refreshCurrent} openCreated={openCreated} canRead={canRead} publication={publication} />;
 
   return <>
     {listLinks ? <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard}
-      destination={createLink && !review ? destination : undefined} create={create} importLinks={importLinks} /> : <>
+      pageRefresh={pageRefresh} destination={createLink && !review ? destination : undefined} create={create} importLinks={importLinks} /> : <>
       <Header importLinks={importLinks} />
       <Container component="main" maxWidth="md" className="sl-standalone"><h1>リンクを短縮</h1>{create()}</Container>
     </>}
     {createLink && !review && importing !== undefined && <Panel title="インポート" open={importing} close={() => setImporting(false)} keepMounted>
-      <TextImport createLink={createLink} onChange={refresh} />
+      <TextImport createLink={createLink} onChange={refreshCurrent} />
     </Panel>}
   </>;
 }
