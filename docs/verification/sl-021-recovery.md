@@ -86,6 +86,22 @@ node --test packages/core-db/test/d1-usage.test.mjs
 
 復旧10件、台帳6件、使用量11件が成功した。専用の一時領域を作れない場合は `prepare` と `not-created`、合成用の移行ファイルを用意しなかった場合は `seal` と `complete` で終了値1になった。いずれも成功行や例外のファイルパスを出さず、試験用領域に訓練のファイルは残らなかった。削除自体の失敗やプロセスの強制終了は再現していない。
 
+## 日次点検と引継ぎの読み合わせ
+
+2026-12-29 10:45 UTC、Node.js 24.12.0。合成台帳を `check-backup-coverage.mjs` に渡し、[最新世代と期限](../operations/recovery.md#最新世代と期限の見分け方)を確認した。以下の日時は UTC。
+
+- 28日23時を検証済み、29日10時は外部複製、27日23時は鍵だけを未確認とした。未確認項目を入れ替えても出力は同じで、鍵・外部各1件、期限は29日23時、終了値1。最新世代の未確認項目は元の台帳で区別した。
+- 28日10時を検証済み、29日10時を外部複製未確認とすると、期限は29日10時で `within24h:false`、終了値1。
+- 12月23〜29日の毎日、12月7日・14日、1〜11月の各月末の計20世代を検証済みとした。28日だけ09時、他は10時で、最後の間隔は25時間。配列を渡す従来の点検では現在の期限は30日10時で `complete:true`、終了値0。過去の遅れは出力されない。
+- 同じ台帳で [取得間隔の点検](../operations/recovery.md#取得間隔も調べる場合) を併用し、`allCapturesSince` に23日00時を指定した。範囲内の7世代から、28日09時〜29日10時だけが `overdueMs:3600000` と表示された。現在の保持判定と終了値は一致した。24時間ちょうどと1ミリ秒超過、未確認世代を挟む区間、逆順、空台帳、指定範囲の外、重複項目や余分な項目の拒否も確認した。
+
+以下の合成試験は台帳9件・照合6件が成功した。[引継ぎ例](../operations/recovery.md#照合結果と引継ぎ)の Core の3表の差、Analytics の集計進捗と品質の差、単独ファイルとして照合できない場合は、いずれも終了値1で表示内容が異なった。事故・停止・引継ぎの時刻は架空。今回はバックアップや復元の実行を含めていない。
+
+```sh
+node --test packages/core-db/test/backup-coverage.test.mjs
+node --test --test-name-pattern='offline comparison is read only|standalone WAL-mode|permissions, dangling|an incident can affect tombstones|Analytics snapshots require|a second name for the same' packages/core-db/test/recovery.test.mjs
+```
+
 ## 未検証の範囲
 
 この訓練は各 SQLite データベースを順番に取得する。実際の D1 で同じ時点を保証する仕組み、

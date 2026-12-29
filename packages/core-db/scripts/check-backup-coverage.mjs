@@ -24,17 +24,50 @@ function captureTime(record, now) {
   return time;
 }
 
-export function backupCoverage(records, now = Date.now()) {
+function reviewHistory(since, verified, latestCapture) {
+  // Older weekly and monthly samples do not describe a continuous history.
+  const times = verified.filter(time => time >= since).sort((a,b) => a - b);
+  const intervalsOver24h = [];
+  for (let i = 1; i < times.length; i++) {
+    const overdueMs = times[i] - times[i - 1] - day;
+    if (overdueMs > 0) intervalsOver24h.push({
+      from:new Date(times[i - 1]).toISOString(), through:new Date(times[i]).toISOString(), overdueMs,
+    });
+  }
+  return {
+    allCapturesSince:new Date(since).toISOString(),
+    latestCapture,
+    firstVerifiedAt:times.length ? new Date(times[0]).toISOString() : null,
+    verifiedCount:times.length,
+    intervalsOver24h,
+  };
+}
+
+export function backupCoverage(input, now = Date.now()) {
+  let records = input;
+  let since;
+  if (!Array.isArray(input)) {
+    if (!input || Object.keys(input).length !== 2) throw Error('Invalid inventory');
+    since = utcMillis(input.allCapturesSince);
+    if (since > now) throw Error('Invalid review range');
+    records = input.records;
+  }
   if (!Array.isArray(records)) throw Error('Invalid inventory');
   const times = new Set();
   const verified = [];
   const unverified = { pair:0, key:0, external:0 };
   let latest;
+  let newest;
+  let latestCapture = null;
   for (const record of records) {
     const time = captureTime(record, now);
     if (times.has(time)) throw Error('Ambiguous recovery time');
     times.add(time);
     const missing = checks.filter(name => !record[name + 'Verified']);
+    if (since !== undefined && (newest === undefined || time > newest)) {
+      newest = time;
+      latestCapture = { capturedAt:new Date(time).toISOString(), unverified:missing };
+    }
     if (!missing.length) {
       verified.push(time);
       latest = Math.max(latest ?? time, time);
@@ -58,6 +91,7 @@ export function backupCoverage(records, now = Date.now()) {
     latestVerifiedAt:latest === undefined ? null : new Date(latest).toISOString(),
     nextDueAt:latest === undefined ? null : new Date(latest + day).toISOString(),
     unverified, throughUTC:periodStart('daily', anchor), gaps,
+    ...(since === undefined ? {} : {review:reviewHistory(since, verified, latestCapture)}),
   };
 }
 

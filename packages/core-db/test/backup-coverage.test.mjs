@@ -67,6 +67,87 @@ test('an incomplete pair, inaccessible key or missing external copy cannot cover
   assert.deepEqual(result.gaps.daily, ['2026-12-28','2026-12-27']);
 });
 
+test('a complete inventory can still show a past delay in its continuous history', () => {
+  const now = Date.parse('2026-12-29T10:00:00.123Z');
+  const records = history(now);
+  records[1] = entry(now - day - 3600000);
+  const allCapturesSince = records[3].capturedAt;
+  // Keep older monthly/weekly samples outside the declared history.
+  records.splice(9, 3);
+  const baseline = backupCoverage(records, now);
+  assert.equal(baseline.complete, true);
+  assert.equal('review' in baseline, false);
+  const { review, ...coverage } = backupCoverage({allCapturesSince, records:records.toReversed()}, now);
+  assert.deepEqual(coverage, baseline);
+  assert.deepEqual(review, {
+    allCapturesSince, firstVerifiedAt:allCapturesSince, verifiedCount:4,
+    latestCapture:{capturedAt:records[0].capturedAt, unverified:[]},
+    intervalsOver24h:[{from:records[1].capturedAt, through:records[0].capturedAt, overdueMs:3600000}],
+  });
+  const newer = backupCoverage({allCapturesSince:entry(now - day).capturedAt, records}, now);
+  assert.equal(newer.review.verifiedCount, 1);
+  assert.deepEqual(newer.review.intervalsOver24h, []);
+});
+
+test('only consecutive verified captures count, including one millisecond beyond the deadline', () => {
+  const now = Date.parse('2026-12-29T10:00:00Z');
+  const first = entry(now - 3*day - 2);
+  const delayed = entry(now - 2*day - 1);
+  const onTime = entry(now - day - 1);
+  const between = { ...entry(now - 1000), pairVerified:false };
+  const pending = { ...entry(now), pairVerified:false, keyVerified:false };
+  const allCapturesSince = first.capturedAt;
+  const records = [delayed, pending, first, onTime, between];
+  const report = backupCoverage({allCapturesSince, records}, now);
+  assert.deepEqual(report.review.latestCapture, {capturedAt:pending.capturedAt, unverified:['pair','key']});
+  assert.equal(report.review.verifiedCount, 3);
+  assert.equal(report.latestVerifiedAt, onTime.capturedAt);
+  assert.equal(report.within24h, false);
+  assert.equal(report.nextDueAt, entry(now - 1).capturedAt);
+  assert.deepEqual(report.review.intervalsOver24h, [
+    {from:first.capturedAt, through:delayed.capturedAt, overdueMs:1},
+  ]);
+  const finished = backupCoverage({allCapturesSince, records:[...records.slice(2), delayed, entry(now)]}, now);
+  assert.deepEqual(finished.review.intervalsOver24h, [
+    {from:first.capturedAt, through:delayed.capturedAt, overdueMs:1},
+    {from:onTime.capturedAt, through:pending.capturedAt, overdueMs:1},
+  ]);
+  for (const sample of [[], [pending], [first]]) {
+    const result = backupCoverage({allCapturesSince:'2026-12-29T09:00:00Z', records:sample}, now);
+    assert.equal(result.review.verifiedCount, 0);
+    assert.equal(result.review.firstVerifiedAt, null);
+    assert.equal(result.review.latestCapture?.capturedAt, sample[0]?.capturedAt);
+    if (!sample.length) assert.equal(result.review.latestCapture, null);
+    assert.deepEqual(result.review.intervalsOver24h, []);
+  }
+});
+
+test('the optional review accepts only a redacted inventory and a past UTC boundary', () => {
+  const run = input => spawnSync(process.execPath, [checker], {input, encoding:'utf8'});
+  const now = Date.now();
+  const data = {allCapturesSince:entry(now - 2*day).capturedAt, records:history(now)};
+  const passed = run(JSON.stringify(data));
+  assert.equal(passed.status, 0);
+  assert.equal(JSON.parse(passed.stdout).review.verifiedCount, 3);
+  const partial = run(JSON.stringify({...data, records:[]}));
+  assert.equal(partial.status, 1);
+  assert.equal(JSON.parse(partial.stdout).review.latestCapture, null);
+  const empty = {allCapturesSince:'2026-01-01T00:00:00Z', records:[]};
+  for (const invalid of [
+    {records:[]}, {allCapturesSince:empty.allCapturesSince}, {...empty, records:{}},
+    {...empty, allCapturesSince:entry(now + day).capturedAt},
+    {...empty, allCapturesSince:'2025-02-29T00:00:00Z'},
+    {...empty, allCapturesSince:'private-marker'}, {...empty, location:'private-marker'},
+    {...empty, records:[{...entry(now), other:'private-marker'}]},
+    '{"allCapturesSince":"private-marker","allCaptures\\u0053ince":"2026-01-01T00:00:00Z","records":[]}',
+  ]) {
+    const result = run(typeof invalid === 'string' ? invalid : JSON.stringify(invalid));
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, '');
+    assert.doesNotMatch(result.stderr, /private-marker|allCapturesSince|capturedAt/);
+  }
+});
+
 test('the offline command distinguishes gaps from malformed or private input without echoing it', () => {
   const run = input => spawnSync(process.execPath,[checker],{input:JSON.stringify(input), encoding:'utf8'});
   assert.equal(run(history(Date.now())).status, 0);
