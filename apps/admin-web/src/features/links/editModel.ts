@@ -3,8 +3,19 @@ import type { ListItem } from './list/model.ts';
 import { parseDestination } from './quick-create/model.ts';
 
 export const periodFields = [['startsAt', '開始日時'], ['expiresAt', '終了日時']] as const;
-function japanTime(value?: string | null) {
+export function japanTime(value?: string | null) {
   return value ? new Date(Date.parse(value) + 9 * 3600000).toISOString().slice(0, -1) : '';
+}
+
+export function fromJapanTime(value: string) {
+  const parts = /^(\d{4}-\d\d-\d\dT\d\d:\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?$/.exec(value);
+  if (!parts) return;
+  const normalized = parts[1] + ':' + (parts[2] ?? '00') + '.' + (parts[3] ?? '').padEnd(3, '0');
+  const time = Date.parse(normalized + '+09:00');
+  if (!Number.isFinite(time)) return;
+  const iso = new Date(time).toISOString();
+  // Date.parse rolls some impossible dates into the following month.
+  if (iso.length === 24 && japanTime(iso) === normalized) return iso;
 }
 
 export function editFields(item: ListItem) {
@@ -31,9 +42,8 @@ export function editPatch(item: ListItem, fields: ReturnType<typeof editFields>,
   if (fields.status !== initial.status) changes.status = fields.status;
   for (const [key] of periodFields) {
     if (fields[key] === initial[key]) continue;
-    const instant = fields[key] ? new Date(fields[key] + '+09:00') : null;
-    if (instant && !Number.isFinite(instant.getTime())) return { error: '日時を確認してください。' };
-    const value = instant?.toISOString() ?? null;
+    const value = fields[key] ? fromJapanTime(fields[key]) : null;
+    if (value === undefined) return { error: '日時を確認してください。' };
     if (value !== (item[key] ?? null)) changes[key] = value;
   }
   const start = changes.startsAt === undefined ? item.startsAt : changes.startsAt;

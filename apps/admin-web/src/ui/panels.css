@@ -65,6 +65,34 @@
   font-size: 1rem;
 }
 .sl-bulk-actions { display: grid; }
+.sl-bulk-row {
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--sl-line);
+}
+.sl-bulk-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.sl-bulk-line span { font-size: .88rem; }
+.sl-bulk-row bdi { display: block; font-size: .88rem; margin-top: 2px; }
+.sl-bulk-row small { display: block; color: var(--sl-secondary); margin-top: 4px; }
+.sl-bulk-date {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  padding-inline: 8px;
+  border: 1px solid var(--sl-outline);
+  border-radius: 10px;
+  background: var(--sl-paper);
+  color: inherit;
+  font: inherit;
+  margin-block: 6px 12px;
+}
 .sl-options { display: flex; flex-direction: column; gap: 14px; padding-top: 6px; }
 .sl-panel-actions {
   position: sticky;

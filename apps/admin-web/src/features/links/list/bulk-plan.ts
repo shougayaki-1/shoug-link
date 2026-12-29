@@ -1,19 +1,31 @@
 import type { UpdateLink } from '@shoug-link/admin-contract/links';
 import type { ListItem } from './model.ts';
 
-export type Action = 'pause'|'trash'|'move'|'add'|'remove';
+export type Action = 'pause'|'resume'|'trash'|'move'|'add'|'remove'|'expiry'|'clearExpiry';
 export type Plan = {item:ListItem} & (
   | {state:'ready'; patch:UpdateLink|undefined}
-  | {state:'unchanged'|'unavailable'|'full'}
+  | {state:'unchanged'|'unavailable'|'full'|'invalidPeriod'}
 );
 
 // Each link has its own before-image and ETag. A tag addition never replaces
 // tags with another row's selection or a missing list value.
-export function planChange(item:ListItem,action:Action,id:string):Plan {
+export function planChange(item:ListItem,action:Action,value:string):Plan {
   if (item.status==='deleted') return {item,state:'unavailable'};
   if (action==='trash') return {item,state:'ready',patch:undefined};
   if (action==='pause') return item.status==='active'
     ? {item,state:'ready',patch:{status:'paused'}} : {item,state:'unchanged'};
+  if (action==='resume') return item.status==='paused'
+    ? {item,state:'ready',patch:{status:'active'}} : {item,state:'unchanged'};
+  if (action==='expiry' || action==='clearExpiry') {
+    if (item.startsAt===undefined || item.expiresAt===undefined) return {item,state:'unavailable'};
+    const expiresAt=action==='clearExpiry' ? null : value;
+    if (expiresAt!==null && (!Number.isFinite(Date.parse(expiresAt)) ||
+        new Date(expiresAt).toISOString()!==expiresAt || (item.startsAt && item.startsAt>=expiresAt))) {
+      return {item,state:'invalidPeriod'};
+    }
+    return item.expiresAt===expiresAt ? {item,state:'unchanged'} : {item,state:'ready',patch:{expiresAt}};
+  }
+  const id=value;
   if (!id) return {item,state:'unavailable'};
   if (action==='move') {
     if (item.folderId===undefined) return {item,state:'unavailable'};

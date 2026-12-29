@@ -36,7 +36,7 @@ function fixture(n) {
     destinationUrl: 'https://example.test/path/' + n + '?q=' + 'a'.repeat(n === 30 ? 700 : 10),
     shortUrl: 'https://s.example.test/' + slug, createdAt: '2026-01-01T00:00:00.000Z',
     status: 'active', etag: etag(id(n), 1), revision: 1, description: null,
-    folderId: null, tagIds: [], isFavorite: n === 1,
+    folderId: null, tagIds: [], isFavorite: n === 1, startsAt: null, expiresAt: null,
   };
 }
 const rows = page => page.getByRole('listitem');
@@ -530,6 +530,95 @@ test('browser Back during a batch preserves the exact targets, progress and retr
   await button(sheet(page), '一覧を再取得').click();
   await rows(page).nth(1).getByText('停止中', { exact: true }).waitFor();
   assert.equal(await rows(page).count(), 30);
+});
+
+test('a batch stops after the current write and resumes only the remaining items on mobile', async t => {
+  const { page, items, writes, holdNextPatch } = await workspace(t, 320, 640, 'dark');
+  const dialog = sheet(page);
+  await button(page, '複数選択').click();
+  for (let n = 0; n < 3; n++) await rows(page).nth(n).getByRole('checkbox').check();
+  await button(page, '一括操作').click();
+  await button(dialog, '公開期限を変更（3件）').click();
+  await dialog.getByLabel('終了日時（日本時間）').fill('2099-12-31T12:30');
+  await dialog.getByText('変更対象 3 / 3 件').waitFor();
+  assert.ok(await noOverflow(dialog));
+  const hold = holdNextPatch(items[0]);
+  await button(dialog, '期限を変更する').click();
+  await hold.sent;
+  await button(dialog, 'この1件の後で中断').click();
+  await page.keyboard.press('Escape');
+  assert.ok(await button(dialog, '中断しています…').isDisabled());
+  hold.release();
+  await dialog.getByText('中断しました。残りは2件です。').waitFor();
+  assert.equal(writes.length, 1);
+  assert.ok(await dialog.getByLabel('終了日時（日本時間）').isDisabled());
+  await button(dialog, '残りの2件を実行').click();
+  await dialog.getByText('期限変更済み 3 / 3 件').waitFor();
+  assert.deepEqual(writes.map(w => w.headers['if-match']), items.slice(0, 3).map(i => etag(i.id, 1)));
+  assert.equal(new Set(writes.map(w => w.headers['idempotency-key'])).size, 3);
+  assert.ok(writes.every(w => w.method === 'PATCH'));
+  assert.deepEqual(writes.map(w => w.body), Array(3).fill({ expiresAt: '2099-12-31T03:30:00.000Z' }));
+});
+
+test('an inconsistent batch receipt stops subsequent writes and cannot be retried past the receipt window', async t => {
+  const { page, items, writes } = await workspace(t, 1280, 800);
+  const dialog = sheet(page);
+  const keys = [];
+  await page.route('**/internal/api/links/' + items[0].id, async route => {
+    const req = route.request();
+    keys.push(req.headers()['idempotency-key']);
+    assert.equal(req.method(), 'PATCH');
+    const { etag: previous, ...json } = items[0];
+    if (keys.length === 2) return route.fulfill({ status: 429 });
+    // A successful HTTP status with a matching revision but the wrong target.
+    return route.fulfill({ json: { ...json, revision: 2, status: 'paused', destinationUrl: items[1].destinationUrl },
+      headers: { etag: etag(items[0].id, 2) } });
+  });
+  await rows(page).first().getByRole('checkbox').check();
+  await rows(page).nth(1).getByRole('checkbox').check();
+  await button(page, '一括操作').click();
+  await button(dialog, '選択した公開設定のリンクを停止（2件）').click();
+  await button(dialog, '停止する').click();
+  await dialog.getByText(/結果未確認/).waitFor();
+  assert.equal(writes.length, 0);
+  const retry = button(dialog, '未確認・未実行分を再試行');
+  await retry.click();
+  await dialog.getByText(/しばらく待ってから再試行/).waitFor();
+  await dialog.getByText(/未確認の変更があります/).waitFor();
+  assert.equal(writes.length, 0);
+  await page.evaluate(() => { const later = Date.now() + 23 * 3600_000; Date.now = () => later; });
+  await retry.click();
+  await dialog.getByText(/再試行できる時間を過ぎました/).waitFor();
+  assert.equal(await retry.count(), 0);
+  assert.deepEqual(keys, [keys[0], keys[0]]);
+  assert.ok(keys[0]);
+  assert.equal(writes.length, 0);
+  await button(dialog, '一覧を再取得').click();
+});
+
+test('a duplicate with another receipt cannot be shown as created or resubmitted after a clock rollback', async t => {
+  const { page, items } = await workspace(t, 1280, 800);
+  const item = items[0];
+  const attempts = [];
+  await page.route('**/internal/api/links/' + item.id + '/duplicate', async route => {
+    const req = route.request();
+    attempts.push(req.headers()['idempotency-key']);
+    assert.equal(req.method(), 'POST');
+    assert.equal(req.headers()['if-match'], item.etag);
+    const copy = { id: id(50), shortUrl: 'https://s.example.test/ab2d3f', slug: 'ab2d3f',
+      destinationUrl: item.destinationUrl, status: 'active', revision: 1, createdAt: item.createdAt };
+    return route.fulfill({ status: 201, json: copy, headers: { etag: item.etag } });
+  });
+  await openTool(page, rows(page).first(), '複製');
+  await button(sheet(page), '複製').click();
+  await sheet(page).getByText(/変更結果を確認できません/).waitFor();
+  assert.equal(await sheet(page).getByText(/ab2d3f/).count(), 0);
+  await page.evaluate(() => { const past = Date.now() - 60_000; Date.now = () => past; });
+  await button(sheet(page), '同じ操作を再試行').click();
+  await sheet(page).getByText(/再試行できる時間を過ぎました/).waitFor();
+  assert.equal(attempts.length, 1);
+  assert.ok(attempts[0]);
+  await button(sheet(page), '一覧を再取得').click();
 });
 
 test('the quick-create hint and touch targets fit one row at 320px with larger text', async t => {
