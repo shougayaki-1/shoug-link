@@ -1,40 +1,47 @@
 import { useEffect, useState } from 'react';
 import { Action, ActionPanel, List } from '@raycast/api';
-import { failed, type Item } from '@shoug-link/quick-links';
+import { readPage, type SearchResult } from '@shoug-link/quick-links/input';
 import { Access, type Execute } from './access';
 
-function Search({execute,favorites}: {execute:Execute;favorites:boolean}) {
-  const [query,setQuery] = useState('');
-  const [items,setItems] = useState<Item[]>([]);
-  const [cursor,setCursor] = useState<string>();
-  const [next,setNext] = useState<string|null>(null);
-  const [error,setError] = useState('');
-  const [busy,setBusy] = useState(true);
+export function Search({execute,favorites}: {execute:Execute;favorites:boolean}) {
+  const [search,setSearch] = useState<{query:string;trail:string[]}>({query:'',trail:[]});
+  const [page,setPage] = useState<SearchResult>();
+  const {query,trail} = search;
+  const items = page?.kind === 'list' ? page.items : [];
+  const next = page?.kind === 'list' ? page.cursor : null;
+
+  function go(query: string, trail: string[]) {
+    setPage(undefined);
+    setSearch({query,trail});
+  }
 
   useEffect(()=>{
     let closed=false;
-    setBusy(true); setError('');
     const timer = setTimeout(async ()=>{
-      const response = await execute({kind:'list',q:query,favorite:favorites || undefined,cursor});
-      if (closed) return;
-      if (response.kind === 'list') {
-        setItems(response.items); setNext(response.cursor);
-      } else {
-        setItems([]); setNext(null); setError(response.kind === 'error' ? response.error : failed);
-      }
-      setBusy(false);
+      const result = await readPage(execute,{...search,favorites});
+      if (!closed) setPage(result);
     },300);
     return ()=>{closed=true;clearTimeout(timer);};
-  },[execute,query,cursor,favorites]);
+  },[execute,search,favorites]);
 
-  return <List isLoading={busy} filtering={false} searchText={query} searchBarPlaceholder={favorites?'お気に入りを検索':'検索、空欄で最近のリンク'}
-    onSearchTextChange={value=>{setQuery(value);setCursor(undefined);setNext(null);setItems([]);}}>
-    {!busy && !items.length && <List.EmptyView title={error || '該当するリンクはありません。'} />}
+  const pages = <>
+    {next && <Action title="次の10件" onAction={()=>go(query,[...trail,next])} />}
+    {trail.length > 0 && <Action title="前の10件" onAction={()=>go(query,trail.slice(0,-1))} />}
+    {trail.length > 1 && <Action title="最初の10件" onAction={()=>go(query,[])} />}
+  </>;
+  return <List isLoading={!page} filtering={false} searchText={query}
+    navigationTitle={(favorites?'お気に入り':'リンク')+' ・ '+(trail.length+1)+'ページ目'}
+    searchBarPlaceholder={favorites?'お気に入りを検索':'検索、空欄で最近のリンク'}
+    onSearchTextChange={value=>{if (value!==query) go(value,[]);}}>
+    {page && !items.length && <List.EmptyView title={page.kind==='error'?page.error:'該当するリンクはありません。'}
+      actions={<ActionPanel>
+        <Action title={page.kind==='error'?'再試行':'一覧を更新'} onAction={()=>go(query,trail)} />
+        {pages}
+      </ActionPanel>} />}
     {items.map(item=><List.Item key={item.id} title={item.title || item.site} subtitle={item.shortUrl}
       accessories={item.title ? [{text:item.site}] : []} actions={<ActionPanel>
         <Action.CopyToClipboard title="短縮URLをコピー" content={item.shortUrl} />
-        {next && <Action title="次の10件" onAction={()=>setCursor(next)} />}
-        {cursor && <Action title="最初の10件" onAction={()=>setCursor(undefined)} />}
+        {pages}
       </ActionPanel>} />)}
   </List>;
 }

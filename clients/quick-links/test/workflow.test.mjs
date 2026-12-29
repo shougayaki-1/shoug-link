@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { authorizationUrl, browserCode, createRequest, isDestination, notConfigured, quickLinks } from '../dist/index.js';
+import { authorizationUrl, browserCode, createProblem, createRequest, isDestination, notConfigured, quickLinks } from '../dist/index.js';
 import { profile, origin, raycastRedirect } from '../dist/profile.js';
+import { readPage } from '../dist/input.js';
 
 const issuer = 'https://synthetic.cloudflareaccess.com';
 const browser = {
@@ -15,7 +16,8 @@ const redirect = browser.redirectUri;
 const id = '01940000-0000-7000-8000-000000000001';
 const link = { id, shortUrl:'https://short.test/demo', slug:'demo', destinationUrl:'https://site.test/article?hidden=private',
   createdAt:'2026-12-01T00:00:00.000Z', revision:1, status:'active' };
-const item = {...link, title:'Sample', description:'sensitive',etag:'"1"',isFavorite:true};
+const etag = '"sl-'+id+'-v1"';
+const item = {...link, title:'Sample', description:'sensitive',etag,isFavorite:true};
 const proof = {code:'sample.code',verifier:'A'.repeat(43)};
 const challenge = verifier => createHash('sha256').update(verifier).digest('base64url');
 const grant = { access_token:'oauth:sample-access', refresh_token:'sample-refresh', token_type:'bearer', expires_in:900 };
@@ -141,7 +143,7 @@ test('a rotated token is reused on the queued operation and the original write k
       assert.deepEqual(body,{destinationUrl:link.destinationUrl,slug:link.slug});
       calls.push([auth,req.headers.get('idempotency-key')]);
       if(auth==='Bearer old') return new Response('sensitive',{status:401});
-      return Response.json(link,{status:201,headers:{ETag:'"1"'}});
+      return Response.json(link,{status:201,headers:{ETag:etag}});
     }
     calls.push(['read',auth]);
     assert.deepEqual(Object.fromEntries(url.searchParams),{status:'active',favorite:'true',q:'例',limit:'10'});
@@ -177,13 +179,13 @@ test('rejects hostile inputs, arbitrary operations and bad list responses withou
     count++;
     return Response.json({items:[{...item,status:'deleted'}],nextCursor:'next'});
   });
-  for(const value of [null,'file:///tmp/foo','chrome://settings','data:text/plain,hello','https://a:b@private.test',
+  for(const value of [null,'file:///tmp/foo','chrome://settings','data:text/plain,hello','https://a:b@private.test','https://@site.test/',
     'https:relative','https://a.test/path\nsecret','https://a.test/space here','https://a.test/'+ 'x'.repeat(4096)]) {
     assert.equal(isDestination(value),false);
     assert.equal((await run({...create,destinationUrl:value})).kind,'error');
   }
   for(const action of [{kind:'open',url:'https://example.test'},{kind:'delete',id},
-    {...create,slug:'bad slug'},{...create,clientId:'unknown'},{kind:'list',q:'a'.repeat(257)}]) {
+    {...create,slug:'bad slug'},{...create,title:'a'.repeat(513)},{...create,clientId:'unknown'},{kind:'list',q:'a'.repeat(257)}]) {
     assert.equal((await run(action)).kind,'error');
   }
   assert.equal(count,0);
@@ -198,6 +200,75 @@ test('rejects hostile inputs, arbitrary operations and bad list responses withou
   assert.equal(intent.begin(link.destinationUrl,'').key,first.key);
   intent.complete(first);
   assert.notEqual(intent.begin(link.destinationUrl,'').key,first.key);
+});
+
+test('create verifies the destination, slug, state and initial settings before offering a short URL',async()=>{
+  const form=createRequest();
+  const action=form.begin('https://SITE.test:443',' Demo ',' 資料 ');
+  const receipt={...link,destinationUrl:'https://site.test/',folderId:null,tagIds:[]};
+  const accept=(body,tag=etag)=>Response.json(body,{status:201,headers:{ETag:tag}});
+  const send=reply=>quickLinks(metadata,storage(session()),async()=>assert.fail(),reply);
+  const api=send(async req=>{
+    assert.deepEqual(await req.json(),{destinationUrl:'https://SITE.test:443',slug:'Demo',title:'資料'});
+    return accept(receipt);
+  });
+  assert.deepEqual(await api(action),{kind:'created',shortUrl:link.shortUrl});
+  for (const tag of [etag.replace('-v1','-v2'),etag.replace('0001-v1','0002-v1')]) {
+    assert.equal((await send(()=>accept(receipt,tag))(action)).uncertain,true);
+  }
+  for (const change of [
+    {destinationUrl:'https://other.test/'},{slug:'other',shortUrl:'https://short.test/other'},
+    {status:'paused'},{status:'deleted'},{revision:2},{folderId:id},{tagIds:[id]},
+  ]) {
+    const reply=await send(()=>accept({...receipt,...change}))(action);
+    assert.equal(reply.kind,'error');
+    assert.equal(reply.uncertain,true);
+    assert.doesNotMatch(JSON.stringify(reply),/https:|shortUrl|other/);
+  }
+  const auto=form.begin('https://site.test/','');
+  assert.equal((await send(()=>accept(receipt))(auto)).uncertain,true);
+  assert.deepEqual(await send(()=>accept({...receipt,slug:'a123bc',shortUrl:'https://short.test/a123bc'}))(auto),
+    {kind:'created',shortUrl:'https://short.test/a123bc'});
+});
+
+test('retry matches Core normalization, keeps the exact first body and never restarts the retry clock',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const form=createRequest();
+  const first=form.begin('https://SITE.test:443','Demo','資料');
+  form.reject(first,{kind:'error',error:'missing',uncertain:true});
+  assert.equal(form.retry('https://site.test/','demo',' 資料 ').uncertain,true);
+  assert.equal(form.retry('https://site.test/','demo','別の名前'),undefined);
+  assert.equal(form.reject(first,{kind:'error',error:'rejected'}).uncertain,true);
+  assert.deepEqual(form.begin('https://site.test/','demo',' 資料 '),first);
+  assert.notEqual(form.begin('https://site.test/','demo','別の名前').key,first.key);
+  assert.notEqual(form.begin('https://site.test/?q=1','demo','資料').key,first.key);
+  const hour=60*60*1000;
+  t.mock.timers.tick(22*hour);
+  assert.deepEqual(form.begin('https://site.test/','demo','資料'),first);
+  t.mock.timers.tick(hour);
+  assert.equal(form.begin('https://site.test/','demo','資料'),null);
+  t.mock.timers.setTime(999999);
+  assert.equal(form.begin('https://site.test/','demo','資料'),null);
+  assert.equal(createProblem('https://site.test/','a'.repeat(64),'あ'.repeat(512)),'');
+  assert.match(createProblem('https://site.test/','a'.repeat(65),''),/64/);
+  assert.match(createProblem('https://site.test/','','あ'.repeat(513)),/512/);
+});
+
+test('uncertain writes and failed searches give separate advice without diagnostics or stale results',async()=>{
+  const send=fn=>quickLinks(metadata,storage(session()),async()=>assert.fail(),fn);
+  for(const fail of [()=>{throw Error('private');},()=>new Response('private',{status:503}),()=>Response.json({bad:'private'})]) {
+    const run=send(fail);
+    const created=await run(create);
+    assert.equal(created.uncertain,true);
+    const read=await run({kind:'list'});
+    assert.match(read.error,/一覧/);
+    assert.doesNotMatch(read.error,/作成/);
+    assert.doesNotMatch(JSON.stringify([created,read]),/private/);
+  }
+  for(const items of [[{...item,isFavorite:false}],[{...item,isFavorite:undefined}],[{...item,etag:'"other"'}],[item,item]]) {
+    const result=await send(()=>Response.json({items,nextCursor:null}))({kind:'list',favorite:true});
+    assert.equal(result.kind,'error');
+  }
 });
 
 test('a second command signing out during delayed refresh never resurrects the session',async()=>{
@@ -222,4 +293,14 @@ test('a second command signing out during delayed refresh never resurrects the s
   assert.equal((await pending).kind,'error');
   assert.deepEqual(await first({kind:'status'}),{kind:'status',connected:false});
   assert.deepEqual(calls,['/token','/revoke','/revoke']);
+});
+
+test('search refuses a cursor cycle across pages and never sends an overlong query',async()=>{
+  const query={query:'資料',favorites:true,trail:['second','third']};
+  const load=async action=>{
+    assert.deepEqual(action,{kind:'list',q:'資料',favorite:true,cursor:'third'});
+    return {kind:'list',items:[item],cursor:'second'};
+  };
+  assert.equal((await readPage(load,query)).kind,'error');
+  assert.equal((await readPage(()=>assert.fail(),{...query,query:'長'.repeat(257)})).kind,'error');
 });

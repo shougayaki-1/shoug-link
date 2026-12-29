@@ -6,8 +6,8 @@ import { origin, type Profile } from './profile.js';
 export { browserCode, challenge, authorizationUrl, type TokenStore, type Token } from './oauth.js';
 export { origin, type Profile } from './profile.js';
 
-import { failed, isDestination, notConfigured } from './input.js';
-export { createRequest, failed, isDestination, notConfigured } from './input.js';
+import { failed, isDestination, notConfigured, slugPattern, uncertainCreate } from './input.js';
+export { createProblem, createRequest, expiredCreate, failed, isDestination, notConfigured, uncertainCreate } from './input.js';
 
 const message = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('status') }),
@@ -15,7 +15,8 @@ const message = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('logout') }),
   z.strictObject({
     kind: z.literal('create'), destinationUrl: z.string().refine(isDestination),
-    slug: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/i).optional(),
+    slug: z.string().regex(slugPattern).optional(),
+    title: z.string().max(512).optional(),
     key: z.uuidv4(),
   }),
   z.strictObject({
@@ -30,10 +31,13 @@ export type Reply =
   | { kind: 'status'; connected: boolean; warning?: string }
   | { kind: 'created'; shortUrl: string }
   | { kind: 'list'; items: Item[]; cursor: string | null }
-  | { kind: 'error'; error: string };
+  | { kind: 'error'; error: string; uncertain?: true };
 
 function error(text: string): Reply { return {kind:'error', error:text}; }
-function failure(e: unknown) {
+function matchesRevision(link: {id:string; revision:number; etag:string}) {
+  return link.etag === '"sl-' + link.id + '-v' + link.revision + '"';
+}
+function failure(e: unknown, creating: boolean): Reply {
   if (e instanceof AdminApiError) {
     const f = e.failure;
     if (f.kind === 'authentication' || ('status' in f && f.status === 401))
@@ -44,8 +48,8 @@ function failure(e: unknown) {
       if (f.status === 429) return error('しばらく待ってから再度お試しください。');
       if (f.status === 422 || f.status === 400) return error('入力した内容を確認してください。');
     }
-    if (f.kind === 'invalid-response' || f.kind === 'transport')
-      return error('結果を確認できません。作成済みか一覧を確認してから再試行してください。');
+    if (f.kind === 'invalid-response' || f.kind === 'transport' || ('status' in f && f.status >= 500))
+      return creating ? uncertainCreate : error('一覧を読み込めません。再試行してください。');
   }
   return error(failed);
 }
@@ -57,7 +61,7 @@ export function quickLinks(p: Profile | null, store: TokenStore, authorize: () =
   async function run(input: unknown): Promise<Reply> {
     if (!auth) return error(notConfigured);
     const parsed = message.safeParse(input);
-    if (!parsed.success) return error('URL、スラッグ、検索条件を確認してください。');
+    if (!parsed.success) return error('URL、名前、スラッグ、検索条件を確認してください。');
     const action = parsed.data;
     if (action.kind === 'status') return {kind:'status', connected:await auth.present()};
     if (action.kind === 'login') {
@@ -74,13 +78,21 @@ export function quickLinks(p: Profile | null, store: TokenStore, authorize: () =
       transport: request => send(new Request(request,{signal:AbortSignal.timeout(15000)})),
     });
     if (action.kind === 'create') {
-      const link = await api.createLink({destinationUrl:action.destinationUrl, slug:action.slug}, action.key);
+      const link = await api.createLink({destinationUrl:action.destinationUrl, slug:action.slug, title:action.title}, action.key);
+      if (link.status !== 'active' || link.revision !== 1 || !matchesRevision(link) ||
+          link.destinationUrl !== new URL(action.destinationUrl).href ||
+          (action.slug ? link.slug !== action.slug.toLowerCase() : !/^[a-z0-9]{6}$/.test(link.slug)) ||
+          link.folderId != null || link.tagIds?.length) {
+        return uncertainCreate;
+      }
       return {kind:'created', shortUrl:link.shortUrl};
     }
     const page = await api.listLinks({
       q:action.q?.trim() || undefined, favorite:action.favorite, limit:10, status:'active', cursor:action.cursor,
     });
-    if (page.items.length > 10 || page.items.some(row=>row.status !== 'active') ||
+    if (page.items.length > 10 || new Set(page.items.map(row => row.id)).size !== page.items.length ||
+        page.items.some(row => row.status !== 'active' || !matchesRevision(row) ||
+          action.favorite !== undefined && row.isFavorite !== action.favorite) ||
         page.nextCursor !== null && (!page.items.length || page.nextCursor.length > 140 ||
           !page.nextCursor || page.nextCursor === action.cursor)) return error(failed);
     return {kind:'list', cursor:page.nextCursor, items:page.items.map(row => ({
@@ -88,7 +100,7 @@ export function quickLinks(p: Profile | null, store: TokenStore, authorize: () =
     }))};
   }
   return (input: Action): Promise<Reply> => {
-    const result = tail.then(() => run(input)).catch(failure);
+    const result = tail.then(() => run(input)).catch(e => failure(e, input?.kind === 'create'));
     tail = result.then(() => {});
     return result;
   };
