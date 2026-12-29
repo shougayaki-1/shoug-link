@@ -242,6 +242,67 @@ test('composition, pending navigation, server cursor, browser Back, draft and sc
   assert.equal(new URL(page.url()).searchParams.has('cursor'), false);
 });
 
+for (const width of [1280,320]) test('Forward returns to the visible detail without losing a private search or the current page at '+width,async t=>{
+  const {page,reads,items,writes}=await workspace(t,width,780);
+  await page.getByRole('combobox',{name:'状態'}).selectOption('active');
+  await page.waitForURL(url=>url.searchParams.get('status')==='active');
+  const url=page.url();
+  const q='https://example.test/path?private=sample';
+  await search(page).fill(q);
+  await search(page).press('Enter');
+  await button(page,'次へ').click();
+  const second=page.getByText(/2ページ目・25件/);
+  await second.waitFor();
+  const row=rows(page).nth(18);
+  await row.evaluate(el=>el.scrollIntoView({block:'center'}));
+  const position=()=>row.evaluate(el=>el.getBoundingClientRect().top);
+  const initial=await position();
+  await openLink(page,row);
+  const name=pane(page).getByLabel('名前',{exact:true});
+  const expected=await name.inputValue();
+  const count=reads.length;
+  const length=await page.evaluate(()=>history.length);
+  for (let i=0;i<2;i++) {
+    await page.goBack();
+    await pane(page).waitFor({state:'detached'});
+    await frame(page);
+    await second.waitFor();
+    assert.equal(await search(page).inputValue(),q);
+    assert.ok(await focused(detailButton(row)));
+    assert.ok(Math.abs(await position()-initial)<2);
+    await page.goForward();
+    await pane(page).waitFor();
+    assert.equal(await name.inputValue(),expected);
+    assert.equal(page.url(),url);
+    assert.deepEqual(await page.evaluate(()=>[history.state,history.length]),[{shougDetail:true},length]);
+  }
+  await closeLink(page);
+  await frame(page);
+  assert.equal(reads.length,count);
+  // A later refresh must not resurrect a row that left the list.
+  items.splice(5+18,1);
+  await toggleFavorite(page,rows(page).first());
+  const refreshed=page.getByText(/2ページ目・24件/);
+  await refreshed.waitFor();
+  assert.equal(writes.length,1);
+  assert.equal(reads.length,count+1);
+  await page.goForward();
+  await frame(page);
+  assert.equal(await pane(page).count(),0);
+  await page.goBack();
+  await frame(page);
+  await refreshed.waitFor();
+  assert.equal(await search(page).inputValue(),q);
+  assert.equal(reads.length,count+1);
+  await page.goBack();
+  await page.waitForURL(origin+'/');
+  await rows(page).nth(28).waitFor();
+  assert.equal(await rows(page).count(),29);
+  assert.equal(await page.getByRole('navigation',{name:'一覧のページ'}).count(),0);
+  assert.equal(await search(page).inputValue(),'');
+  assert.deepEqual(reads.at(-1),{});
+});
+
 test('a private URL search never consumes the previous list history entry', async t => {
   const { page, reads } = await workspace(t, 1440, 900);
   await button(nav(page), 'お気に入り').click();

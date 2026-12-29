@@ -11,7 +11,7 @@ type Leave = { proceed: () => void; cancel?: () => void };
 type Entry = { target: HTMLElement; source: 'row' | 'created'; revision: number };
 export type EditGuard = { dirty: boolean; busy: boolean };
 
-export function useDetail(restoreFilters: () => void) {
+export function useDetail(restoreFilters: () => void, rows?: ListItem[]) {
   const [item, setItem] = useState<ListItem>();
   const [entry, setEntry] = useState<Entry>();
   const fromCreation = entry?.source === 'created';
@@ -21,10 +21,16 @@ export function useDetail(restoreFilters: () => void) {
   const [leave, setLeave] = useState<Leave>();
   const guard = useRef<EditGuard>({ dirty: false, busy: false });
   const closing = useRef(false);
+  const previous = useRef<{ id: string; entry: Entry } | undefined>(undefined);
+  const skippedMarker = useRef(false);
   const returnFocus = useRef<(() => void) | undefined>(undefined);
   const pane = useRef<HTMLElement>(null);
   const overlay = useMediaQuery('(max-width: 1099px)');
   const modal = !!item && overlay;
+
+  // The row must still belong to this exact loaded page. Never cache an
+  // editor, response or draft to service a later Forward navigation.
+  useLayoutEffect(() => { previous.current = undefined; }, [rows]);
 
   function guardLeave(proceed: () => void, cancel?: () => void) {
     if (guard.current.busy) { cancel?.(); return; }
@@ -40,13 +46,16 @@ export function useDetail(restoreFilters: () => void) {
     }
     guardLeave(() => {
       // Only store a marker. No URL, link ID or editor fields go into history.
-      if (!item) history.pushState({ shougDetail: true }, '', location.href);
+      if (!item && !history.state?.shougDetail) history.pushState({ shougDetail: true }, '', location.href);
+      skippedMarker.current = false;
+      previous.current = undefined;
       setEntry({ target, source, revision: next.revision });
       setItem(next);
     });
   }
 
   function clear(restoreFocus: boolean) {
+    previous.current = restoreFocus && item && entry ? { id:item.id, entry } : undefined;
     setItem(undefined);
     setEntry(undefined);
     guard.current = { dirty: false, busy: false };
@@ -91,10 +100,31 @@ export function useDetail(restoreFilters: () => void) {
   }, [editorKey]);
 
   useEffect(() => {
+    const listUrl = location.href;
+    const dialogOpen = () => document.querySelector('.MuiModal-root:not(.MuiModal-hidden)');
     function back() {
       if (closing.current) { closing.current = false; return; }
-      if (!item) { restoreFilters(); return; }
-      if (document.querySelector('.MuiModal-root:not(.MuiModal-hidden)')) {
+      if (!item) {
+        const skipped = skippedMarker.current;
+        skippedMarker.current = false;
+        if (location.href === listUrl && history.state?.shougDetail) {
+          const saved = previous.current;
+          previous.current = undefined;
+          const row = saved && rows?.find(candidate => candidate.id === saved.id);
+          if (row && saved?.entry.target.isConnected && !dialogOpen()) {
+            setEntry({ ...saved.entry, revision:row.revision });
+            setItem(row);
+          } else {
+            // A refresh or modal invalidated the row. Crossing this marker
+            // in either direction must not reset the current page or filters.
+            skippedMarker.current = true;
+          }
+          return;
+        }
+        if (!skipped || location.href !== listUrl) restoreFilters();
+        return;
+      }
+      if (dialogOpen()) {
         // A nested workflow (for example a rule editor) owns dismissal.
         // Keep its draft and its own confirmation policy intact.
         history.pushState({ shougDetail: true }, '', location.href);
@@ -107,7 +137,7 @@ export function useDetail(restoreFilters: () => void) {
     }
     function escape(event: KeyboardEvent) {
       if (!item || event.key !== 'Escape' || event.defaultPrevented || event.isComposing || leave ||
-          document.querySelector('.MuiModal-root:not(.MuiModal-hidden)')) return;
+          dialogOpen()) return;
       guardLeave(() => close());
     }
     function unload(event: BeforeUnloadEvent) {

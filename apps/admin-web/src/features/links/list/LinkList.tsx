@@ -61,7 +61,8 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const results = useRef<HTMLDivElement>(null);
   const height = useRef(0);
   const restore = useRef<{ id: string; action: string } | null>(null);
-  const detail = useDetail(() => reset(fromLocation()));
+  const detail = useDetail(() => reset(fromLocation()),
+    editingSearch || selection || lookup ? undefined : page?.items);
   const current = detail.item;
   const chosen = page?.items.filter(item => selection?.includes(item.id)) ?? [];
   const editable = chosen.filter(item => item.status !== 'deleted');
