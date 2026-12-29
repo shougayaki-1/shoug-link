@@ -5,8 +5,10 @@ import Typography from '@mui/material/Typography';
 import { Panel } from '../../ui/Panel.tsx';
 import { CreatedUrls } from './import/CreatedUrls.tsx';
 import { emptyDraft, ImportFields } from './import/ImportFields.tsx';
+import { ImportResume } from './import/ImportResume.tsx';
 import { ImportRows } from './import/ImportRows.tsx';
 import { ImportSelection, type PriorSelection } from './import/ImportSelection.tsx';
+import { selectRows, type Matches } from './import/matches.ts';
 import type { Row } from './import/model.ts';
 import type { ListLinks } from './list/model.ts';
 import { markCreateReview } from './quick-create/review.ts';
@@ -23,6 +25,7 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
   const [notice, setNotice] = useState('');
   const [started, setStarted] = useState<{ epoch:number; elapsed:number }|'expired'>();
   const [prior, setPrior] = useState<PriorSelection>();
+  const [checkedAt, setCheckedAt] = useState<number | 'pending'>();
   const [current, setCurrent] = useState<string>();
   const [stopping, setStopping] = useState(false);
   const running = useRef(false);
@@ -30,11 +33,18 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
   const content = useRef<HTMLDivElement>(null);
   const remaining = rows.filter(eligible).length;
   const retry = rows.some(row => row.state === 'retry');
+  const stale = checkedAt !== undefined && checkedAt !== generation && rows.some(row => row.state === 'ready');
   const created = rows.filter(row => row.state === 'created').length;
   const busy = current !== undefined;
   const reviewing = rows.length > 0;
 
   useEffect(() => () => { stop.current = true; }, []);
+  useLayoutEffect(() => {
+    // A separate edit may settle while the current POST is in flight.
+    if (!stale || !running.current) return;
+    stop.current = true;
+    setStopping(true);
+  }, [stale]);
   useLayoutEffect(() => {
     if (!open) return;
     const body = content.current;
@@ -57,20 +67,35 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
     stop.current = true;
     setStopping(true);
   }
-  async function submit(queue: Row[]) {
+  function checked(matches: Matches) {
+    // Exclude newly registered unsent destinations only. Keep the exact
+    // payload, key and status of an ambiguous write until its own receipt.
+    const excluded = rows.filter(row => row.state === 'ready' && matches.has(row.key)).length;
+    setRows(selectRows(rows, new Set(), matches));
+    setCheckedAt(generation);
+    setNotice(excluded ? '未送信分から登録済みの' + excluded + '件を除外しました。'
+      : rows.some(row => row.state === 'ready') ? '未送信分に登録済みの転送先はありません。' : '');
+  }
+  async function submit(queue: Row[], matched = false) {
     if (creating || running.current || started==='expired' || !queue.some(eligible)) return;
+    if (stale && !retry) return;
     if (!navigator.onLine) return setNotice('接続を確認してから再試行してください。');
     const firstAttempt = started ?? { epoch:Date.now(), elapsed:performance.now() };
     const next = [...queue];
     stop.current = false;
     running.current = true;
+    if (matched) setCheckedAt(generation);
     setStarted(firstAttempt);
     setRows(queue);
     setNotice('');
-    let changed = false;
+    let refresh = false;
     try {
       for (const [i,row] of queue.entries()) {
         if (!eligible(row)) continue;
+        if (stale && row.state === 'ready') {
+          setNotice('再試行した行を確認しました。未送信の行は再確認してください。');
+          return;
+        }
         if (stop.current) {
           setNotice('登録を中断しました。未送信の行から再開できます。');
           return;
@@ -88,15 +113,17 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
         }).catch(() => ({kind:'unknown'} as const));
         const result = outcome.kind === 'created' && parseShortUrl(outcome.shortUrl);
         if (result && !next.some(other => other.result === result)) {
-          changed = true;
+          refresh = true;
           next[i] = { ...row, state:'created', result };
         } else if (outcome.kind==='rejected' && outcome.reason==='invalid' && row.state==='ready') {
           next[i] = { ...row, state:'invalid', reason:'この内容では登録できませんでした。' };
         } else {
           // A later rejection cannot settle an earlier ambiguous request.
+          refresh = true;
           next[i] = { ...row, state:'retry' };
           setRows([...next]);
-          setNotice('登録を中断しました。ログイン状態と接続を確認し、同じ操作として再試行してください。');
+          setNotice('登録を中断しました。' + row.line + '行目の結果が不明です。' +
+            (outcome.kind === 'rejected' ? 'ログイン状態と接続を確認してください。' : ''));
           return;
         }
         markCreateReview(false,'import');
@@ -107,7 +134,7 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
       running.current = false;
       setCurrent(undefined);
       setStopping(false);
-      if (changed) onChange();
+      if (refresh) onChange();
     }
   }
 
@@ -120,6 +147,7 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
       setDraft(emptyDraft);
     }
     setStarted(undefined);
+    setCheckedAt(undefined);
     setPrior(choices);
     setRows([]);
     setNotice('');
@@ -147,9 +175,10 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
             {stopping ? '現在の行を確認して中断します…' : 'この1件の後で中断'}
           </Button> : <>
             {!!remaining && started!=='expired' && creating && <Typography role="status">単体の短縮が終わると再開できます。</Typography>}
-            {!!remaining && started!=='expired' && <Button variant="contained" disabled={creating} onClick={() => submit(rows)}>
-              {retry ? '残りを再試行' : '未送信の'+remaining+'件を登録'}
-            </Button>}
+            {open && !!remaining && !creating && <ImportResume key={generation} rows={rows} listLinks={listLinks}
+              stale={stale} expired={started==='expired'} checking={() => setCheckedAt('pending')} checked={checked}
+              denied={() => { close(); onChange(); }}
+              resume={() => submit(rows)} />}
             {open && <CreatedUrls rows={rows} writeClipboard={writeClipboard} />}
             <Button onClick={() => reset()}>{retry ? '再試行情報を破棄' : remaining ? '未送信の'+remaining+'件を破棄' : '結果を閉じる'}</Button>
           </>}

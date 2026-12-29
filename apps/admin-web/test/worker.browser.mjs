@@ -159,14 +159,21 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await page.getByRole('textbox',{name:'リンク先URL'}).fill(destination);
     await page.getByRole('button',{name:'短縮する'}).click();
     if (width===320) {
-      await page.getByRole('button',{name:'同じ操作を再試行'}).click();
+      // The lost receipt triggers exactly one current-page read. The row
+      // may be visible before the original operation can be confirmed.
+      const retry=page.getByRole('button',{name:'同じ操作を再試行'});
+      await retry.waitFor();
       assert.ok(lostSlug);
+      await page.getByRole('listitem').filter({hasText:'short.test/'+lostSlug}).waitFor();
+      assert.equal(await page.getByRole('textbox',{name:'短縮URL',exact:true}).count(),0);
+      assert.deepEqual(statuses,[200,200,201,200]);
+      await retry.click();
     }
     await page.getByText(/短縮URLを作成しました|確認できません|ログインが必要/).first().waitFor();
     const row = page.getByRole('listitem').filter({hasText:'short.test/'});
     await row.waitFor();
     // Only the permanent desktop navigation reads folders on initial load.
-    assert.deepEqual(statuses,width===320 ? [200,200,201,200,201,200] : [200,200,200,201,200]);
+    assert.deepEqual(statuses,width===320 ? [200,200,201,200,200,201,200] : [200,200,200,201,200]);
     const short = await page.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue();
     assert.match(short,/^https:\/\/short\.test\/[a-z0-9]{6}$/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM links').get().n,1);
@@ -636,6 +643,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const importedCount=()=>db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(imported).n;
     assert.equal(importedCount(),1);
     await button(dialog, '閉じる').click();
+    const importedSlug=db.prepare('SELECT normalized_slug FROM public_urls JOIN links ON links.id=public_urls.link_id WHERE is_primary=1 AND destination_url=?').get(imported).normalized_slug;
+    await page.getByRole('listitem').filter({hasText:'short.test/'+importedSlug}).waitFor();
     // A successful single create must not clear the pending import.
     await page.getByRole('textbox',{name:'リンク先URL'}).fill('https://single.test/ok');
     await button(page, '作成オプション').click();

@@ -28,10 +28,25 @@ function Links({ createLink: issue, listLinks, writeClipboard }: Props) {
   // While a quick creation is unresolved, a list scan can still miss it.
   // The import editor remains available but cannot check or send yet.
   const [creating, setCreating] = useState(false);
+  const [otherChanges, setOtherChanges] = useState(0);
+  const [pageRefresh, setPageRefresh] = useState(0);
+  const invalidateMatch = () => setOtherChanges(value => value + 1);
+  const refreshCurrent = () => setPageRefresh(value => value + 1);
   const createLink: CreateLink | undefined = issue && (async input => {
     setCreating(true);
-    try { return await issue(input); }
-    finally { setCreating(false); }
+    let unknown = true;
+    try {
+      const outcome = await issue(input);
+      unknown = outcome.kind === 'unknown';
+      if (outcome.kind === 'created') invalidateMatch();
+      return outcome;
+    } finally {
+      if (unknown) {
+        invalidateMatch();
+        refreshCurrent();
+      }
+      setCreating(false);
+    }
   });
   const [review, setReview] = useState(needsCreateReview);
   const [generation, setGeneration] = useState(0);
@@ -51,12 +66,12 @@ function Links({ createLink: issue, listLinks, writeClipboard }: Props) {
 
   return <>
     {listLinks ? <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard}
-      create={create} importLinks={importLinks} /> : <>
+      create={create} importLinks={importLinks} pageRefresh={pageRefresh} onLinkChange={invalidateMatch} /> : <>
       <Header importLinks={importLinks} />
       <Container component="main" maxWidth="md" className="sl-standalone"><h1>リンクを短縮</h1>{create}</Container>
     </>}
     {issue && !review && importing !== undefined && <TextImport open={importing} close={() => setImporting(false)}
-      creating={creating} createLink={issue} listLinks={listLinks} generation={generation} writeClipboard={writeClipboard} onChange={refresh} />}
+      creating={creating} createLink={issue} listLinks={listLinks} generation={otherChanges} writeClipboard={writeClipboard} onChange={refreshCurrent} />}
   </>;
 }
 

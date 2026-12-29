@@ -23,6 +23,7 @@ export function CreatedUrls({ rows, writeClipboard }: {
     }
   }
   return <>
+    <Typography variant="body2" color="text.secondary">登録時点の短縮URLです。停止・削除など最新の状態は一覧で確認してください。</Typography>
     <Button variant="outlined" onClick={copy} disabled={status==='writing'}>短縮URLをコピー（{urls.length}件）</Button>
     {status==='copied' && <Typography role="status">入力順に短縮URLをコピーしました。</Typography>}
     {status==='manual' && <>

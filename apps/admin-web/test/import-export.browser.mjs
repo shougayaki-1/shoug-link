@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
 import { button, startImport } from './ui.mjs';
+import { importResumeTests } from './import-resume.mjs';
 
 let server, browser, origin;
 before(async () => {
@@ -36,7 +37,7 @@ async function workspace(t,width,query='') {
   });
   const page = await context.newPage();
   const errors = [], downloads = [], scans = [];
-  const state = { failure:0, hold:null, create:null, calls:[] };
+  const state = { failure:0, hold:null, create:null, calls:[], pages:[] };
   await page.addInitScript(() => {
     window.importCopies = [];
     Object.defineProperty(navigator,'clipboard',{value:{
@@ -86,6 +87,7 @@ async function workspace(t,width,query='') {
       return route.abort();
     }
     const params = Object.fromEntries(url.searchParams);
+    if (!params.limit) state.pages.push(params);
     const size = Number(params.limit ?? 50);
     const offset = Number(params.cursor ?? 0);
     if (params.limit) {
@@ -176,6 +178,8 @@ async function review(page,text,format='text',names=false) {
   await dialog.getByText('登録する行を選択').waitFor();
   return dialog;
 }
+
+importResumeTests({workspace, review, row});
 
 test('a pending single creation keeps import editable but defers checking and writing until the receipt', async t => {
   const {page,scans,state} = await workspace(t,320);

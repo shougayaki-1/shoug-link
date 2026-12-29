@@ -23,10 +23,17 @@ import { fromLocation, saveFilters, type ListItem, type ListLinks, type ListQuer
 
 type Props = ManagementProps & {
   generation: number; listLinks: ListLinks; writeClipboard?: (text: string) => Promise<void>; create: ReactNode;
+  pageRefresh: number; onLinkChange: () => void;
 };
 
-export function LinkList({ generation, listLinks, writeClipboard, create, importLinks }: Props) {
+export function LinkList({ generation, listLinks, writeClipboard, create, importLinks, pageRefresh, onLinkChange }: Props) {
   const list = useLinkPage(listLinks, generation);
+  const lastRefresh = useRef(pageRefresh);
+  useLayoutEffect(() => {
+    if (lastRefresh.current === pageRefresh) return;
+    lastRefresh.current = pageRefresh;
+    list.reload();
+  }, [pageRefresh, list.reload]);
   const { filters, cursors, page, loading } = list;
   const [selection, select] = useState<string[] | null>(null);
   const [batch, setBatch] = useState<ListItem[]>();
@@ -87,6 +94,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   }
 
   function refresh(notice?: string, closeCurrent = true) {
+    onLinkChange();
     if (closeCurrent && current) {
       restore.current = { id: current.id, action: '.sl-row-main' };
       detail.close(false);

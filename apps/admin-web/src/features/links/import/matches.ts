@@ -7,7 +7,7 @@ export type Matches = Map<string, { active: number; paused: number }>;
 export async function matchDestinations(
   list: ListLinks, rows: readonly Row[], signal: AbortSignal, progress: (count: number) => void,
 ) {
-  const candidates = new Map(rows.filter(row => row.state === 'ready').map(row => [row.url, row.key]));
+  const candidates = new Map(rows.filter(row => row.state === 'ready' || row.state === 'retry').map(row => [row.url, row.key]));
   const matches: Matches = new Map();
   // No imported destination is sent as a search term. Compare the entire URL,
   // including query and fragment, against the non-trash list in this tab.

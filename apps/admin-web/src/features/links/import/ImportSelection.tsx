@@ -11,7 +11,7 @@ import type { Row } from './model.ts';
 export type PriorSelection = { skippedLines: Set<number>; requested: boolean };
 export function ImportSelection({ rows, open, creating, generation, listLinks, prior, back, submit, denied }: {
   rows: Row[]; open: boolean; creating: boolean; generation: number; listLinks?: ListLinks;
-  prior?: PriorSelection; back: (choices:PriorSelection) => void; submit: (rows:Row[]) => void; denied: () => void;
+  prior?: PriorSelection; back: (choices:PriorSelection) => void; submit: (rows:Row[], checked:boolean) => void; denied: () => void;
 }) {
   const [excluded, setExcluded] = useState(() => new Set(rows.filter(
     row => prior?.skippedLines.has(row.line),
@@ -82,7 +82,7 @@ export function ImportSelection({ rows, open, creating, generation, listLinks, p
           row => row.state==='skipped' || row.state==='existing',
         ).map(row => row.line)) })}>入力に戻る</Button>
         {candidates > 0 && <Button variant="contained" disabled={creating || !count || locked}
-          onClick={() => submit(selected)}>{fromExport && '保護なしで'}{count}件を公開登録</Button>}
+          onClick={() => submit(selected, !!matches)}>{fromExport && '保護なしで'}{count}件を公開登録</Button>}
       </Stack>
     </Stack>
   </>;
