@@ -4,12 +4,14 @@ import type { ListLinks } from '../list/model.ts';
 import { useLinkScan } from '../list/useLinkScan.ts';
 import { matchDestinations, type Matches } from './matches.ts';
 import type { Row } from './model.ts';
+import { useImportActionsReady } from './useImportActionsReady.ts';
 
 export function ImportResume({ rows, listLinks, stale, expired, checking, checked, denied, resume }: {
   rows: Row[]; listLinks?: ListLinks; stale: boolean; expired: boolean;
   checking: () => void; checked: (matches: Matches) => void; denied: () => void; resume: () => void;
 }) {
   const { state, start, cancel } = useLinkScan<Matches>();
+  const settled = useImportActionsReady(state);
   const reading = state.phase === 'reading';
   // The first ambiguous write stops the batch. A matching destination alone
   // cannot identify its receipt, even if there is only one matching link.
@@ -48,7 +50,7 @@ export function ImportResume({ rows, listLinks, stale, expired, checking, checke
         {reading ? '確認を中止' : unsent ? '再確認して未送信の重複を除外' : '一覧で同じ転送先を確認'}
       </Button>
     </>}
-    {!expired && <Button variant="contained" disabled={reading || (stale && !retry)} onClick={resume}>
+    {!expired && <Button variant="contained" disabled={!settled || reading || (stale && !retry)} onClick={resume}>
       {retry ? stale ? '結果不明の1件だけ再試行' : '残りを再試行' : '未送信の' + unsent + '件を登録'}
     </Button>}
   </>;

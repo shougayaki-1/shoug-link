@@ -6,6 +6,7 @@ import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
 import { button, startImport } from './ui.mjs';
 import { importResumeTests } from './import-resume.mjs';
+import { importBatchTests } from './import-batches.mjs';
 
 let server, browser, origin;
 before(async () => {
@@ -208,6 +209,7 @@ async function review(page,text,format='text',names=false) {
 }
 
 importResumeTests({workspace, review, row});
+importBatchTests({workspace, row});
 
 test('a pending single creation keeps import editable but defers checking and writing until the receipt', async t => {
   const {page,scans,state} = await workspace(t,320);

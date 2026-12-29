@@ -16,12 +16,15 @@ export function ImportFields({ draft, change, review }: {
   const [reading, setReading] = useState(false);
   const [notice, setNotice] = useState('');
   const [fileError, setFileError] = useState(false);
+  const [split, setSplit] = useState<{ draft:typeof emptyDraft; count:number }>();
+  const count = split?.draft === draft ? split.count : undefined;
   const { text, format, includeTitle } = draft;
 
   async function readFile(file: File) {
     // Keep the draft visible if this file fails. Never carry it into the
     // public preview as if it were the newly selected file.
     setFileError(true);
+    setSplit(undefined);
     if (file.size > 328000) return setNotice('ファイルは328KB以内にしてください。');
     setReading(true);
     setNotice('');
@@ -39,7 +42,7 @@ export function ImportFields({ draft, change, review }: {
   }
 
   return <>
-    <Typography variant="body2">転送先URLを一度に20件まで取り込みます。内容を確認してから公開する行を選べます。</Typography>
+    <Typography variant="body2">転送先URLを最大1,000件、82,000文字まで読み込み、20件ずつ確認して公開する行を選べます。</Typography>
     <label>ファイルを開く（UTF-8）
       <input type="file" accept=".csv,.json,.txt" disabled={reading} style={{ display:'block',maxWidth:'100%',minHeight:48 }}
         onChange={event => {
@@ -75,11 +78,13 @@ export function ImportFields({ draft, change, review }: {
     {notice && <Typography role="alert" color="error">{notice}
       {fileError && ' 別のファイルを選ぶか、入力欄を編集してください。'}
     </Typography>}
+    {count && <Typography role="status" variant="body2">全{count}件です。入力全体で重複を除きます。次の範囲を自動で公開することはありません。</Typography>}
     <Button variant="contained" disabled={reading || fileError} onClick={() => {
       if (text.length > 82000) return setNotice('入力は82,000文字以内にしてください。');
-      const items = preview(text,format,includeTitle);
-      if (!items.length) return setNotice('空行を除き1〜20件で入力してください。');
+      const items = preview(text,format,includeTitle,!!count);
+      if (!items.length) return setNotice('転送先URLを1件以上入力してください。');
+      if (items[0]?.splitCount) return setSplit({ draft, count:items[0].splitCount });
       review(items);
-    }}>登録内容を確認</Button>
+    }}>{count ? '20件ずつ確認' : '登録内容を確認'}</Button>
   </>;
 }

@@ -6,11 +6,12 @@ import { Panel } from '../../ui/Panel.tsx';
 import { CreatedUrls } from './import/CreatedUrls.tsx';
 import { emptyDraft, ImportFields } from './import/ImportFields.tsx';
 import { ImportResume } from './import/ImportResume.tsx';
-import { ImportRows } from './import/ImportRows.tsx';
+import { ImportResults } from './import/ImportResults.tsx';
 import { ImportSelection, type PriorSelection } from './import/ImportSelection.tsx';
 import { selectRows, type Matches } from './import/matches.ts';
-import type { Row } from './import/model.ts';
+import { batchSize, type Row } from './import/model.ts';
 import type { ListLinks } from './list/model.ts';
+import { useLinkScan } from './list/useLinkScan.ts';
 import { markCreateReview } from './quick-create/review.ts';
 import { canRetryCreate, parseShortUrl, type CreateLink } from './quick-create/model.ts';
 
@@ -22,9 +23,14 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
 }) {
   const [draft, setDraft] = useState(emptyDraft);
   const [rows, setRows] = useState<Row[]>([]);
+  const [done, setDone] = useState<Row[]>([]);
+  const [later, setLater] = useState<Row[]>([]);
+  const scan = useLinkScan<Matches>();
+  const { cancel } = scan;
   const [notice, setNotice] = useState('');
   const [started, setStarted] = useState<{ epoch:number; elapsed:number }|'expired'>();
   const [prior, setPrior] = useState<PriorSelection>();
+  const [matchedLines, setMatchedLines] = useState(new Set<number>());
   const [checkedAt, setCheckedAt] = useState<number | 'pending'>();
   const [current, setCurrent] = useState<string>();
   const [stopping, setStopping] = useState(false);
@@ -34,11 +40,26 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
   const remaining = rows.filter(eligible).length;
   const retry = rows.some(row => row.state === 'retry');
   const stale = checkedAt !== undefined && checkedAt !== generation && rows.some(row => row.state === 'ready');
-  const created = rows.filter(row => row.state === 'created').length;
+  const results = [...done,...rows];
+  const created = results.filter(row => row.state === 'created').length;
+  const grouped = !!(done.length || later.length);
+  const inProgress = grouped && (done.length > 0 || started !== undefined) &&
+    (started === undefined || remaining > 0 || later.length > 0);
   const busy = current !== undefined;
   const reviewing = rows.length > 0;
 
   useEffect(() => () => { stop.current = true; }, []);
+  // A scan may cover several consecutive ranges. Invalidate it on dismissal
+  // or a separate change, even while a range's results are on screen.
+  useEffect(() => { cancel(); }, [open, creating, generation, listLinks, cancel]);
+  useEffect(() => {
+    if (scan.state.phase !== 'complete' || !later.length) return;
+    // Keep known exclusions even if a recheck is cancelled before a later
+    // range is opened. Returning to manual selection must not opt them in.
+    const matches = scan.state.result;
+    const lines = later.filter(row => matches.has(row.key)).map(row => row.line);
+    if (lines.length) setMatchedLines(previous => new Set([...previous,...lines]));
+  }, [scan.state,later]);
   useLayoutEffect(() => {
     // A separate edit may settle while the current POST is in flight.
     if (!stale || !running.current) return;
@@ -52,14 +73,14 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
     if (reviewing) body?.focus({ preventScroll:true });
   }, [open, reviewing, started, busy]);
   useEffect(() => {
-    if (!busy && !retry) return;
+    if (!busy && !retry && !inProgress) return;
     const prevent = (event:BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = true;
     };
     window.addEventListener('beforeunload',prevent);
     return () => window.removeEventListener('beforeunload',prevent);
-  }, [busy,retry]);
+  }, [busy,retry,inProgress]);
 
   function closeOrStop() {
     if (!running.current) return close();
@@ -83,10 +104,25 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
     setNotice(excluded ? '未送信分から登録済みの' + excluded + '件を除外しました。'
       : rows.some(row => row.state === 'ready') ? '未送信分に登録済みの転送先はありません。' : '');
   }
+  function review(input: Row[]) {
+    setRows(input.slice(0,batchSize));
+    setLater(input.slice(batchSize));
+  }
+  function advance() {
+    if (running.current || remaining || !later.length || started === undefined) return;
+    setDone(results);
+    setPrior({ requested:checkedAt !== undefined, skippedLines:matchedLines });
+    setStarted(undefined);
+    setCheckedAt(undefined);
+    setNotice('');
+    review(later);
+  }
   async function submit(queue: Row[], matched = false) {
-    if (creating || running.current || started==='expired' || !queue.some(eligible)) return;
+    if (creating || running.current || started==='expired' || !queue.length || queue.length > batchSize) return;
     if (stale && !retry) return;
-    if (!navigator.onLine) return setNotice('接続を確認してから再試行してください。');
+    const sending = queue.some(eligible);
+    if (!sending && !grouped) return;
+    if (sending && !navigator.onLine) return setNotice('接続を確認してから再試行してください。');
     const firstAttempt = started ?? { epoch:Date.now(), elapsed:performance.now() };
     const next = [...queue];
     stop.current = false;
@@ -119,7 +155,7 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
           destinationUrl:row.url, idempotencyKey:row.key, ...(row.title && { title:row.title }),
         }).catch(() => ({kind:'unknown'} as const));
         const result = outcome.kind === 'created' && parseShortUrl(outcome.shortUrl);
-        if (result && !next.some(other => other.result === result)) {
+        if (result && !next.some(other => other.result === result) && !done.some(other => other.result === result)) {
           refresh = true;
           next[i] = { ...row, state:'created', result };
         } else if (outcome.kind==='rejected' && outcome.reason==='invalid' && row.state==='ready') {
@@ -136,7 +172,8 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
         markCreateReview(false,'import');
         setRows([...next]);
       }
-      setNotice('処理が完了しました。行ごとの結果を確認してください。');
+      setNotice(!sending ? 'この範囲を除外しました。' : later.length ? 'この範囲の登録が終わりました。'
+        : '処理が完了しました。行ごとの結果を確認してください。');
     } finally {
       running.current = false;
       setCurrent(undefined);
@@ -146,16 +183,24 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
   }
 
   function reset(choices?:PriorSelection) {
-    if (retry && !window.confirm('一覧で登録状況を確認しましたか？ 再試行情報を破棄すると、再登録時に重複する場合があります。')) return;
-    if (!retry && started !== undefined && remaining &&
-        !window.confirm('未送信の'+remaining+'件と入力内容を破棄しますか？ 作成済みのリンクは変更されません。')) return;
-    if (started !== undefined) {
+    if (inProgress || (started !== undefined && remaining)) {
+      const current = started === undefined ? '選択中の範囲'+rows.length+'件' :
+        '未送信の'+rows.filter(row => row.state==='ready').length+'件';
+      const future = later.length ? '、未確認の範囲'+later.length+'件' : '';
+      const warning = retry ? '一覧で登録状況を確認しましたか？ 結果不明の1件の再試行情報を破棄すると、再登録時に重複する場合があります。\n' : '';
+      if (!window.confirm(warning+current+future+'と入力内容・結果表示を破棄しますか？ 作成済みのリンクは変更されません。')) return;
+    }
+    if (started !== undefined || done.length) {
       markCreateReview(false,'import');
       setDraft(emptyDraft);
+      setMatchedLines(new Set());
     }
+    cancel();
+    setLater([]);
+    setDone([]);
     setStarted(undefined);
     setCheckedAt(undefined);
-    setPrior(choices);
+    setPrior(!done.length && choices ? { ...choices, skippedLines:new Set([...choices.skippedLines,...matchedLines]) } : undefined);
     setRows([]);
     setNotice('');
   }
@@ -166,14 +211,18 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
         ...(reviewing && started===undefined ? { minHeight:0 } : { p:1 }) }}>
       {notice && <Typography role="status">{notice}</Typography>}
       {!reviewing ? <ImportFields draft={draft} change={next => {
-        if (next.text !== draft.text || next.format !== draft.format) setPrior(undefined);
+        if (next.text !== draft.text || next.format !== draft.format) {
+          setPrior(undefined);
+          setMatchedLines(new Set());
+        }
         setDraft(next);
-      }} review={setRows} />
-        : started === undefined ? <ImportSelection rows={rows} open={open} creating={creating} listLinks={listLinks} generation={generation}
+      }} review={review} />
+        : started === undefined ? <ImportSelection rows={rows} offset={done.length} later={later} scan={scan} creating={creating} listLinks={listLinks}
           prior={prior} back={reset} submit={submit} denied={() => { close(); onChange(); }} />
         : <>
           <Typography role="status" variant="subtitle1">
-            作成済み {created}件・残り {remaining}件・除外 {rows.length-created-remaining}件
+            作成済み {created}件・残り {remaining}件・除外 {results.length-created-remaining}件
+            {!!later.length && '・未確認 '+later.length+'件'}
           </Typography>
           {!!remaining && started!=='expired' && <Typography variant="body2">
             再読み込みすると再試行情報が失われます。再開は最初の送信から23時間以内です。
@@ -183,13 +232,15 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
           </Button> : <>
             {!!remaining && started!=='expired' && creating && <Typography role="status">単体の短縮が終わると再開できます。</Typography>}
             {open && !!remaining && !creating && <ImportResume key={generation} rows={rows} listLinks={listLinks}
-              stale={stale} expired={started==='expired'} checking={() => setCheckedAt('pending')} checked={checked}
+              stale={stale} expired={started==='expired'} checking={() => { cancel(); setCheckedAt('pending'); }} checked={checked}
               denied={() => { close(); onChange(); }}
               resume={() => submit(rows)} />}
-            {open && <CreatedUrls rows={rows} writeClipboard={writeClipboard} />}
-            <Button onClick={() => reset()}>{retry ? '再試行情報を破棄' : remaining ? '未送信の'+remaining+'件を破棄' : '結果を閉じる'}</Button>
+            {!remaining && !!later.length && <Button variant="contained" onClick={advance}>次の{Math.min(later.length,batchSize)}件を確認</Button>}
+            {open && <CreatedUrls rows={results} writeClipboard={writeClipboard} />}
+            <Button onClick={() => reset()}>{retry ? '再試行情報を破棄' : inProgress ? 'ここで終了'
+              : remaining ? '未送信の'+remaining+'件を破棄' : '結果を閉じる'}</Button>
           </>}
-          <ImportRows rows={rows} current={current} />
+          <ImportResults key={busy ? 'running' : 'review'} rows={results} current={current} />
         </>}
     </Stack>
   </Panel>;

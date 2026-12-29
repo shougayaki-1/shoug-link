@@ -1,6 +1,8 @@
 import { parseDestination } from '../quick-create/model.ts';
 
 export type ImportFormat = 'text' | 'csv' | 'json';
+export const batchSize = 20;
+export const maxImportRows = 1_000;
 export type Row = {
   line: number;
   url: string;
@@ -10,6 +12,7 @@ export type Row = {
   state: 'ready' | 'duplicate' | 'invalid' | 'retry' | 'created' | 'skipped' | 'existing';
   result?: string;
   reason?: string;
+  splitCount?: number;
 };
 
 type Source = { line: number; value: unknown };
@@ -157,7 +160,7 @@ function parseRow({ line, value }: Source, seen: Set<string>, includeTitle: bool
     ...(fromExport && { fromExport:true as const }) };
 }
 
-export function preview(text: string, format: ImportFormat = 'text', includeTitle = false): Row[] {
+export function preview(text: string, format: ImportFormat = 'text', includeTitle = false, split = false): Row[] {
   if (text.length > 82_000) return [invalid(1, '入力は82,000文字以内にしてください。')];
   const input = text.replace(/^\uFEFF/, '');
   let sources: Source[] | string;
@@ -165,7 +168,11 @@ export function preview(text: string, format: ImportFormat = 'text', includeTitl
   else if (format === 'json') sources = jsonSources(input);
   else sources = input.split(/\r\n?|\n/).flatMap((value, index) => value.trim() ? [{ line: index + 1, value }] : []);
   if (typeof sources === 'string') return [invalid(1, sources)];
-  if (sources.length > 20) return [invalid(1, '空行を除き1〜20件で入力してください。')];
+  if (sources.length > maxImportRows) return [invalid(1, '空行を除き1,000件以内で入力してください。')];
+  if (!split && sources.length > batchSize) {
+    return [{ ...invalid(1, '一度に登録できるのは20件までです。'), splitCount:sources.length }];
+  }
+  // A single set for the whole document, even when reviewing it in parts.
   const seen = new Set<string>();
   return sources.map(source => parseRow(source, seen, includeTitle));
 }

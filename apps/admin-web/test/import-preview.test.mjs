@@ -66,6 +66,35 @@ test('oversized inputs cannot partially enqueue the first rows', () => {
   }
 });
 
+test('grouped input keeps document-wide identity, source rows and hard limits in all formats', () => {
+  const urls=Array.from({length:1000},(_,i)=>'https://example.test/doc/'+i);
+  urls[20]='https://EXAMPLE.test:443/doc/0';
+  urls[999]=urls[7];
+  const samples = [
+    ['text', values=>values.join('\n\n'),3,41],
+    ['json', values=>JSON.stringify(values),2,21],
+    ['csv', values=>'destinationUrl,description\r\n'+values.map(url=>url+',"two\nlines"').join('\r\n'),4,42],
+  ];
+  for (const [format,serialize,line2,line21] of samples) {
+    const input=serialize(urls);
+    const [prompt]=preview(input,format);
+    assert.equal(prompt.state,'invalid');
+    assert.equal(prompt.splitCount,1000);
+    const rows=preview(input,format,false,true);
+    assert.equal(rows.length,1000);
+    assert.equal(new Set(rows.map(row=>row.key)).size,1000);
+    assert.equal(rows[1].line,line2);
+    assert.equal(rows[20].line,line21);
+    assert.deepEqual(rows.filter(row=>row.state!=='ready').map(row=>row.state),['duplicate','duplicate']);
+    const excess=preview(serialize([...urls,urls[0]]),format,false,true);
+    assert.deepEqual(excess.map(row=>row.state),['invalid']);
+    assert.equal(excess[0].splitCount,undefined);
+    assert.deepEqual(preview(input+' '.repeat(82_001),format,false,true).map(row=>row.state),['invalid']);
+  }
+  const broken='destinationUrl,title\n'+urls.slice(0,20).map(url=>url+',name').join('\n')+'\n"unterminated';
+  assert.deepEqual(preview(broken,'csv',false,true).map(row=>row.state),['invalid']);
+});
+
 test('duplicate JSON names cannot replace a restriction, destination or whole document', () => {
   for (const text of [
     '[{"destinationUrl":"https://a.test","status":"paused","status":"active"}]',

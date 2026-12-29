@@ -127,6 +127,30 @@ export function importResumeTests({ workspace, review, row }) {
     assert.equal(state.calls.length,2);
   });
 
+  test('a pending search waits for the import panel before prompting about unsaved details',async t=>{
+    const {page,state}=await workspace(t,1280);
+    const detail=await openLink(page,page.getByRole('listitem').first());
+    const title=detail.getByLabel('名前',{exact:true});
+    await title.fill('編集中の名前');
+    const search=page.getByRole('searchbox');
+    await search.fill('未確定の検索');
+    const dialog=await startImport(page);
+    const input=dialog.getByLabel('登録するURL');
+    await input.fill('https://example.test/draft');
+    await page.waitForTimeout(350); // Longer than the 240 ms search delay.
+    assert.equal(await page.getByText('変更を破棄しますか？').count(),0);
+    assert.equal(await page.getByRole('dialog').count(),1);
+    assert.equal(await input.evaluate(el=>document.activeElement===el),true);
+    await button(dialog,'閉じる').click();
+    await button(page,'編集を続ける').click();
+    assert.equal(await title.inputValue(),'編集中の名前');
+    assert.equal(await search.inputValue(),'');
+    await startImport(page);
+    assert.equal(await input.inputValue(),'https://example.test/draft');
+    assert.deepEqual(state.pages,[{}]);
+    assert.deepEqual(state.calls,[]);
+  });
+
   test('checking an unknown import never resets the filter, cursor or a different edit draft', async t => {
     const filters = { status:'paused', sort:'oldest', q:'資料' };
     const { page, state, scans } = await workspace(t,1280,'?'+new URLSearchParams(filters));
