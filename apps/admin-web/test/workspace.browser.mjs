@@ -544,6 +544,8 @@ for (const width of [320, 1280]) test('resume one of two uncertain creations wit
   const output = create.getByLabel('短縮URL', { exact:true });
   await output.waitFor();
   assert.equal(await output.inputValue(), 'https://s.example.test/weekly');
+  await create.getByText('毎週の配布用',{exact:true}).waitFor();
+  assert.equal(await create.getByText('記録用',{exact:true}).count(),0);
   assert.deepEqual(calls[2], calls[0]);
   await button(create, '未確認の入力（1件）').click();
   await button(sheet(page), '入力に戻す').click();
@@ -551,6 +553,8 @@ for (const width of [320, 1280]) test('resume one of two uncertain creations wit
   await button(create, '同じ操作を再試行').click();
   await output.waitFor();
   assert.equal(await output.inputValue(), 'https://s.example.test/archive');
+  await create.getByText('記録用',{exact:true}).waitFor();
+  assert.equal(await create.getByText('毎週の配布用',{exact:true}).count(),0);
   assert.deepEqual(calls[3], calls[1]);
   await button(create, '書きかけの入力を確認').click();
   await button(sheet(page), '入力に戻す').click();
@@ -561,6 +565,50 @@ for (const width of [320, 1280]) test('resume one of two uncertain creations wit
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state]));
   assert.doesNotMatch(stored, /target\.test|draft\.test|weekly|archive|毎週の配布用/);
   for (const key of saved.keys()) assert.equal(stored.includes(key), false);
+});
+
+test('a long submitted name is available with the right short URL without obscuring the next unnamed result',async t=>{
+  const {page}=await workspace(t,320,568);
+  await page.evaluate(()=>{ document.documentElement.style.fontSize='125%'; });
+  const create=page.getByRole('region',{name:'リンクを短縮'});
+  const title='配布'.repeat(253)+'予約・第２回';
+  assert.equal(title.length,512);
+  const sent=[];
+  await page.route('**/internal/api/links',route=>{
+    if(route.request().method()!=='POST') return route.fallback();
+    const {destinationUrl,title}=route.request().postDataJSON();
+    sent.push(title);
+    const item=fixture(400+sent.length);
+    const slug='demo0'+sent.length;
+    return route.fulfill({status:201,headers:{etag:item.etag},json:{id:item.id,slug,
+      shortUrl:'https://s.example.test/'+slug,destinationUrl,revision:1,status:'active',createdAt:item.createdAt}});
+  });
+  const input=create.getByLabel('リンク先URL',{exact:true});
+  await input.fill('https://example.test/same');
+  await button(create,'作成オプション').click();
+  await sheet(page).getByLabel('名前',{exact:true}).fill(title);
+  await button(sheet(page),'適用').click();
+  await button(create,'短縮する').click();
+  const summary=create.locator('summary').filter({hasText:'送信した名前'});
+  await summary.waitFor();
+  assert.match(await summary.innerText(),/予約・第２回/);
+  assert.ok(await noOverflow(create));
+  await summary.click();
+  const full=create.getByText(title,{exact:true});
+  await full.waitFor();
+  assert.equal(await full.textContent(),title);
+  assert.ok(await noOverflow(create));
+  await button(create,'URLをコピー').tap();
+  await create.getByText('コピーしました。',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.copies),['https://s.example.test/demo01']);
+  await button(create,'別のリンクを作る').click();
+  await input.fill('https://example.test/same');
+  await button(create,'短縮する').click();
+  await button(create,'URLをコピー').waitFor();
+  assert.deepEqual(sent,[title,undefined]);
+  assert.equal(await create.getByText(/送信した名前/).count(),0);
+  assert.equal(await create.getByLabel('短縮URL',{exact:true}).inputValue(),'https://s.example.test/demo02');
+  assert.ok(!(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage,history.state]))).includes(title));
 });
 
 async function issueReceipt(page, items, ambiguous = false) {
@@ -1194,6 +1242,50 @@ test('an inconsistent batch receipt stops subsequent writes and cannot be retrie
   assert.ok(keys[0]);
   assert.equal(writes.length, 0);
   await button(dialog, '一覧を再取得').click();
+});
+
+for (const width of [320,1280]) test('duplicate review shows the source but only copies the verified new URL at '+width,async t=>{
+  const {page,items}=await workspace(t,width,640);
+  const source=items[0];
+  const slug='newurl';
+  const result={id:id(700),slug,shortUrl:'https://s.example.test/'+slug,destinationUrl:source.destinationUrl,
+    revision:1,status:'active',createdAt:source.createdAt};
+  const calls=[];
+  await page.route('**/internal/api/links/'+source.id+'/duplicate',route=>{
+    const request=route.request();
+    calls.push(request.headers()['idempotency-key']);
+    if(calls.length===1) return route.fulfill({status:503});
+    return route.fulfill({status:201,headers:{etag:etag(result.id,1)},json:result});
+  });
+  await openTool(page,rows(page).first(),'複製');
+  const dialog=sheet(page);
+  await dialog.getByText('複製する転送先を確認').click();
+  await dialog.getByText(source.destinationUrl,{exact:true}).waitFor();
+  await dialog.getByText(/停止状態や公開期間/).waitFor();
+  const copy=button(dialog,'新しいURLをコピー');
+  await button(dialog,'複製').click();
+  await dialog.getByText(/変更結果を確認できません/).waitFor();
+  assert.equal(await copy.count(),0);
+  await button(dialog,'同じ操作を再試行').click();
+  await copy.waitFor();
+  assert.deepEqual(calls,[calls[0],calls[0]]);
+  assert.ok(calls[0]);
+  assert.deepEqual(await page.evaluate(()=>window.copies),[]);
+  await page.evaluate(()=>{window.denyCopy=true;});
+  await copy.click();
+  const manual=dialog.getByLabel('新しい短縮URL',{exact:true});
+  await manual.waitFor();
+  assert.equal(await manual.inputValue(),result.shortUrl);
+  assert.deepEqual(await manual.evaluate(el=>[el.readOnly,document.activeElement===el,el.selectionStart,el.selectionEnd]),
+    [true,true,0,result.shortUrl.length]);
+  assert.ok(await noOverflow(dialog));
+  await page.evaluate(()=>{window.denyCopy=false;});
+  await copy.click();
+  await dialog.getByText('新しい短縮URLをコピーしました。').waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.copies),[result.shortUrl]);
+  assert.equal(calls.length,2);
+  await button(dialog,'閉じる').click();
+  await dialog.waitFor({state:'hidden'});
 });
 
 test('a duplicate with another receipt cannot be shown as created or resubmitted after a clock rollback', async t => {

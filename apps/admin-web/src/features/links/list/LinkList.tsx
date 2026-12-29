@@ -307,7 +307,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       setBatch(undefined);
       if (changed) refresh(undefined, false);
     }} />}
-    {action && <LinkCommand action={action} close={() => setAction(undefined)} completed={(notice, updated) => {
+    {action && <LinkCommand action={action} writeClipboard={writeClipboard} close={() => setAction(undefined)} completed={(notice, updated) => {
       if (updated) publication.committed(updated);
       setAction(undefined);
       refresh(notice, action.item.id === current?.id);

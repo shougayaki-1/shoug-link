@@ -87,7 +87,9 @@ test('isolated web build → signed session → SQLite → public redirect', asy
           body:chunks.length || streamEmptyPost ? Buffer.concat(chunks) : undefined});
         const response = await app.fetch(request, env, ctx);
         const url = new URL(request.url);
-        if (url.pathname.startsWith('/internal/api/')) statuses.push(response.status);
+        if (url.pathname.startsWith('/internal/api/')) {
+          statuses.push([req.method, url.pathname.slice('/internal/api/'.length), response.status]);
+        }
         if (url.pathname === '/') documents.push(response.status);
         if (width===320 && !lostSlug && req.method==='POST' &&
             url.pathname==='/internal/api/links' && response.status===201) {
@@ -159,15 +161,26 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const destination = 'https://destination.test/article?keep=1#part';
     await page.getByRole('textbox',{name:'リンク先URL'}).fill(destination);
     await page.getByRole('button',{name:'短縮する'}).click();
-    if (width===320) {
-      await page.getByRole('button',{name:'同じ操作を再試行'}).click();
-      assert.ok(lostSlug);
-    }
-    await page.getByText(/短縮URLを作成しました|確認できません|ログインが必要/).first().waitFor();
     const row = page.getByRole('listitem').filter({hasText:'short.test/'});
+    const read = ['GET','links',200];
+    const createAttempt = [['GET','csrf',200],['POST','links',201],read];
+    if (width===320) {
+      // A lost response must expose the saved row even before a retry.
+      await row.waitFor();
+      assert.ok(lostSlug);
+      assert.ok((await row.innerText()).includes('short.test/'+lostSlug));
+      assert.deepEqual(statuses,[read,...createAttempt]);
+      await page.getByRole('button',{name:'同じ操作を再試行'}).click();
+    }
+    await page.getByText(/短縮URLを作成しました/).first().waitFor();
     await row.waitFor();
     // Only the permanent desktop navigation reads folders on initial load.
-    assert.deepEqual(statuses,width===320 ? [200,200,201,200,201,200] : [200,200,200,201,200]);
+    if (width===320) {
+      assert.deepEqual(statuses,[read,...createAttempt,...createAttempt]);
+    } else {
+      assert.deepEqual(statuses.slice(0,2).sort(),[['GET','folders',200],read]);
+      assert.deepEqual(statuses.slice(2),createAttempt);
+    }
     const short = await page.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue();
     assert.match(short,/^https:\/\/short\.test\/[a-z0-9]{6}$/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM links').get().n,1);

@@ -69,6 +69,9 @@
 .sl-created-heading { display: flex; align-items: center; justify-content: space-between; flex: 1 0 100%; }
 .sl-created-heading [role=status] { display: flex; align-items: center; gap: 6px; }
 .sl-created > [role=status] { flex-basis: 100%; }
+.sl-sent-title { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; }
+.sl-sent-title summary { min-height: 48px; padding-block: 12px; cursor: pointer; }
+details.sl-sent-title > bdi { display: block; max-height: 5.5em; overflow-y: auto; user-select: text; }
 .sl-created > input {
   flex: 1 1 14rem;
   color: var(--sl-primary);

@@ -13,6 +13,7 @@ import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import { retryTime, withinRetryWindow, type RetryTime } from '../retry-window.ts';
+import { useResultCopy } from '../useResultCopy.ts';
 import { createdReceipt, createErrors, createIntentKey, parseDestination, requestIntent,
   type CreatedLink, type CreateInput, type CreateLink } from './model.ts';
 
@@ -39,11 +40,15 @@ type State =
   | { kind: 'submitting' }
   | { kind: 'error'; text: string }
   | { kind: 'unknown' }
-  | { kind: 'success'; receipt: CreatedLink; summary: string };
+  | { kind: 'success'; receipt: CreatedLink; summary: string; sentTitle?: string };
 
-function copyToBrowserClipboard(text: string): Promise<void> {
-  if (!navigator.clipboard) return Promise.reject(new Error('Clipboard unavailable'));
-  return navigator.clipboard.writeText(text);
+function SubmittedName({ title }: { title:string }) {
+  const chars = [...title];
+  if (chars.length <= 32) return <div className="sl-sent-title">送信した名前　<bdi>{title}</bdi></div>;
+  return <details className="sl-sent-title">
+    <summary>送信した名前　<bdi>{chars.slice(0,8).join('')}…{chars.slice(-6).join('')}</bdi></summary>
+    <bdi tabIndex={0}>{title}</bdi>
+  </details>;
 }
 
 function subscribeToNetwork(update: () => void) {
@@ -55,7 +60,7 @@ function subscribeToNetwork(update: () => void) {
   };
 }
 
-export function QuickCreate({ destination: input, createLink, onCreated, onUnconfirmed, openCreated, canRead, publication, writeClipboard = copyToBrowserClipboard }: Props) {
+export function QuickCreate({ destination: input, createLink, onCreated, onUnconfirmed, openCreated, canRead, publication, writeClipboard }: Props) {
   const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine);
   const [value, setValue] = useState('');
   const [options, setOptions] = useState(defaults);
@@ -71,11 +76,9 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
   const passwordInput = useRef<HTMLInputElement>(null);
   const [fieldError, setFieldError] = useState('');
   const [state, setState] = useState<State>({ kind: 'idle' });
-  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
+  const { copy, output, copying, copyState, clearCopy } = useResultCopy(writeClipboard);
   const pending = useRef(new Map<string, PendingAttempt>());
   const submitting = useRef(false);
-  const copying = useRef(false);
-  const output = useRef<HTMLInputElement>(null);
   const copyButton = useRef<HTMLButtonElement>(null);
   const latest = state.kind === 'success' && publication?.latest?.id === state.receipt.id
     && publication.latest.shortUrl === state.receipt.shortUrl ? publication.latest : undefined;
@@ -85,9 +88,9 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
   useEffect(() => {
     if (deleted) {
       setQr(false);
-      setCopyState('idle');
+      clearCopy();
     }
-  }, [deleted]);
+  }, [deleted, clearCopy]);
 
   const parsedDestination = parseDestination(value);
   const intentKey = createIntentKey(parsedDestination, options, protect);
@@ -124,7 +127,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
     setResuming(false);
     publication?.track();
     setUnavailable(draft.unavailable);
-    setCopyState('idle');
+    clearCopy();
     setValue(draft.value);
     setOptions(draft.options);
     setInvalidPassword(false);
@@ -214,7 +217,8 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
           pending.current.delete(intentKey);
           focusCopy.current = form.current?.contains(document.activeElement) || document.activeElement === document.body;
           publication?.track(receipt);
-          setState({ kind: 'success', receipt, summary: (oneUse ? '（1回限定）' : '') + (protect ? '（パスワード保護）' : '') });
+          setState({ kind: 'success', receipt, sentTitle:intent.title,
+            summary: (oneUse ? '（1回限定）' : '') + (protect ? '（パスワード保護）' : '') });
           setOptions(defaults);
           setUnavailable(undefined);
           setValue('');
@@ -242,22 +246,6 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
     onUnconfirmed();
   }
 
-  async function copy() {
-    if (state.kind !== 'success' || deleted || copying.current) return;
-    copying.current = true;
-    setCopyState('copying');
-    try {
-      await writeClipboard(state.receipt.shortUrl);
-      setCopyState('copied');
-    } catch {
-      setCopyState('failed');
-      output.current?.focus();
-      output.current?.select();
-    } finally {
-      copying.current = false;
-    }
-  }
-
   const busy = state.kind === 'submitting';
   const address = domain && domain.hostname + (slug ? '/' + slug : '');
   const summary = [title, !domain && slug && '/' + slug, description && '説明あり', folderName, tagIds?.length && 'タグ' + tagIds.length + '件',
@@ -281,7 +269,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
               if (state.kind === 'success') publication?.track();
               setValue(event.target.value);
               setFieldError('');
-              setCopyState('idle');
+              clearCopy();
               setState({ kind: 'idle' });
             }} />
           {createLink && <IconButton icon="tune" label="作成オプション" aria-haspopup="dialog"
@@ -344,12 +332,13 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
         <IconButton label="別のリンクを作る" icon="close" onClick={startAnother} disabled={copyState === 'copying'} />
       </div>
       {!deleted && <>
+        {state.sentTitle && <SubmittedName title={state.sentTitle} />}
         <PublicationNotice warning={warning} />
         <input readOnly ref={output} aria-label="短縮URL" value={state.receipt.shortUrl} autoComplete="off" dir="ltr"
           onFocus={event => event.target.select()} />
         <div className="sl-created-actions">
           <Button ref={copyButton} variant="outlined" startIcon={<Icon name="copy" size={18} />}
-            onClick={copy} disabled={copyState === 'copying'}>URLをコピー</Button>
+            onClick={() => copy(state.receipt.shortUrl)} disabled={copyState === 'copying'}>URLをコピー</Button>
           <Button variant="outlined" startIcon={<Icon name="qr" size={18} />} aria-label="QRコードを表示"
             onClick={() => setQr(true)}>QRコード</Button>
           {openCreated && <CreatedDetailButton receipt={latest ?? state.receipt} open={openCreated} />}
