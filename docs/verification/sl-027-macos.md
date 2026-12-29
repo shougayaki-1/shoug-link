@@ -48,3 +48,28 @@
 参照した Apple 一次資料は [サービスの定義](https://developer.apple.com/documentation/bundleresources/information-property-list/nsservices)、
 [サービスの受け取り](https://developer.apple.com/documentation/appkit/nsapplication/servicesprovider)、
 [メニューバー](https://developer.apple.com/documentation/swiftui/menubarextra)。
+
+## 選択後の編集と再試行（2026-12-29、#27）
+
+選択範囲に不要なクエリやフラグメントがあると、従来の確認画面では取り除けなかった。
+確認画面の中だけで転送先を編集し、選択時の URL に戻せるようにした。任意の名前とスラッグも一緒に指定できる。
+サービスの再呼び出しで編集中の内容を上書きせず、作成ボタンを押すまでは送信しない。
+
+未確認の作成では初回に送った URL 全文と指定した名前・スラッグを読み取り専用で表示する。
+再試行にはその入力と同じキーを使う。初回送信から23時間が過ぎたら再送を止める。
+判定と受領内容の照合は [Apple 共通の検証記録](sl-025-ios.md) を参照。
+下書きはパネルごとのメモリーに限る。接続方式、OS 登録、既定の無効設定に変更はない。
+
+[再現手順](../../clients/macos/README.md) で macOS の Swift テスト8件、SwiftPM Release ビルド、
+plist・entitlements・Xcode プロジェクトの構文検査が成功。確認した内容は次の通り。
+
+- 専用の一時ペーストボードで URL を受け取り、クエリとフラグメントを削除して名前を入力。
+  不正なスラッグでは作成要求が0回、修正後に応答喪失を挟んだ再試行でキーと要求本体が初回と一致した。
+  再試行中に遅れて届く入力変更を模擬し、表示した送信内容を優先することと元の選択範囲が変わらないことを確認。
+- 非アクティブパネルの幅392 pt（ライト）では応答を1回失わせた。結果未確認の段階でコピー先が空のまま、
+  「同じ内容で再試行」後に短縮 URL だけをコピーできた。幅600 pt（ダーク）は通常の作成とコピーが成功。
+  画像で入力欄、未確認時の全文、操作ボタンの配置を確認した。一般のクリップボードには触れていない。
+
+SwiftUI の [Bindable](https://developer.apple.com/documentation/swiftui/bindable) と
+[文字列の選択](https://developer.apple.com/documentation/swiftui/view/textselection(_:))、ローカル SDK を参照。
+実アプリの起動・登録、他アプリのサービスメニュー、実環境での認証・コピー・転送は引き続き未確認。

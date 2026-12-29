@@ -33,4 +33,11 @@ require(set(data["actions"]) == {
     "CopyShortLink", "CreateShortLink", "FindLinks", "GenerateQR", "GetShortLink", "OpenLinkManager"
 }, "Unexpected App Intents")
 require(all(entry["isAuthPolExplicit"] for entry in data["actions"].values()), "Missing explicit authentication policy")
+create = {p["name"]: p["isOptional"] for p in data["actions"]["CreateShortLink"]["parameters"]}
+require(create == {"destination": False, "slug": True, "linkName": True}, "Unexpected creation parameters")
+find = {p["name"]: p for p in data["actions"]["FindLinks"]["parameters"]}
+require(set(find) == {"search", "favorites"} and find["search"]["isOptional"], "Unexpected search parameters")
+require(find["favorites"]["typeSpecificMetadata"] == [
+    "LNValueTypeSpecificMetadataKeyDefaultValue", {"int": {"wrapper": 0}}
+], "Search must include non-favorites by default")
 print("Unsigned default build checked. OAuth disabled, 1 Share Extension, 6 App Intents.")

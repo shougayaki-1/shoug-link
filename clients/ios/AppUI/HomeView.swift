@@ -2,6 +2,8 @@ import ShougLinkCore
 import SwiftUI
 
 struct HomeView: View {
+    private enum Page: Hashable { case create, search, account }
+
     let client: LinkClient?
     let browser: @MainActor @Sendable (URL) async throws -> URL
     let copy: (URL) -> Void
@@ -9,23 +11,35 @@ struct HomeView: View {
     @State private var busy = false
     @State private var error = ""
     @State private var warning = ""
+    @State private var form = CreationForm()
+    @State private var confirmSignOut = false
+    @State private var page = Page.create
+    @State private var recentChange = UUID()
+    @State private var searchSession = UUID()
     @Environment(\.scenePhase) private var scene
 
     var body: some View {
         Group {
             if let client {
                 if connection == .connected {
-                    TabView {
-                        Tab("短縮", systemImage: "link") {
-                            NavigationStack { ComposeView(client: client, copy: copy) }
+                    TabView(selection: $page) {
+                        Tab("短縮", systemImage: "link", value: Page.create) {
+                            NavigationStack {
+                                ComposeView(client: client, form: form, sharing: false, copy: copy) {
+                                    // An old query, favorites filter or detail must not hide a new link.
+                                    searchSession = UUID()
+                                    page = .search
+                                }
+                            }
                         }
-                        Tab("検索", systemImage: "magnifyingglass") {
-                            NavigationStack { SearchView(client: client, copy: copy) }
+                        Tab("検索", systemImage: "magnifyingglass", value: Page.search) {
+                            NavigationStack { SearchView(client: client, copy: copy, recentChange: recentChange) }
+                                .id(searchSession)
                         }
-                        Tab("接続", systemImage: "person.crop.circle") {
+                        Tab("接続", systemImage: "person.crop.circle", value: Page.account) {
                             NavigationStack { account(client) }
                         }
-                    }
+                    }.disabled(busy)
                 } else {
                     NavigationStack { account(client) }
                 }
@@ -36,8 +50,22 @@ struct HomeView: View {
         }
         .tint(Color(red: 0.03, green: 0.44, blue: 0.45))
         .task { await reload() }
+        .onChange(of: form.result) { _, result in
+            if result != nil { recentChange = UUID() }
+        }
+        .onChange(of: form.hasUnconfirmed) { _, pending in
+            if pending { recentChange = UUID() }
+        }
         .onChange(of: scene) { _, value in
             if value == .active && !busy { Task { await reload() } }
+        }
+        .alert("作成結果が未確認です", isPresented: $confirmSignOut) {
+            Button("キャンセル", role: .cancel) {}
+            Button("再試行を破棄してログアウト", role: .destructive) {
+                if let client { signOut(client) }
+            }
+        } message: {
+            Text("ログアウトすると同じ操作として再試行できません。先に一覧で作成結果を確認してください。")
         }
     }
 
@@ -65,11 +93,9 @@ struct HomeView: View {
                     }
                     if connection != nil || !error.isEmpty {
                         Button("ログアウト", role: .destructive) {
-                            run {
-                                let revoked = try await client.signOut()
-                                if !revoked { warning = "端末から削除しました。サーバーでの失効は未確認です。" }
-                            }
-                        }.accessibilityIdentifier("signOut")
+                            if form.hasUnconfirmed { confirmSignOut = true }
+                            else { signOut(client) }
+                        }.accessibilityIdentifier("signOut").disabled(form.sending)
                     }
                 }
                 if busy { ProgressView("処理中") }
@@ -80,8 +106,23 @@ struct HomeView: View {
     }
 
     private func reload() async {
-        do { connection = try await client?.connection() }
+        do {
+            connection = try await client?.connection()
+            if connection == .signedOut {
+                form = CreationForm()
+                page = .create
+            }
+        }
         catch { connection = nil; self.error = LinkError.message(error) }
+    }
+
+    private func signOut(_ client: LinkClient) {
+        guard !form.sending else { return }
+        run {
+            form = CreationForm()
+            let revoked = try await client.signOut()
+            if !revoked { warning = "端末から削除しました。サーバーでの失効は未確認です。" }
+        }
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {

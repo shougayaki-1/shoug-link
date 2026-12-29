@@ -13,6 +13,9 @@ private let body = """
 {"id":"\(id)","shortUrl":"https://short.test/example","slug":"example","destinationUrl":"https://site.test/path?private",
  "status":"active","revision":1,"createdAt":"2026-12-12T00:00:00.000Z"}
 """
+private let autoBody = body.replacingOccurrences(of: "example", with: "demo01")
+private let listBody = autoBody.replacingOccurrences(of: #""revision":1"#,
+    with: #""revision":1,"isFavorite":true,"etag":"\"sl-\#(id)-v1\"""#)
 private let authorization = #"{"access_token":"oauth:next","refresh_token":"rotated","token_type":"Bearer","expires_in":900}"#
 private func json(_ text: String, status: Int = 200) -> Reply {
     Reply(status: status, contentType: "application/json; charset=utf-8", data: Data(text.utf8), etag: "\"sl-\(id)-v1\"")
@@ -66,12 +69,12 @@ private actor Fixture: HTTPTransport {
     let first = try CreateLink(destination: " https://site.test/a ")
     let second = try CreateLink(destination: "https://site.test/a", slug: "b")
     var keys = CreationKeys()
-    let key = keys.key(for: first)
-    #expect(keys.key(for: second) != key)
+    let key = try keys.attempt(for: first).id
+    #expect(try keys.attempt(for: second).id != key)
     keys.complete(second)
-    #expect(keys.key(for: first) == key)
+    #expect(try keys.attempt(for: first).id == key)
     keys.complete(first)
-    #expect(keys.key(for: first) != key)
+    #expect(try keys.attempt(for: first).id != key)
     #expect(credential().shared.refresh == nil)
 }
 
@@ -155,10 +158,10 @@ private actor Fixture: HTTPTransport {
         }
         #expect(request.url?.host == PublicClient.origin.host)
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer oauth:next")
-        if request.httpMethod == "POST" { return json(body, status: 201) }
-        if request.url?.lastPathComponent == id { return json(body) }
+        if request.httpMethod == "POST" { return json(autoBody, status: 201) }
+        if request.url?.lastPathComponent == id { return json(autoBody) }
         #expect(request.url!.absoluteString.contains("q=a%2Bb%20%26c"))
-        return json(#"{"items":["# + body + #"],"nextCursor":"opaque"}"#)
+        return json(#"{"items":["# + listBody + #"],"nextCursor":"opaque"}"#)
     }
     let client = LinkClient(profile: profile, role: .app, store: store, transport: transport)
     #expect(try await client.connection() == .signedOut)
@@ -191,7 +194,7 @@ private actor Fixture: HTTPTransport {
             return json(authorization)
         }
         if req.value(forHTTPHeaderField: "Authorization") == "Bearer test" { return json("{}", status: 401) }
-        return json(body, status: 201)
+        return json(autoBody, status: 201)
     }
     let client = LinkClient(profile: profile, role: .app, store: Memory(credential()), transport: transport)
     let input = try CreateLink(destination: "https://site.test/path?private")
@@ -288,6 +291,229 @@ private actor Gate {
     await #expect(throws: LinkError.uncertain) { try await client.create(other, key: UUID()) }
 }
 
+@Test func creationConfirmsTheReviewedDestination() async throws {
+    let original = "https://site.test/path?private"
+    for destination in ["https://other.test/path?private", "http://site.test/path?private",
+                        "https://site.test:8443/path?private", "https://site.test/other?private",
+                        "https://site.test/path", "https://site.test/path?private#other"] {
+        let reply = json(autoBody.replacingOccurrences(of: original, with: destination), status: 201)
+        let transport = Fixture { _ in reply }
+        let client = LinkClient(profile: try PublicClient(metadata), role: .app,
+                                store: Memory(credential()), transport: transport)
+        let input = try CreateLink(destination: original)
+        await #expect(throws: LinkError.uncertain) { try await client.create(input, key: UUID()) }
+        #expect(await transport.requests.count == 1)
+    }
+    let later = Reply(status: 201, contentType: "application/json",
+                      data: Data(autoBody.replacingOccurrences(of: #""revision":1"#, with: #""revision":2"#).utf8),
+                      etag: "\"sl-\(id)-v2\"")
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app,
+                            store: Memory(credential()), transport: Fixture { _ in later })
+    let input = try CreateLink(destination: original)
+    await #expect(throws: LinkError.uncertain) { try await client.create(input, key: UUID()) }
+}
+
+@Test func creationAcceptsWebSerializationWithoutLosingSeparators() throws {
+    for (raw, serialized) in [
+        ("HTTPS://SITE.test:443", "https://site.test/"),
+        ("http://site.test:80/path/../記事", "http://site.test/%E8%A8%98%E4%BA%8B"),
+        ("https://例え.テスト/a?foo=it's#read", "https://xn--r8jz45g.xn--zckzah/a?foo=it%27s#read"),
+        ("https://site.test/a%2Fb?c=%26d#e", "https://site.test/a%2Fb?c=%26d#e"),
+        ("https://%73ite.test/a/%2e/b", "https://site.test/a/b"),
+        ("https://site.test/a/.%2E/b[c]", "https://site.test/b[c]"),
+        ("https://site.test/../x//y/%2e%2e", "https://site.test/x//"),
+        ("https://site.test/x/%2e%2Fy/.", "https://site.test/x/%2e%2Fy/"),
+    ] {
+        #expect(try CreateLink(destination: raw).matchesDestination(serialized))
+    }
+    let input = try CreateLink(destination: "https://site.test/a%2Fb?c=%26d#e")
+    #expect(!input.matchesDestination("https://site.test/a/b?c=%26d#e"))
+    #expect(!input.matchesDestination("https://site.test/a%2Fb?c=&d#e"))
+    for (literal, escaped) in [("/?x=a[b]", "/?x=a%5Bb%5D"), ("/a#b#c", "/a#b%23c"),
+                               ("/foo%xx", "/foo%25xx"), ("/a|b", "/a%7Cb")] {
+        let source = try CreateLink(destination: "https://site.test" + literal)
+        #expect(source.matchesDestination(source.destinationUrl))
+        #expect(!source.matchesDestination("https://site.test" + escaped))
+    }
+}
+
+@Test func addressLiteralsMatchTheAPIAndReuseTheFirstAttempt() throws {
+    var keys = CreationKeys()
+    for (input, canonical) in [
+        ("[2001:0DB8:0000:0000:0000:0000:0000:0001]:443", "[2001:db8::1]"),
+        ("[2001:0:0:1:0:0:2:3]:8443", "[2001::1:0:0:2:3]:8443"),
+        ("[2001:db8::1:2:3:4:5]", "[2001:db8:0:1:2:3:4:5]"),
+        ("[0:0:0:0:0:0:0:0]", "[::]"),
+        ("[2001:db8:0:0:0:0:0:0]", "[2001:db8::]"),
+        ("[::ffff:192.0.2.1]", "[::ffff:c000:201]"),
+        ("192.0.2.1:8443", "192.0.2.1:8443"),
+        ("192.0.2.1.", "192.0.2.1"),
+    ] {
+        let original = try CreateLink(destination: "https://\(input)/a%2Fb?q=[1]#part")
+        let normalized = try CreateLink(destination: "https://\(canonical)/a%2Fb?q=[1]#part")
+        #expect(original.matchesDestination(normalized.destinationUrl))
+        #expect(try keys.attempt(for: original).id == keys.attempt(for: normalized).id)
+    }
+    let first = try CreateLink(destination: "https://[2001:db8::1]/")
+    #expect(!first.matchesDestination("https://[2001:db8::2]/"))
+    #expect(!first.matchesDestination("https://[2001:db8::1]:8443/"))
+}
+
+@MainActor
+@Test func ambiguousAddressesAreRejectedBeforeSending() async throws {
+    let fixture = Fixture { _ in json(autoBody, status: 201) }
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app,
+                            store: Memory(credential()), transport: fixture)
+    for host in ["192.0.02.01", "192.0.2", "3221225985", "0xc0000201", "192.0.2.0x01", "192.0.2.256",
+                 "[::ffff:192.0.02.1]", "[2001:db8::1%25scope]", "[2001::db8::1]"] {
+        let form = CreationForm()
+        form.destination = "https://\(host)/"
+        await form.submit(using: client)
+        #expect(form.error == .input && !form.hasUnconfirmed)
+    }
+    #expect(await fixture.requests.isEmpty)
+}
+
+@Test func unexpectedCreationSettingsAndMismatchedFavoritesAreNotDistributed() async throws {
+    let profile = try PublicClient(metadata)
+    let input = try CreateLink(destination: "https://site.test/path?private")
+    var unexpected = [body]
+    for extra in [
+        #""folderId":"\#(id)""#, #""tagIds":["\#(id)"]"#, #""passwordProtected":true"#,
+        #""usageLimit":{"maxCount":1,"requiresConfirmation":true}"#,
+    ] {
+        unexpected.append(autoBody.replacingOccurrences(of: #""revision":1"#, with: #""revision":1,"# + extra))
+    }
+    for value in unexpected {
+        let client = LinkClient(profile: profile, role: .app, store: Memory(credential()),
+                                transport: Fixture { _ in json(value, status: 201) })
+        await #expect(throws: LinkError.uncertain) { try await client.create(input, key: UUID()) }
+    }
+    for row in [listBody.replacingOccurrences(of: "true", with: "false"),
+                listBody.replacingOccurrences(of: "v1", with: "v2"),
+                listBody.replacingOccurrences(of: #""isFavorite":true,"#, with: "")] {
+        let client = LinkClient(profile: profile, role: .app, store: Memory(credential()),
+                                transport: Fixture { _ in json(#"{"items":["# + row + #"],"nextCursor":null}"#) })
+        await #expect(throws: LinkError.invalid) { try await client.list(favorites: true) }
+    }
+}
+
+@Test func titleAndSlugBelongToTheSameCreationAttempt() async throws {
+    let destination = "https://site.test/path?private"
+    let input = try CreateLink(destination: destination, slug: "EXAMPLE", title: "  旅行 🗾  ")
+    let transport = Fixture { _ in json(body, status: 201) }
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app,
+                            store: Memory(credential()), transport: transport)
+    var keys = CreationKeys()
+    let key = try keys.attempt(for: input).id
+    let changed = try CreateLink(destination: destination, slug: "example", title: "旅行")
+    #expect(try keys.attempt(for: changed).id != key)
+    let retry = try CreateLink(destination: destination, slug: "example", title: "旅行 🗾")
+    #expect(try keys.attempt(for: retry).id == key)
+    let equivalent = try CreateLink(destination: "https://SITE.test:443/path?private", slug: "example", title: "旅行 🗾")
+    let replay = try keys.attempt(for: equivalent)
+    #expect(replay.id == key && replay.input.destinationUrl == destination)
+    _ = try await client.create(input, key: key)
+    _ = try await client.create(retry, key: key)
+    let writes = await transport.requests
+    #expect(writes.count == 2)
+    #expect(writes[0].httpBody == writes[1].httpBody)
+    let sent = try JSONDecoder().decode([String:String].self, from: #require(writes[0].httpBody))
+    #expect(sent == ["destinationUrl":destination, "slug":"example", "title":"旅行 🗾"])
+    let unnamed = try CreateLink(destination: destination, title: "  ")
+    #expect(unnamed.title == nil)
+    _ = try CreateLink(destination: destination, title: String(repeating: "🗾", count: 256))
+    #expect(throws: LinkError.input) {
+        try CreateLink(destination: destination, title: String(repeating: "🗾", count: 257))
+    }
+    let composed = try CreateLink(destination: "https://site.test/café")
+    let decomposed = try CreateLink(destination: "https://site.test/cafe\u{301}")
+    #expect(try keys.attempt(for: composed).id != keys.attempt(for: decomposed).id)
+}
+
+@Test func retryWindowIsMeasuredFromFirstSend() throws {
+    let input = try CreateLink(destination: "https://site.test/first")
+    let start = ContinuousClock.now
+    var keys = CreationKeys()
+    let key = try keys.attempt(for: input, now: start).id
+    #expect(try keys.attempt(for: input, now: start + .seconds(82_799)).id == key)
+    #expect(throws: LinkError.retryExpired) {
+        _ = try keys.attempt(for: input, now: start + .seconds(82_800))
+    }
+    #expect(keys.contains(input))
+}
+
+@MainActor
+@Test func extensionKeepsTheKeyAfterLosingAccessToTheReceipt() async throws {
+    let store = Memory(credential().shared)
+    let transport = Fixture { _ in
+        store.clear()
+        return json(autoBody, status: 201)
+    }
+    let reader = LinkClient(profile: try PublicClient(metadata), role: .extensionReader,
+                            store: store, transport: transport)
+    let form = CreationForm(try CreateLink(destination: "https://site.test/path?private"))
+    await form.submit(using: reader)
+    #expect(form.error == .signIn && form.retrying && form.result == nil)
+    store.save(credential().shared)
+    await form.submit(using: reader)
+    let keys = await transport.requests.compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+    #expect(keys.count == 2 && Set(keys).count == 1)
+}
+
+@MainActor
+@Test func theFormKeepsAnUnconfirmedAttemptAcrossEditsAndRejections() async throws {
+    let profile = try PublicClient(metadata)
+    let transport = Fixture { _ in throw LinkError.unavailable }
+    let client = LinkClient(profile: profile, role: .app, store: Memory(credential()), transport: transport)
+    let input = try CreateLink(destination: "https://site.test/path?private", slug: "example", title: "名前")
+    let form = CreationForm(input)
+    await form.submit(using: client)
+    #expect(form.retrying && form.error == .uncertain && form.result == nil)
+    form.title = "別の名前"
+    #expect(form.hasUnconfirmed && !form.retrying)
+    let rejection = Fixture { _ in json("{}", status: 409) }
+    let denied = LinkClient(profile: profile, role: .app, store: Memory(credential()), transport: rejection)
+    await form.submit(using: denied)
+    #expect(form.error == .conflict && !form.retrying)
+    form.restoreUnconfirmed()
+    #expect(form.input == input && form.retrying)
+    await form.submit(using: denied)
+    #expect(form.error == .conflict && form.retrying)
+    let success = Fixture { _ in json(body, status: 201) }
+    let available = LinkClient(profile: profile, role: .app, store: Memory(credential()), transport: success)
+    await form.submit(using: available)
+    await form.submit(using: available)
+    #expect(!form.hasUnconfirmed && form.result?.shortURL.absoluteString == "https://short.test/example")
+    let requests = await transport.requests + rejection.requests + success.requests
+    let keys = requests.compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+    try #require(keys.count == 4)
+    #expect(keys[0] != keys[1])
+    #expect(keys[0] == keys[2] && keys[2] == keys[3])
+    #expect(requests[0].httpBody == requests[3].httpBody)
+}
+
+@MainActor
+@Test func aPendingSubmissionCannotBeRepeatedOrCleared() async throws {
+    let gate = Gate()
+    let transport = Fixture { _ in await gate.suspend(); return json(autoBody, status: 201) }
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app,
+                            store: Memory(credential()), transport: transport)
+    let input = try CreateLink(destination: "https://site.test/path?private")
+    let form = CreationForm(input)
+    let first = Task { await form.submit(using: client) }
+    await gate.wait()
+    await form.submit(using: client)
+    form.another()
+    #expect(form.input == input && form.sending)
+    await gate.finish()
+    await first.value
+    #expect(await transport.requests.count == 1)
+    #expect(form.result != nil && !form.sending && !form.hasUnconfirmed)
+    form.another()
+    #expect(form.input == nil && form.result == nil)
+}
+
 @Test func readableQR() throws {
     let item = try ShortLink(json(body).decode(LinkResponse.self))
     let png = try QRCode.png(for: item)
@@ -304,6 +530,7 @@ private actor Gate {
         "https://short.test/example?token=private", "https://short.test/example#other",
         "https://short.test/example/", "https://short.test/ex%61mple",
         "https://bad_domain.test/example", "https://short.test/../example", "https://localhost/example",
+        "https://192.0.2.1/example", "https://short.0test/example", "https://short.xn--bad/example",
     ] {
         let row = try json(body.replacingOccurrences(of: "https://short.test/example", with: value)).decode(LinkResponse.self)
         #expect(throws: LinkError.invalid) { try ShortLink(row) }

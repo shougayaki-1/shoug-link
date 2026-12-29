@@ -6,15 +6,15 @@ import ShougLinkCore
 @Observable
 final class Review {
     private let client: LinkClient?
-    private var key: UUID?
     private(set) var selection: CreateLink?
-    private(set) var result: ShortLink?
+    private(set) var form: CreationForm?
     private(set) var connection: Connection?
     private(set) var busy = false
     private(set) var creating = false
     private(set) var message = ""
     private(set) var copied = false
-    private(set) var uncertain = false
+    var result: ShortLink? { form?.result }
+    var uncertain: Bool { form?.hasUnconfirmed == true }
 
     init(client: LinkClient?) {
         self.client = client
@@ -25,10 +25,10 @@ final class Review {
     /// Receiving a selection never starts a request, signs in, or overwrites an unfinished action.
     func accept(_ value: CreateLink) -> Bool {
         guard configured, !busy else { return false }
-        if let selection { return selection == value }
+        if let selection { return selection == value && form?.input == value }
         reset()
         selection = value
-        key = UUID()
+        form = CreationForm(value)
         return true
     }
 
@@ -44,12 +44,10 @@ final class Review {
     }
 
     private func clearSelection() {
-        key = nil
         selection = nil
-        result = nil
+        form = nil
         message = ""
         copied = false
-        uncertain = false
     }
 
     func check() async {
@@ -88,7 +86,7 @@ final class Review {
     }
 
     func create() async {
-        guard let client, let input = selection, let key, !busy, connection == .connected else { return }
+        guard let client, let form, selection != nil, !busy, connection == .connected else { return }
         busy = true
         creating = true
         defer {
@@ -96,15 +94,10 @@ final class Review {
             creating = false
         }
         message = ""
-        do {
-            result = try await client.create(input, key: key)
-            selection = nil
-            self.key = nil
-            uncertain = false
-        } catch {
-            if (error as? LinkError) == .uncertain { uncertain = true }
-            message = LinkError.message(error)
-        }
+        // A retry always sends the immutable draft shown in the confirmation panel.
+        if form.hasUnconfirmed { form.restoreUnconfirmed() }
+        await form.submit(using: client)
+        if form.result != nil { selection = nil }
         await sync(client)
     }
 

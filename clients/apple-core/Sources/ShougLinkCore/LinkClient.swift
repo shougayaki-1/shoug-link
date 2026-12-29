@@ -119,21 +119,28 @@ public actor LinkClient {
 
     private var endpoint: URL { PublicClient.origin.appending(path: "api/v1/links") }
 
-    private func single(_ reply: Reply, requestedSlug: String? = nil) throws -> ShortLink {
+    private func single(_ reply: Reply, createdFor input: CreateLink? = nil) throws -> ShortLink {
         let row = try reply.decode(LinkResponse.self)
-        guard reply.etag == "\"sl-\(row.id)-v\(row.revision)\"",
-              requestedSlug == nil || row.slug == requestedSlug?.lowercased() else { throw LinkError.invalid }
+        guard reply.etag == row.expectedETag else { throw LinkError.invalid }
+        if let input {
+            let expectedSlug = input.slug.map { row.slug == $0 } ?? row.slug.matches("[a-z0-9]{6}")
+            guard row.revision == 1, expectedSlug, row.folderId == nil, row.tagIds?.isEmpty != false,
+                  row.usageLimit == nil, row.passwordProtected == nil,
+                  input.matchesDestination(row.destinationUrl) else { throw LinkError.invalid }
+        }
         return try ShortLink(row)
     }
 
     public func create(_ input: CreateLink, key: UUID) async throws -> ShortLink {
         var req = request(endpoint)
         req.httpMethod = "POST"
-        req.httpBody = try JSONEncoder().encode(input)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        req.httpBody = try encoder.encode(input)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(key.uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key")
         let response = try await send(req, created: true)
-        do { return try single(response, requestedSlug: input.slug) }
+        do { return try single(response, createdFor: input) }
         catch { throw LinkError.uncertain }
     }
 
@@ -161,7 +168,8 @@ public actor LinkClient {
         }
         let reply = try await send(request(url))
         let page = try reply.decode(ListResponse.self)
-        guard page.items.count <= 20, Set(page.items.map(\.id)).count == page.items.count else {
+        guard page.items.count <= 20, Set(page.items.map(\.id)).count == page.items.count,
+              page.items.allSatisfy({ $0.etag == $0.expectedETag && (!favorites || $0.isFavorite == true) }) else {
             throw LinkError.invalid
         }
         if let next = page.nextCursor {

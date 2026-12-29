@@ -41,7 +41,7 @@ struct ReviewView: View {
             }
         }
         .padding(22)
-        .frame(minWidth: 392, idealWidth: 468, minHeight: 348, idealHeight: 390)
+        .frame(minWidth: 392, idealWidth: 468, minHeight: 348, idealHeight: 448)
         .tint(Color(red: 0.03, green: 0.44, blue: 0.45))
         .disabled(review.busy)
         .alert("作成結果が未確認です", isPresented: Binding(
@@ -60,16 +60,25 @@ struct ReviewView: View {
             Text(verbatim: result.shortURL.absoluteString).font(.title3.bold())
                 .textSelection(.enabled).accessibilityIdentifier("shortURL")
             Label(result.host, systemImage: "arrow.right.circle").foregroundStyle(.secondary)
-        } else if let selection = review.selection {
-            Text("選択した URL を確認").font(.headline)
-            Text(verbatim: selection.destinationUrl)
-                .font(.system(.body, design: .monospaced))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityIdentifier("selection")
-            Text("クエリやフラグメントに秘密情報が含まれていないか、送信前にご確認ください。")
-                .foregroundStyle(.secondary)
+        } else if let selection = review.selection, let form = review.form {
+            if let pending = form.unconfirmed {
+                Text("再試行する内容").font(.headline)
+                Text(verbatim: pending.destinationUrl)
+                    .font(.system(.body, design: .monospaced))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled).accessibilityIdentifier("retryDestination")
+                if let title = pending.title { Text("名前　\(title)") }
+                if let slug = pending.slug { Text("スラッグ　\(slug)") }
+            } else {
+                editor(form, original: selection)
+            }
+            if let error = form.error {
+                let message = error == .uncertain
+                    ? "作成結果を確認できません。管理画面で最近のリンクを確認してから再試行してください。"
+                    : error.localizedDescription
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         } else {
             Label("ほかのアプリで URL を選択", systemImage: "text.cursor").font(.headline)
             Text("「サービス」から「shoug-link で URL を短縮」を選ぶと、ここで送信内容を確認できます。")
@@ -78,6 +87,31 @@ struct ReviewView: View {
         if review.connection == .expired {
             Text("期限が切れました。接続を更新できない場合はログアウトして再接続してください。")
         }
+    }
+
+    private func editor(_ form: CreationForm, original: CreateLink) -> some View {
+        @Bindable var form = form
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("転送先 URL").font(.headline)
+                Spacer()
+                if !form.destination.utf8.elementsEqual(original.destinationUrl.utf8) {
+                    Button("元の URL に戻す") { form.destination = original.destinationUrl }
+                        .accessibilityIdentifier("restoreURL")
+                }
+            }
+            TextField("https://example.com/", text: $form.destination, axis: .vertical)
+                .font(.system(.body, design: .monospaced)).lineLimit(2...6)
+                .autocorrectionDisabled()
+                .accessibilityLabel("転送先 URL").accessibilityIdentifier("selection")
+            Text("送信前に、クエリやフラグメントに秘密情報がないか確認してください。")
+                .foregroundStyle(.secondary)
+            TextField("名前（任意）", text: $form.title)
+                .accessibilityLabel("名前").accessibilityIdentifier("linkName")
+            TextField("スラッグ（空欄なら自動生成）", text: $form.slug)
+                .autocorrectionDisabled().accessibilityLabel("スラッグ").accessibilityIdentifier("slug")
+        }
+        .textFieldStyle(.roundedBorder)
     }
 
     private var actions: some View {
@@ -97,6 +131,8 @@ struct ReviewView: View {
                     Button(review.uncertain ? "同じ内容で再試行" : "短縮 URL を作成") {
                         Task { await review.create() }
                     }.buttonStyle(.borderedProminent).accessibilityIdentifier("create")
+                        .disabled(!review.uncertain && (review.form?.destination.isEmpty ?? true)
+                                  || review.form?.error == .retryExpired)
                 }
             } else if let connection = review.connection {
                 Button(connection == .expired ? "接続を更新" : "接続する") {

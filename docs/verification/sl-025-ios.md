@@ -55,3 +55,105 @@ Xcode 27.3、Swift 6.4.4、既存 iOS 27.2 ランタイムの隔離 iPhone 17 �
 参照した Apple 一次資料は [ブラウザ認証](https://developer.apple.com/documentation/authenticationservices/authenticating-a-user-through-a-web-service)、
 [Keychain の共有範囲](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps)、
 [Share Extension](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/Share.html)。
+
+## Apple 共通の作成応答と再送（2026-12-29、#25・#27）
+
+基点 fdfae2f。作成時に別の転送先が返っても正常にコピーできてしまう問題を、通信を置き換えた試験で再現した。
+ホスト、スキーム、ポート、パス、クエリ、フラグメントを個別に変更した6パターンがすべて該当した。
+修正後は、指定したスラッグと転送先、作成時の版（1）と ETag が一致した場合にのみ結果を返す。
+不一致は結果未確認とし、コピー・共有・QR の対象にしない。
+
+[URLComponents](https://developer.apple.com/documentation/foundation/urlcomponents) を使い、ホストの大小文字、
+標準ポートの省略、空のルートパス、日本語、通常の相対セグメントの正規化を含む例を照合した。
+区切り文字とエスケープされた値を区別する。Foundation と Web の URL 解釈が一致しない特殊な入力では、
+作成されていても未確認となる可能性がある。再作成前に一覧で確認する。
+
+名前は任意で、指定する場合は前後の空白を除いて UTF-16 で512単位まで受け付ける。
+短縮名はサーバーと同様に ASCII 小文字にそろえ、転送先または名前のバイト列が違う操作に同じキーを使わない。
+Swift 6.4.4 の `swift test --package-path clients/apple-core` で17件成功。
+Context7 は取得上限のため Apple の一次資料とインストール済み SDK で確認した。
+
+### 照合と再送の追加確認（2026-12-29）
+
+この段階で Swift の合成試験は22件成功。作成時には自動スラッグが英小文字と数字の6文字であることや、
+指定していない分類・パスワード・回数制限が応答に含まれないことを確認する。
+一覧では各行の ID と版に対応する ETag を照合し、お気に入り限定なら該当する行だけを受け付ける。
+
+Foundation が自動でエスケープする角括弧やフラグメント中の追加の #、不完全な % 表記で、
+異なる転送先が同じに見える例があった。[WHATWG の URL 解析](https://url.spec.whatwg.org/#url-parsing) と
+[パーセント符号化](https://url.spec.whatwg.org/#percent-encoded-bytes) に合わせ、区切る前の値を保持し、
+空のパス成分を維持したままドットと符号化されたドットの成分を処理するようにした。
+一時的な比較用プログラムで Node の URL.href と Swift の期待値を照合した。
+大小文字・ポート・国際化ドメイン・IPv6・ホストの符号化を含む7種の接続先に対し、
+各310通りのパス・クエリ・フラグメントを組み合わせた2,170件で、修正前の差334件が修正後は0件になった。
+これは URL 全般の互換性の保証ではない。別途見つかった IP アドレス表記の差は以下の追加検証で扱った。
+
+本体、共有拡張、macOS 補助アプリで同じ作成処理を使い、下書きと再試行のキーは画面ごとに分けた。
+転送先の正規化、スラッグの大小文字、名前の前後の空白を考慮し、同一内容なら初回と同じ要求本体とキーを送る。
+再試行では名前や URL パスの Unicode 表現が違う操作を取り違えない。二重送信、送信直後の資格情報読取失敗、
+未確認の再試行に対する拒否と入力復元を合成試験で確認した。
+Web と同じく Core の24時間の保持期限より1時間早く再送を止める。
+端末スリープを含む [ContinuousClock](https://developer.apple.com/documentation/swift/continuousclock)
+で初回から82,799秒なら同じキーを使い、82,800秒以降は送信しない。
+
+## 端末別の操作確認（2026-12-29、#25）
+
+Xcode 27.3、Swift 6.4.4 で [ローカル再現手順](../../clients/ios/README.md) に従った。
+既存の iOS 26.5 と iPadOS 27.2 ランタイムから、iPhone SE（第3世代）と iPad（A16）を試験用に作成した。
+アプリ・共有シートは同じ SwiftUI 画面を使い、認可画面、通信、資格情報の保存先、コピー先はメモリー上の合成実装で置き換えた。
+最終ビルドの OfflineUITests は両端末で各5件、合計10件が成功した。
+
+従来の UI 試験では iPad の浮動タブを取得できず、操作対象を正しく選ぶようにすると
+検索語を残した状態で「接続」へ戻れないことも確認できた。検索欄と検索・更新ボタンを常に表示し、
+入力を残したままタブを行き来できるようにした。
+テスト用ホストだけに不足していた画面の向きの指定を本体にそろえ、
+[XCUIDevice の向き](https://developer.apple.com/documentation/xcuiautomation/xcuidevice/orientation) を切り替えて確認した。
+
+1. 未接続での共有拒否から接続、作成、コピー、QR 表示、検索語を保持した一覧の直接コピー、
+   共有項目の読み込み・作成・コピー、ログアウトと再接続までを操作した。
+2. 名前とスラッグを指定し、サーバー側で登録した直後に応答だけを失わせた。
+   作成前に表示していた一覧が更新され、お気に入りの条件で新規リンクが隠れても
+   「最近のリンクを確認」で無条件の一覧を開けた。ログアウトを取り消し、編集後に元の内容を復元した。
+   合成 API は同一キーと同一の要求本体でのみ同じ作成結果を返す。再試行後は初回の短縮 URL を取得した。
+3. 共有画面での結果未確認時に「完了」を押し、閉じるのを取り消して再試行し、初回の短縮 URL をコピーできた。
+4. 続きの取得時に503を返し、先に取得した行を残したまま同じページを再試行した。
+   重複行を除いて2件目をコピーし、一覧の更新、お気に入り限定、該当なし、検索語の解除、詳細表示を確認した。
+5. 横向きでは iPhone SE の詳細画面で QR ボタンが最初の表示範囲外だった。
+   高さに余裕がないときだけコピーと QR を並べ、検索結果と詳細の上余白を縮めた。
+   QR シートの表示先を複数行のセクションからボタン自体に移した。両端末で検索、詳細、コピー、QR の表示と終了が成功。
+
+縦横のスクリーンショットを確認し、各端末で新規作成したリンクと検索結果の QR を
+Core Image で読み取った。4画像すべてで表示した短縮 URL と一致した。画像や端末ログは公開していない。
+
+署名なしの Release ビルドと設定検査が成功。本体は接続設定なし、共有拡張1件、明示的な認証方針を持つ
+App Intents 6件を確認した。抽出された引数も検査し、作成時の名前とスラッグが任意で、
+検索の「お気に入りのみ」が既定でオフであることを確認した。
+一時複製したメタデータから名前を取り除いた場合と、お気に入り限定の既定値をオンにした場合に、
+それぞれ検査が失敗することも確認した。
+
+参照した Apple 一次資料は [TabView](https://developer.apple.com/documentation/swiftui/tabview)、
+[表示状態のリセット](https://developer.apple.com/documentation/swiftui/view/id(_:))、
+[対話的な終了の制御](https://developer.apple.com/documentation/swiftui/view/interactivedismissdisabled(_:))、
+[IntentParameter](https://developer.apple.com/documentation/appintents/intentparameter)。
+Safari からの共有、OS による拡張の終了、実際のクリップボードやカメラ、Siri、VoiceOver、
+署名・実機・実環境の認証と転送は未確認。認証構成や配布設定は変更していない。
+
+## Apple 共通の IP アドレスと公開短縮 URL（2026-12-29、#25・#27）
+
+初版では、IPv6 の先頭ゼロや省略の有無が変わると、正しい作成応答でも未確認になり、
+同じ宛先を省略形で再入力すると別の作成キーを発行する場合があった。
+Apple 標準の [IPv6Address](https://developer.apple.com/documentation/network/ipv6address) で文字列を解釈し、
+16バイトの値から [Web の IPv6 表記](https://url.spec.whatwg.org/#concept-ipv6-serializer) を求める。
+DNS 問い合わせや通信は不要。IPv4 を埋め込んだ IPv6 も同じ方式で照合する。
+
+IPv4 はドットで区切った4個の10進数を受け付け、末尾のドット1個は照合時に除く。
+数値の先頭に余分なゼロがある場合、16進数や整数1個、省略形、範囲外の値は送信前に入力エラーとする。
+公開短縮 URL は [管理 API の条件](../../packages/admin-contract/src/links.ts) と同様に最終ラベルが
+英小文字で始まることを要求し、数値の IP を宛先に指定できても短縮 URL のホストには認めない。
+
+新規・更新した3試験で修正前に差を再現し、修正後は Apple 共通24件、macOS 8件が成功した。
+一時プログラムで IPv6 のゼロ配置全256通りを含む1,536件を Node の URL.href と照合し、
+曖昧な数値表記1,024件の拒否と公開ホスト候補1,048件の管理 API 条件との一致も確認した。
+macOS の SwiftPM Release と iOS の署名なし Release・既定設定検査が成功。
+追加変更後も、隔離した iPhone SE（第3世代）と iPad（A16）で合成 UI 試験が各5件成功し、縦横4画面の QR は表示した短縮 URL と一致した。実機は未検証。
+Context7 は取得上限のため、Apple の一次資料、URL 標準とローカル SDK で確認した。
