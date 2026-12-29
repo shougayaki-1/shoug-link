@@ -1,4 +1,5 @@
 import { linkSort, listInput, type ListQuery as ApiListQuery } from '@shoug-link/admin-contract/links';
+import { primarySearch } from './primary-search.ts';
 
 export type Status = 'active' | 'paused' | 'deleted';
 export type ListQuery = { folderId?:string; tagIds?:string; favorite?: 'true'; q?: string; cursor?: string;
@@ -32,7 +33,8 @@ export function isStatus(value: string | null): value is Status {
 }
 
 export function validSearch(value: string) {
-  return value.length <= 256 && !/[\u0000-\u001f\u007f]/.test(value);
+  return value.length <= 326 && !/[\u0000-\u001f\u007f]/.test(value) &&
+    (value.length <= 256 || !!primarySearch(value.trim()));
 }
 
 export function sortFilter(value: string | null) {

@@ -74,6 +74,6 @@ export function Search({ value, search, ref, suspended }: Props) {
       setDraft('');
       submit('');
     }} />}
-    {invalid && <span role="alert">制御文字を除き256文字以内で入力してください。</span>}
+    {invalid && <span role="alert">通常検索は256文字以内、主URLは326文字までです。制御文字は使えません。</span>}
   </form>;
 }

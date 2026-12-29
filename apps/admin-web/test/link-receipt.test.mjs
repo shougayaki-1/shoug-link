@@ -17,6 +17,7 @@ test('the list never offers a newer write precondition, duplicate identity or in
   let page={items:[original],nextCursor:null};
   t.mock.method(globalThis,'fetch',async()=>Response.json(page));
   assert.deepEqual(await internalList({}),page);
+  assert.deepEqual(await internalList({tagIds:second}),page);
   const other={...original,id:second,etag:etag(second,1),slug:'other',shortUrl:'https://s.example.test/other'};
   for (const [items,filters={},nextCursor=null] of [
     [[{...original,etag:etag(id,3)}]],
@@ -26,6 +27,9 @@ test('the list never offers a newer write precondition, duplicate identity or in
     [[original,other],{limit:1}],
     [[original],{status:'deleted'}],
     [[original],{favorite:'true'}],
+    [[original],{folderId:second}],
+    [[original],{tagIds:second+','+id}],
+    [[{...original,tagIds:undefined}],{tagIds:second}],
     [[{...original,status:'deleted'}]],
     [[],{},'unexpected'],
     [[original],{cursor:'page2'},'page2'],

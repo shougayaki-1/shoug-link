@@ -21,6 +21,7 @@ export async function internalList(filters: Filters, signal?: AbortSignal): Prom
   const result = linkPage.safeParse(await response.json());
   if (!result.success) throw new Error('Invalid link page');
   const {items,nextCursor}=result.data;
+  const requiredTags=values.tagIds?.split(',');
   // Selection is keyed by ID. A stale display paired with a newer If-Match
   // would authorize changes to a revision the user has never seen.
   if (new Set(items.map(item=>item.id)).size!==items.length ||
@@ -31,6 +32,8 @@ export async function internalList(filters: Filters, signal?: AbortSignal): Prom
         item.etag !== '"sl-'+item.id+'-v'+item.revision+'"' ||
         (values.status ? item.status!==values.status : item.status==='deleted') ||
         (values.favorite!==undefined && item.isFavorite!==(values.favorite==='true')) ||
+        (values.folderId!==undefined && item.folderId!==values.folderId) ||
+        requiredTags?.some(tag=>!item.tagIds?.includes(tag)) ||
         !parseShortUrl(item.shortUrl) || !parseDestination(item.destinationUrl) ||
         new URL(item.shortUrl).pathname !== '/'+item.slug)) throw new Error('Invalid link page');
   return result.data;

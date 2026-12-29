@@ -15,6 +15,7 @@ import { FilterPanel, Filters, orders } from './Filters.tsx';
 import { LinkRow, RowActions } from './LinkRow.tsx';
 import { Navigation, viewName } from './Navigation.tsx';
 import { PageExport } from './PageExport.tsx';
+import { PrimarySearch, PrimarySearchEmpty } from './PrimarySearch.tsx';
 import { Search, type SearchDraft } from './Search.tsx';
 import { useClassificationChoices } from './useClassificationChoices.ts';
 import { useDetail } from './useDetail.tsx';
@@ -56,12 +57,12 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const filtered = !!(filters.q || filters.status || filters.favorite || filters.folderId || filters.tagIds || cursors.length);
   const closePanel = () => setPanel(undefined);
 
-  function reset(query: ListQuery) {
+  function reset(query: ListQuery, exact?: boolean) {
     search.current?.cancel();
     select(null);
     setMenu(undefined);
     closePanel();
-    list.reset(query);
+    list.reset(query, exact);
     results.current?.scrollTo(0, 0);
   }
 
@@ -218,10 +219,18 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
             <Button onClick={() => beginRelated(editable, () => setBatch(editable))} aria-haspopup="dialog">一括操作</Button>}
           <IconButton icon="close" label="選択解除" onClick={() => select(null)} />
         </div> : <Filters filters={filters} apply={filter} classify={() => classify('filters')} clear={() => apply({})} />}
+        {list.target && !selection && <PrimarySearch exact={list.exact} textAllowed={list.target.textAllowed}
+          change={() => search.current?.read() === filters.q && detail.guardLeave(() => {
+            detail.close(false);
+            reset(filters, !list.exact);
+          })} />}
         <div className="sl-results" ref={results} aria-busy={loading}>
           {list.failure ? <Alert severity="error" action={<Button color="inherit" onClick={list.reload}>再試行</Button>}>
             {list.failure}
           </Alert> : !page ? <div className="sl-empty" role="status" style={{ minHeight: height.current }}><span>読み込み中…</span></div>
+          : list.exact && !page.items.length ? <PrimarySearchEmpty checked={page.searchAfter?.checked} more={list.moreMatches}
+              deleted={filters.status === 'deleted'}
+              toggleTrash={() => apply({ ...filters, status:filters.status === 'deleted' ? undefined : 'deleted' })} />
           : !page.items.length ? <div className="sl-empty">
             <p role="status">{filtered ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}</p>
             {filtered && <Button onClick={() => apply({})}>すべてのリンクを表示</Button>}
