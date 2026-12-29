@@ -10,7 +10,9 @@
 
 ## 検索と確認の範囲
 
-既存の一覧 API は短縮名を部分一致で検索し、主URLを返す。URL全文の指定では短縮名を照合しない。完全一致を選ぶと、短縮名を検索語にして1回の操作で最大2ページ、各200件を照会する。候補の主URLと入力をそのまま比較し、該当行だけを一覧に渡す。候補のページ位置は通常のページ送りと分離し、途中の候補を一括操作やエクスポートに渡さない。別名の逆引きや転送先へのアクセスは行わない。照合中に登録内容や並び順が変わると候補が移動し得る。
+既存の一覧 API は短縮名を部分一致で検索し、主URLを返す。URL全文の指定では短縮名を照合しない。完全一致を選ぶと、短縮名を検索語にして1回の操作で最大2ページ、各200件を照会する。主URLが一致した行だけを一覧に渡す。候補のページ位置は通常のページ送りと分離し、途中の候補を一括操作やエクスポートに渡さない。別名の逆引きや転送先へのアクセスは行わない。照合中に登録内容や並び順が変わると候補が移動し得る。
+
+12月29日の追試では、転送時と同じく `HTTPS://Short.Test/ReF-2` でも `https://short.test/ref-2` を探せるようにした。完全一致に使う入力の英大文字だけを小文字にし、通常検索と検索欄には原文を残す。API応答は従来どおり正規の表記だけを受け付ける。文字変換で別のURLと誤認しないよう、[英字に変換され得る記号](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp/ignoreCase#description) やパーセント符号化は完全一致の対象外。幅320px、1280pxの Chromium・WebKit で同じ短縮名を持つ別ドメインを見分け、通常検索へ戻ったときに原文で再検索した。最長326文字でも確認した。
 
 Context7 は月間上限に達していたため、[WHATWG URL の直列化](https://url.spec.whatwg.org/#concept-url-serializer)、[DOM の中止通知](https://dom.spec.whatwg.org/#interface-abortsignal)、[React の副作用の終了処理](https://react.dev/reference/react/useEffect#fetching-data-with-effects)を確認した。
 

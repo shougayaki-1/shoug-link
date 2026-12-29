@@ -1,10 +1,9 @@
-import { isPublicShortUrl, listInput } from '@shoug-link/admin-contract/links';
+import { listInput, primaryUrlForLookup } from '@shoug-link/admin-contract/links';
 import type { ListLinks, ListPage, ListQuery } from './model.ts';
 
 export function primarySearch(q?: string) {
-  if (!q || q.length > 326 || !q.startsWith('https://')) return;
-  const slug = q.slice(q.lastIndexOf('/') + 1);
-  if (isPublicShortUrl({ shortUrl:q, slug })) return { url:q, slug, textAllowed:q.length <= 256 };
+  const target = q && primaryUrlForLookup(q);
+  if (target) return { ...target, textAllowed:target.shortUrl.length <= 256 };
 }
 
 // Never expose a candidate cursor to the list pager or to a multi-page export.
@@ -25,7 +24,7 @@ export async function findPrimary(listLinks: ListLinks, filters: ListQuery, sign
     const page = await listLinks({ ...filters, q:target.slug, limit:200,
       ...(progress && { cursor:progress.cursor }) }, signal);
     signal.throwIfAborted();
-    const matches = page.items.filter(item => item.shortUrl === target.url);
+    const matches = page.items.filter(item => item.shortUrl === target.shortUrl);
     if (matches.length > 1 || matches.some(item =>
       filters.status ? item.status !== filters.status : item.status === 'deleted')) {
       throw Error('Inconsistent primary URL result');

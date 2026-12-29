@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isPublicShortUrl } from '@shoug-link/admin-contract/links';
 import { findPrimary, primarySearch } from '../src/features/links/list/primary-search.ts';
 import { validSearch } from '../src/features/links/list/model.ts';
 
@@ -7,10 +8,12 @@ const target = 'https://short.test/ref-2';
 const other = { shortUrl:'https://other-short.test/ref-2', status:'active' };
 const match = { shortUrl:target, status:'paused' };
 
-test('only canonical primary URLs can exceed the free text limit or trigger the extra lookup', () => {
+test('only public primary addresses can exceed the free text limit or trigger the extra lookup', () => {
   const max = 'https://'+[63,63,63,56].map(n=>'a'.repeat(n)).join('.')+'.test/'+'a-b_'.repeat(16);
   assert.equal(max.length,326);
   assert.ok(validSearch(max));
+  assert.ok(validSearch(max.toUpperCase()));
+  assert.deepEqual(primarySearch(max.toUpperCase()),primarySearch(max));
   assert.equal(primarySearch(max).textAllowed,false);
   assert.equal(primarySearch(target).textAllowed,true);
   assert.ok(validSearch('あ'.repeat(256)));
@@ -19,10 +22,25 @@ test('only canonical primary URLs can exceed the free text limit or trigger the 
     assert.ok(!validSearch(value));
   }
   for (const value of ['ref-2', 'https://destination.test/x/y', target+'/', target+'?secret=value',
-    target+'#note', target+'?', target+'#', target.replace('ref-2','Ref-2'), 'https://user@short.test/ref-2',
+    target+'#note', target+'?', target+'#', 'https://short.test/Key', 'https://Key.test/ref-2',
+    'https://short.test/%52ef-2', 'https://user@short.test/ref-2',
     'http://short.test/ref-2', 'https://short.test:443/ref-2', 'https://short.test/a/../ref-2']) {
     assert.equal(primarySearch(value),undefined);
   }
+});
+
+test('only the pasted ASCII address is folded, never the response or a normal search',async () => {
+  const q = 'HtTPs://ShOrT.TEST/Ref-2';
+  assert.deepEqual(primarySearch(q),{shortUrl:target,slug:'ref-2',textAllowed:true});
+  assert.equal(isPublicShortUrl({shortUrl:q,slug:'ref-2'}),false);
+  assert.equal(isPublicShortUrl({shortUrl:target.replace('ref-2','Ref-2'),slug:'Ref-2'}),false);
+  const filters = {q};
+  const page = await findPrimary(async query=>{
+    assert.deepEqual(query,{q:'ref-2',limit:200});
+    return {items:[other,match],nextCursor:null};
+  },filters,new AbortController().signal);
+  assert.deepEqual(page.items,[match]);
+  assert.equal(filters.q,q);
 });
 
 test('candidate pages keep all filters and never double as ordinary export pages',async () => {

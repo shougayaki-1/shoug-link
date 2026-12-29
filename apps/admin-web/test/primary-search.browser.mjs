@@ -97,10 +97,16 @@ for (const width of [1280,320]) test('full primary URL, similarly named rows and
   await closeLink(page);
   await button(page,'通常検索に戻る').click();
   await page.getByText('条件に合うリンクがありません。').waitFor();
-  await search('https://other-short.test/ref-2');
+  const pasted = width===320 ? 'HTTPS://Other-short.Test/ReF-2' : 'https://other-short.test/ref-2';
+  await search(pasted);
   await exact.click();
   await button(rows,'https://other-short.test/ref-2 をコピー').waitFor();
   assert.equal(await rows.count(),1);
+  assert.equal(await page.getByRole('searchbox').inputValue(),pasted);
+  assert.equal(reads.at(-1).q,'ref-2');
+  await button(page,'通常検索に戻る').click();
+  await page.getByText('条件に合うリンクがありません。').waitFor();
+  assert.equal(reads.at(-1).q,pasted);
   await search('https://short.test/ref-101');
   await exact.click();
   await page.getByText('この条件で一致する主URLはありません。').waitFor();
@@ -118,7 +124,7 @@ for (const width of [1280,320]) test('full primary URL, similarly named rows and
 test('long URL, ordinary destination, private query and free text retain separate scopes',async t=>{
   const {page,rows,reads,search} = await workspace(t,320);
   const maxUrl = 'https://'+host+'/'+slug;
-  await search(maxUrl);
+  await search(maxUrl.toUpperCase());
   await page.getByText(/主URLのみ/).waitFor();
   await button(rows,maxUrl+' をコピー').waitFor();
   assert.deepEqual(reads.at(-1),{q:slug,limit:'200'});
