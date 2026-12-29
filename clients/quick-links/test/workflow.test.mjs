@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { authorizationUrl, browserCode, createProblem, createRequest, isDestination, notConfigured, quickLinks } from '../dist/index.js';
+import { authorizationUrl, browserCode, createProblem, createRequest, isDestination, notConfigured, quickLinks, raycastQuickLinks } from '../dist/index.js';
 import { profile, origin, raycastRedirect } from '../dist/profile.js';
 import { period, periodLabel, primaryTerm, readPage, watchPeriods } from '../dist/input.js';
 
@@ -26,6 +26,82 @@ const storage = value => ({
   value, async load(){ return this.value; }, async save(next){ this.value=next; }, async clear(){ this.value=null; },
 });
 const create = createRequest().begin(link.destinationUrl,link.slug);
+
+test('only the separate Raycast action can request a week, pinned to the click at the JST boundary',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2024-02-29T14:59:59.999Z')});
+  const requests=[];
+  const store=storage(session());
+  const target={id,shortUrl:item.shortUrl};
+  const signal=new AbortController().signal;
+  const send=async req=>{
+    requests.push(req);
+    const url=new URL(req.url);
+    const from=Date.parse(url.searchParams.get('from'));
+    const days=[
+      ['complete',false,0,0],['missing',null,null,null],['partial',true,12,0],['unrecorded',null,null,null],
+      ['partial',false,null,null],['complete',true,null,null],['complete',false,8,5],
+    ];
+    return Response.json({timeZone:'Asia/Tokyo',link:{id,slug:item.slug},hourly:null,dimension:null,
+      daily:days.map(([status,sampled,clicks,botClicks],i)=>({date:new Date(from+i*86400000).toISOString().slice(0,10),
+        status,sampled,clicks,botClicks,uniqueEstimate:null}))});
+  };
+  const browserRun=quickLinks(metadata,store,()=>assert.fail(),send);
+  const raycast=profile('raycast',JSON.stringify({...browser,redirectUri:raycastRedirect}));
+  const run=raycastQuickLinks(raycast,store,()=>assert.fail(),send);
+  assert.equal(browserRun.report,undefined);
+  for (const execute of [browserRun,run]) {
+    for (const action of [{kind:'analytics',...target},{kind:'report',...target},{kind:'list',analytics:true}])
+      assert.equal((await execute(action)).kind,'error');
+  }
+  for (const configuration of [null,metadata])
+    assert.deepEqual(await raycastQuickLinks(configuration,store,()=>assert.fail(),send).report(target,signal),
+      {kind:'error',error:notConfigured});
+  for (const shortUrl of [target.shortUrl+'?private',target.shortUrl.toUpperCase(),target.shortUrl+'#fragment'])
+    assert.equal((await run.report({id,shortUrl},signal)).kind,'error');
+  assert.equal(requests.length,0);
+  const first=run.report(target,signal);
+  const closed=new AbortController();
+  const discarded=run.report(target,closed.signal);
+  closed.abort();
+  t.mock.timers.tick(1);
+  const second=run.report(target,signal);
+  assert.equal((await discarded).kind,'error');
+  const a=await first,b=await second;
+  assert.deepEqual([a.from,a.through,b.from,b.through],['2024-02-22','2024-02-28','2024-02-23','2024-02-29']);
+  assert.deepEqual(a.daily.map(row=>row.clicks),[0,null,12,null,null,null,8]);
+  assert.deepEqual(requests.map(req=>[req.method,req.url,req.headers.get('Authorization')]),[a,b].map(row=>
+    ['GET',origin+'/api/v1/links/'+id+'/analytics?from='+row.from+'&through='+row.through,'Bearer old']));
+
+  const controller=new AbortController();
+  const popped=raycastQuickLinks(raycast,store,()=>assert.fail(),async req=>{
+    controller.abort();
+    return send(req);
+  });
+  assert.equal((await popped.report(target,controller.signal)).kind,'error');
+  assert.equal(requests.at(-1).signal.aborted,true);
+  const signingOut=raycastQuickLinks(raycast,store,()=>assert.fail(),async req=>{
+    await store.clear();
+    return send(req);
+  });
+  const afterLogout=await signingOut.report(target,signal);
+  assert.equal(afterLogout.kind,'error');
+  assert.match(afterLogout.error,/認証/);
+  assert.equal(store.value,null);
+});
+
+test('Raycast reports explain refusals without echoing private responses',async ()=>{
+  const p=profile('raycast',JSON.stringify({...browser,redirectUri:raycastRedirect}));
+  const signal=new AbortController().signal;
+  const store=storage({...session(),refreshToken:undefined});
+  const statusCases=[[401,/認証/],[403,/閲覧権限/],[404,/選び直して/],[503,/設定/],[429,/しばらく/]];
+  for (const [status,reason] of statusCases) {
+    const run=raycastQuickLinks(p,store,()=>assert.fail(),async()=>new Response('private',{status}));
+    const reply=await run.report(item,signal);
+    assert.equal(reply.kind,'error');
+    assert.match(reply.error,reason);
+    assert.doesNotMatch(JSON.stringify(reply),/private|old|daily/);
+  }
+});
 
 test('build profiles pin issuer, redirect type and staging resource, default is offline',async ()=>{
   assert.equal(profile('browser'),null);

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Action, ActionPanel, Clipboard, Form, List, showHUD, showToast, Toast } from '@raycast/api';
 import { period, periodLabel, primaryTerm, readPage, watchPeriods, type SearchResult } from '@shoug-link/quick-links/input';
 import type { Item } from '@shoug-link/quick-links';
 import { Access, type Execute } from './access';
+import { LinkReport } from './report';
 
 function Inspect({item,copy}: {item:Item;copy:()=>Promise<void>}) {
   const [,repaint] = useState(0);
@@ -24,6 +25,7 @@ type Query = { query:string; trail:string[]; primary:boolean };
 export function Search({execute,favorites}: {execute:Execute;favorites:boolean}) {
   const [search,setSearch] = useState<Query>({query:'',trail:[],primary:false});
   const current = useRef(search);
+  const selected = useCallback(()=>current.current===search,[search]);
   const [snapshot,setSnapshot] = useState<{search:Query;execute:Execute;favorites:boolean;page:SearchResult}>();
   const [,repaint] = useState(0);
   const {query,trail,primary} = search;
@@ -109,6 +111,9 @@ export function Search({execute,favorites}: {execute:Execute;favorites:boolean})
           {change}
           {pages}
           {refresh}
+          {/* Preserve both default shortcuts, even when Copy is unavailable. */}
+          <Action.Push title="前日までの7日間の分析"
+            target={<LinkReport item={item} read={execute.report} selected={selected} />} />
         </ActionPanel>} />;
     })}
   </List>;

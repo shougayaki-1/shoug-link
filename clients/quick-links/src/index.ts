@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { AdminApiError, createAdminClient } from '@shoug-link/admin-sdk';
 import { session, type Code, type TokenStore, type Transport } from './oauth.js';
-import { origin, type Profile } from './profile.js';
+import { origin, raycastRedirect, type Profile } from './profile.js';
+import { readReport, reportFailure, type Report } from './report.js';
+export type { Report } from './report.js';
 
 export { browserCode, challenge, authorizationUrl, type TokenStore, type Token } from './oauth.js';
 export { origin, type Profile } from './profile.js';
@@ -68,9 +70,19 @@ function failure(e: unknown, creating: boolean): Reply {
 }
 
 /** Tokens stay in the trusted host. Serialize refresh and sign-out with writes. */
-export function quickLinks(p: Profile | null, store: TokenStore, authorize: () => Promise<Code>, send: Transport = fetch) {
+function client(p: Profile | null, store: TokenStore, authorize: () => Promise<Code>, send: Transport = fetch) {
   let tail = Promise.resolve();
   const auth = p && session(p,store,send);
+  function sdk(current:NonNullable<typeof auth>, signal?:AbortSignal) {
+    return createAdminClient({
+      origin, ...current.credentials(),
+      transport: request => {
+        signal?.throwIfAborted();
+        const timeout=AbortSignal.timeout(15000);
+        return send(new Request(request,{signal:signal ? AbortSignal.any([signal,timeout]) : timeout}));
+      },
+    });
+  }
   async function run(input: unknown): Promise<Reply> {
     if (!auth) return error(notConfigured);
     const parsed = message.safeParse(input);
@@ -86,10 +98,7 @@ export function quickLinks(p: Profile | null, store: TokenStore, authorize: () =
       return {kind:'status', connected:false, warning:revoked ? undefined : '端末から削除しました。サーバーでの失効は未確認です。'};
     }
 
-    const api = createAdminClient({
-      origin, ...auth.credentials(),
-      transport: request => send(new Request(request,{signal:AbortSignal.timeout(15000)})),
-    });
+    const api = sdk(auth);
     if (action.kind === 'create') {
       const link = await api.createLink({destinationUrl:action.destinationUrl, slug:action.slug, title:action.title}, action.key);
       if (link.status !== 'active' || link.revision !== 1 || !matchesRevision(link) ||
@@ -124,9 +133,35 @@ export function quickLinks(p: Profile | null, store: TokenStore, authorize: () =
       ...(row.expiresAt && {expiresAt:Date.parse(row.expiresAt)}),
     }))};
   }
-  return (input: Action): Promise<Reply> => {
-    const result = tail.then(() => run(input)).catch(e => failure(e, input?.kind === 'create'));
-    tail = result.then(() => {});
+  function enqueue<T>(work:()=>Promise<T>) {
+    const result = tail.then(work);
+    tail = result.then(() => {},()=>{});
     return result;
-  };
+  }
+  function execute(input:Action):Promise<Reply> {
+    return enqueue(()=>run(input)).catch(e=>failure(e,input?.kind==='create'));
+  }
+  function report({id,shortUrl}:Pick<Item,'id'|'shortUrl'>,signal:AbortSignal):Promise<Report> {
+    const now=Date.now();
+    return enqueue(async ()=>{
+      if (!auth || p?.redirectUri!==raycastRedirect) return {kind:'error' as const,error:notConfigured};
+      signal.throwIfAborted();
+      const result=await readReport(sdk(auth,signal),id,shortUrl,now);
+      // Sign Out can run in a separate Raycast host while this read is pending.
+      if (result.kind==='report' && !await auth.present()) throw new AdminApiError({kind:'authentication'});
+      signal.throwIfAborted();
+      return result;
+    }).catch(reportFailure);
+  }
+  return {execute,report};
+}
+
+// The browser's message dispatcher only receives the schema-checked function.
+export function quickLinks(...args:Parameters<typeof client>) {
+  return client(...args).execute;
+}
+
+export function raycastQuickLinks(...args:Parameters<typeof client>) {
+  const {execute,report}=client(...args);
+  return Object.assign(execute,{report});
 }
