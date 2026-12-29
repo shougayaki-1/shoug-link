@@ -607,18 +607,62 @@ test('a duplicate with another receipt cannot be shown as created or resubmitted
     assert.equal(req.headers()['if-match'], item.etag);
     const copy = { id: id(50), shortUrl: 'https://s.example.test/ab2d3f', slug: 'ab2d3f',
       destinationUrl: item.destinationUrl, status: 'active', revision: 1, createdAt: item.createdAt };
-    return route.fulfill({ status: 201, json: copy, headers: { etag: item.etag } });
+    const wrongOrigin = attempts.length === 2;
+    if (wrongOrigin) copy.shortUrl = 'https://other.example.test/ab2d3f';
+    return route.fulfill({ status: 201, json: copy, headers: { etag: wrongOrigin ? etag(copy.id, 1) : item.etag } });
   });
   await openTool(page, rows(page).first(), '複製');
   await button(sheet(page), '複製').click();
   await sheet(page).getByText(/変更結果を確認できません/).waitFor();
   assert.equal(await sheet(page).getByText(/ab2d3f/).count(), 0);
+  await button(sheet(page), '同じ操作を再試行').click();
+  await sheet(page).getByText(/変更結果を確認できません/).waitFor();
+  assert.equal(await sheet(page).getByText(/ab2d3f/).count(), 0);
   await page.evaluate(() => { const past = Date.now() - 60_000; Date.now = () => past; });
   await button(sheet(page), '同じ操作を再試行').click();
   await sheet(page).getByText(/再試行できる時間を過ぎました/).waitFor();
-  assert.equal(attempts.length, 1);
+  assert.deepEqual(attempts, [attempts[0], attempts[0]]);
   assert.ok(attempts[0]);
   await button(sheet(page), '一覧を再取得').click();
+});
+
+test('a long mobile batch exposes the failed row and keeps an ambiguous attempt across accidental dismissal', async t => {
+  const { page, items, writes } = await workspace(t, 320, 640);
+  await page.evaluate(() => { document.documentElement.style.fontSize = '125%'; });
+  const dialog = sheet(page);
+  const requests = [];
+  const dismissed = [];
+  page.on('dialog', async prompt => { dismissed.push(prompt.type()); await prompt.dismiss(); });
+  await page.route('**/internal/api/links/' + items[1].id, async route => {
+    requests.push(route.request().headers()['idempotency-key']);
+    return route.fulfill({ status: requests.length===1 ? 503 : 412 });
+  });
+  await button(page, '複数選択').click();
+  await page.getByRole('checkbox', { name:'このページをすべて選択' }).check();
+  await button(page, '一括操作').click();
+  await button(dialog, '選択した公開設定のリンクを停止（30件）').click();
+  const entries = dialog.locator('.sl-bulk-row');
+  await entries.last().scrollIntoViewIfNeeded();
+  const affected = entries.nth(1);
+  assert.ok((await affected.boundingBox()).y < 0);
+  await button(dialog, '停止する').click();
+  await affected.getByText('結果未確認').waitFor();
+  await frame(page);
+  assert.ok(await focused(affected));
+  const visible = await affected.boundingBox();
+  assert.ok(visible.y > 0 && visible.y + visible.height < 640);
+  assert.equal(writes.length, 1);
+  await page.keyboard.press('Escape');
+  await page.mouse.click(2, 2);
+  assert.deepEqual(dismissed, ['confirm','confirm']);
+  await button(dialog, '未確認・未実行分を再試行').click();
+  await affected.getByText('最初の変更結果は未確認です。').waitFor();
+  await dialog.getByText(/競合や設定エラーのある行は/).waitFor();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(requests, [requests[0], requests[0]]);
+  assert.ok(requests[0]);
+  assert.ok(await button(dialog, '残りの28件を実行').isVisible());
+  await button(dialog, '一覧を再取得').click();
 });
 
 test('the quick-create hint and touch targets fit one row at 320px with larger text', async t => {

@@ -13,6 +13,7 @@ import { UsageLimits } from './usage/UsageLimits.tsx';
 import { LinkHistory } from './history/LinkHistory.tsx';
 import { linkName, type ListItem } from './list/model.ts';
 import { type Command, useLinkMutation } from './useLinkMutation.ts';
+import { confirmDiscardRetry } from './retry-window.ts';
 
 type Tool = { kind: 'history' } | { kind: 'aliases' } | { kind: 'usage' } | { kind: 'rules' } | { kind: 'password' };
 export type LinkAction = { item: ListItem; command: Command | Tool };
@@ -61,7 +62,9 @@ export function LinkCommand({ action, close, completed }: {
   }
 
   const label = labels[command.kind];
-  return <Dialog open onClose={cancel} fullWidth maxWidth="xs" aria-labelledby="command-title">
+  return <Dialog open onClose={() => {
+    if (!busy && (!failure?.uncertain || confirmDiscardRetry())) cancel();
+  }} fullWidth maxWidth="xs" aria-labelledby="command-title">
     <DialogTitle id="command-title">{label}</DialogTitle>
     <DialogContent className="sl-confirm">
       {copyUrl ? <p role="status">新しい短縮URL　{copyUrl}</p> : <>

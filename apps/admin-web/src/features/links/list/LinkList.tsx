@@ -9,6 +9,7 @@ import { Panel } from '../../../ui/Panel.tsx';
 import { LinkCommand, type LinkAction } from '../LinkCommand.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
 import { useLinkMutation } from '../useLinkMutation.ts';
+import { confirmDiscardRetry } from '../retry-window.ts';
 import { BulkActions } from './BulkActions.tsx';
 import { FilterPanel, Filters, orders } from './Filters.tsx';
 import { LinkRow, RowActions } from './LinkRow.tsx';
@@ -273,7 +274,9 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     {panel === 'export' && page && <Panel title="エクスポート" close={closePanel}>
       <PageExport items={chosen.length ? chosen : page.items} selected={!!chosen.length} />
     </Panel>}
-    {star.failure && starTarget && <Panel title="お気に入り" close={reloadFavorite}>
+    {star.failure && starTarget && <Panel title="お気に入り" close={() => {
+      if (!star.failure?.uncertain || confirmDiscardRetry()) reloadFavorite();
+    }}>
       <p role="alert">{star.failure.message}</p>
       {star.failure.uncertain && <Button onClick={() => favorite(starTarget)}>同じ操作を再試行</Button>}
       <Button onClick={reloadFavorite}>一覧を再取得</Button>

@@ -19,8 +19,19 @@ export async function internalList(filters: Filters, signal?: AbortSignal): Prom
     throw Object.assign(new Error('List unavailable'),{status:response.status});
   }
   const result = linkPage.safeParse(await response.json());
-  if (!result.success || result.data.items.some(item =>
-    !parseShortUrl(item.shortUrl) || !parseDestination(item.destinationUrl) ||
-    new URL(item.shortUrl).pathname !== '/'+item.slug)) throw new Error('Invalid link page');
+  if (!result.success) throw new Error('Invalid link page');
+  const {items,nextCursor}=result.data;
+  // Selection is keyed by ID. A stale display paired with a newer If-Match
+  // would authorize changes to a revision the user has never seen.
+  if (new Set(items.map(item=>item.id)).size!==items.length ||
+      new Set(items.map(item=>item.shortUrl)).size!==items.length ||
+      items.length > Number(values.limit ?? 50) ||
+      (nextCursor!==null && (!items.length || !nextCursor || nextCursor.length>140 || nextCursor===values.cursor)) ||
+      items.some(item =>
+        item.etag !== '"sl-'+item.id+'-v'+item.revision+'"' ||
+        (values.status ? item.status!==values.status : item.status==='deleted') ||
+        (values.favorite!==undefined && item.isFavorite!==(values.favorite==='true')) ||
+        !parseShortUrl(item.shortUrl) || !parseDestination(item.destinationUrl) ||
+        new URL(item.shortUrl).pathname !== '/'+item.slug)) throw new Error('Invalid link page');
   return result.data;
 }

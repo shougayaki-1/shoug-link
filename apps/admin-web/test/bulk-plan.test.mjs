@@ -37,6 +37,7 @@ test('a bulk end time is an exact JST instant and preserves start, publication s
   assert.equal(planChange({ status: 'active' }, 'clearExpiry', '').state, 'unavailable');
   assert.equal(planChange({ ...item, status: 'deleted' }, 'expiry', expiresAt).state, 'unavailable');
   assert.deepEqual(planChange(item, 'resume', '').patch, { status: 'active' });
+  assert.equal(planChange({ status:'paused', startsAt:null }, 'resume', '').state, 'unavailable');
   assert.equal(planChange({ ...item, status: 'active' }, 'resume', '').state, 'unchanged');
   assert.equal(planChange({ ...item, status: 'deleted' }, 'resume', '').state, 'unavailable');
   for (const value of ['', '2027-02-29T11:00', '2028-02-30T11:00:01', '2028-01-01T24:00',

@@ -65,6 +65,12 @@
   font-size: 1rem;
 }
 .sl-bulk-actions { display: grid; }
+.sl-bulk-summary { margin-top: 12px; }
+.sl-bulk-row, .sl-bulk-summary { scroll-margin-block: 8px; }
+:is(.sl-bulk-row, .sl-bulk-summary):focus-visible {
+  outline: 2px solid var(--sl-primary);
+  outline-offset: 2px;
+}
 .sl-bulk-row {
   padding: 12px 0;
   overflow-wrap: anywhere;

@@ -11,10 +11,10 @@ import type { UpdateLink } from '@shoug-link/admin-contract/links';
 import { fromJapanTime, japanTime } from '../editModel.ts';
 import { readLinkReceipt } from '../link-receipt.ts';
 import { webMutation } from '../quick-create/internal.ts';
-import { canRetryMutation } from '../retry-window.ts';
+import { canRetryMutation, confirmDiscardRetry } from '../retry-window.ts';
 import { planChange, type Action } from './bulk-plan.ts';
 import { useClassificationChoices } from './useClassificationChoices.ts';
-import type { ListItem } from './model.ts';
+import { linkName, type ListItem } from './model.ts';
 
 type Change = {kind:'edit'; patch:UpdateLink} | {kind:'delete'};
 type Job = {item:ListItem; key:string; change:Change|null; result:keyof typeof labels; unconfirmed?:boolean};
@@ -98,6 +98,18 @@ function Batch({items,initial,dismiss}:{items:ListItem[];initial:Action;dismiss:
   const pending=jobs?.filter(retryable);
   const remaining=pending?.length ?? count;
   const stopped=phase==='idle' && pending && remaining>0 && pending.every(job=>job.result==='ready');
+  const issue=jobs?.find(job=>job.unconfirmed) ??
+    jobs?.find(job=>['denied','limited','conflict','failed'].includes(job.result));
+  const outcome=useRef<HTMLDivElement>(null);
+  const issueRow=useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!jobs || busy) return;
+    // A long preview may still be scrolled to the last item. Move to the
+    // affected link when an attempt finishes, never during a stream of writes.
+    const target=phase==='expired' ? outcome.current : issueRow.current ?? outcome.current;
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView({block:'nearest'});
+  },[jobs,busy,phase]);
 
   async function run() {
     if (running.current || !ready || !remaining || phase==='expired') return;
@@ -126,7 +138,7 @@ function Batch({items,initial,dismiss}:{items:ListItem[];initial:Action;dismiss:
         // A later rejection does not settle an earlier ambiguous response.
         const unconfirmed=result==='unknown' || (job.unconfirmed && result!=='done');
         setJobs(previous=>previous?.map(row=>row.key===job.key?{...row,result,unconfirmed}:row));
-        if (result==='denied'||result==='unknown'||result==='limited') break;
+        if (unconfirmed||result==='denied'||result==='limited') break;
       }
     } finally {
       running.current=null;
@@ -142,7 +154,9 @@ function Batch({items,initial,dismiss}:{items:ListItem[];initial:Action;dismiss:
     if (!running.current) dismiss(Boolean(jobs));
   }
 
-  return <Dialog open onClose={close} aria-labelledby="bulk-title" fullWidth>
+  return <Dialog open onClose={() => {
+    if (!running.current && (!uncertain || confirmDiscardRetry())) close();
+  }} aria-labelledby="bulk-title" fullWidth>
     <DialogTitle id="bulk-title">{title}</DialogTitle>
     <DialogContent dividers>
       {classify ? <>
@@ -183,18 +197,26 @@ function Batch({items,initial,dismiss}:{items:ListItem[];initial:Action;dismiss:
         <Typography variant="body2">開始日時と公開設定は変わりません。期限を延ばす、または解除すると、期間が終了したリンクが再び転送される場合があります。</Typography>
         {expiresAt && Date.parse(expiresAt)<=Date.now() && <p role="alert">過去の日時です。変更したリンクはすぐに期間終了となります。</p>}
       </> : <Typography>{actions[action].note}</Typography>}
-      {ready && <Typography role="status">{jobs
-        ? verb+' '+jobs.filter(job=>job.result==='done').length+' / '+count+' 件'
-        : '変更対象 '+count+' / '+items.length+' 件'}</Typography>}
-      {phase==='expired' && <p role="alert">再試行できる時間を過ぎました。一覧を再取得して変更結果を確認してください。</p>}
-      {phase==='idle' && uncertain && <p role="alert">未確認の変更があります。一覧を再取得すると、この画面から同じ操作を再試行できなくなります。</p>}
-      {stopped && <p role="status">中断しました。残りは{remaining}件です。</p>}
-      {planned.map(({item,state},index)=><div key={item.id} className="sl-bulk-row">
+      {ready && <div ref={outcome} tabIndex={-1} className="sl-bulk-summary">
+        <Typography role="status">{jobs
+          ? verb+' '+jobs.filter(job=>job.result==='done').length+' / '+count+' 件'
+          : '変更対象 '+count+' / '+items.length+' 件'}</Typography>
+        {phase==='expired' && <p role="alert">再試行できる時間を過ぎました。一覧を再取得して変更結果を確認してください。</p>}
+        {phase==='idle' && uncertain && <p role="alert">未確認の変更があります。
+          {pending?.some(job=>job.unconfirmed)
+            ? '一覧を再取得すると、この画面から同じ操作を再試行できなくなります。'
+            : '競合や設定エラーのある行は、一覧を再取得して変更結果を確認してください。'}
+        </p>}
+        {stopped && <p role="status">中断しました。残りは{remaining}件です。</p>}
+      </div>}
+      {planned.map(({item,state},index)=><div key={item.id} className="sl-bulk-row" tabIndex={-1}
+        ref={issue?.item.id===item.id ? issueRow : undefined}>
         <div className="sl-bulk-line">
-          <strong dir="auto">{item.title.trim() || new URL(item.destinationUrl).host}</strong>
+          <strong dir="auto">{linkName(item)}</strong>
           <span>{labels[jobs?.[index]?.result ?? state]}</span>
         </div>
         <bdi dir="ltr">{item.shortUrl}</bdi>
+        {jobs?.[index]?.unconfirmed && jobs[index]?.result!=='unknown' && <small>最初の変更結果は未確認です。</small>}
         {period && <small>終了　{displayEnd(item.expiresAt)}{state==='ready' && ' → '+displayEnd(expiresAt)}</small>}
         {state==='invalidPeriod' && <small>開始　{displayEnd(item.startsAt)}</small>}
         {action==='resume' && (item.startsAt || item.expiresAt) && <small>日本時間　{item.startsAt ? displayEnd(item.startsAt) : '開始指定なし'} 〜 {displayEnd(item.expiresAt)}</small>}

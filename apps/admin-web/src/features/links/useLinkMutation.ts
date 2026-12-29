@@ -75,7 +75,10 @@ export function useLinkMutation() {
         const result = link.parse(await response.json());
         if (result.id === item.id || result.revision !== 1 || result.status !== 'active' ||
             response.headers.get('etag') !== '"sl-' + result.id + '-v1"' ||
+            result.usageLimit || result.passwordProtected || result.folderId != null || result.tagIds?.length ||
+            !/^[a-z0-9]{6}$/.test(result.slug) ||
             !parseShortUrl(result.shortUrl) || result.shortUrl === item.shortUrl ||
+            new URL(result.shortUrl).origin !== new URL(item.shortUrl).origin ||
             new URL(result.shortUrl).pathname !== '/' + result.slug ||
             result.destinationUrl !== item.destinationUrl) throw Error();
         pending.current = null;

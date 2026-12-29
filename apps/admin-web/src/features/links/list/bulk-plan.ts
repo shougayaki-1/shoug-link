@@ -14,8 +14,11 @@ export function planChange(item:ListItem,action:Action,value:string):Plan {
   if (action==='trash') return {item,state:'ready',patch:undefined};
   if (action==='pause') return item.status==='active'
     ? {item,state:'ready',patch:{status:'paused'}} : {item,state:'unchanged'};
-  if (action==='resume') return item.status==='paused'
-    ? {item,state:'ready',patch:{status:'active'}} : {item,state:'unchanged'};
+  if (action==='resume') {
+    if (item.status!=='paused') return {item,state:'unchanged'};
+    if (item.startsAt===undefined || item.expiresAt===undefined) return {item,state:'unavailable'};
+    return {item,state:'ready',patch:{status:'active'}};
+  }
   if (action==='expiry' || action==='clearExpiry') {
     if (item.startsAt===undefined || item.expiresAt===undefined) return {item,state:'unavailable'};
     const expiresAt=action==='clearExpiry' ? null : value;

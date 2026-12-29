@@ -4,9 +4,9 @@ import { parseDestination } from './quick-create/model.ts';
 
 // A partial edit keeps its original target, other settings and base revision.
 // Do not accept, display or reuse a receipt from another operation.
-function confirmsPatch(before: ListItem, result: DetailedLinkBody, patch: UpdateLink) {
-  if (result.status !== (patch.status ?? before.status)) return false;
-  if (result.destinationUrl !== new URL(patch.destinationUrl ?? before.destinationUrl).href) return false;
+function confirmsSettings(before: ListItem, result: DetailedLinkBody, patch: UpdateLink) {
+  const destination = patch.destinationUrl ? new URL(patch.destinationUrl).href : before.destinationUrl;
+  if (result.destinationUrl !== destination) return false;
   for (const key of ['title', 'description', 'startsAt', 'expiresAt', 'isFavorite', 'folderId'] as const) {
     const expected = patch[key] !== undefined ? patch[key] : before[key];
     if (expected !== undefined && result[key] !== expected) return false;
@@ -24,6 +24,7 @@ export async function readLinkReceipt(item: ListItem, response: Response, change
       result.shortUrl !== item.shortUrl || !parseDestination(result.destinationUrl) ||
       new URL(result.shortUrl).pathname !== '/' + result.slug ||
       (change.kind === 'delete') !== (result.status === 'deleted') ||
-      (change.kind === 'edit' && !confirmsPatch(item, result, change.patch))) throw Error();
+      (change.kind === 'edit' && result.status !== (change.patch.status ?? item.status)) ||
+      (change.kind !== 'version' && !confirmsSettings(item, result, change.kind === 'edit' ? change.patch : {}))) throw Error();
   return { ...result, etag };
 }
