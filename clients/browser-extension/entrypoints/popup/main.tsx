@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { browser } from 'wxt/browser';
 import { LinkActions } from './LinkActions';
 import { LinkSearch, recent } from './LinkSearch';
 import {
   createProblem, createRequest, expiredRequest, failed, notConfigured, uncertainCreate,
-  type CreateIssue,
+  type CreateIssue, type ResumeOption,
 } from '@shoug-link/quick-links/input';
 import type { Action, Reply } from '@shoug-link/quick-links';
 import type { Draft } from '../../lib/selection';
@@ -29,6 +29,7 @@ function Popup() {
   const [slug,setSlug] = useState('');
   const [title,setTitle] = useState('');
   const [problem,setProblem] = useState<CreateIssue>();
+  const [options,setOptions] = useState<ResumeOption[]>([]);
   const [configured,setConfigured] = useState(false);
   const [connected,setConnected] = useState(false);
   const [busy,setBusy] = useState(true);
@@ -37,14 +38,23 @@ function Popup() {
   const [search,setSearch] = useState(recent);
   const request = useRef(createRequest());
   const sending = useRef(false);
+  const focusInput = useRef(false);
+
+  useLayoutEffect(()=>{
+    if (!focusInput.current) return;
+    focusInput.current = false;
+    document.getElementById('url')?.focus();
+  },[url,slug,title,result]);
 
   function clearDraft() {
     setUrl(''); setSlug(''); setTitle(''); setSource('manual'); setResult(''); setProblem(undefined);
+    setOptions(request.current.options());
   }
 
   function edit(url: string, slug: string, title: string) {
     setUrl(url); setSlug(slug); setTitle(title);
     setProblem(request.current.retry(url,slug,title)); notify('');
+    setOptions(request.current.options({url,slug,title}));
   }
 
   function status(response: Reply, logout = false) {
@@ -53,9 +63,9 @@ function Popup() {
       setConnected(response.connected);
       notify(response.warning ?? '');
       if (!response.connected) {
+        request.current = createRequest();
         if (logout) clearDraft();
         setSearch(recent);
-        request.current = createRequest();
       }
     }
   }
@@ -84,9 +94,11 @@ function Popup() {
         if (response.kind === 'created') {
           request.current.complete(action);
           setResult(response.shortUrl); setSearch(recent); setProblem(undefined);
+          setOptions(request.current.options());
         } else {
           const failure = request.current.reject(action,response);
           setProblem(failure);
+          setOptions(request.current.options({url,slug,title}));
           if (failure.uncertain) setSearch(recent);
         }
         return;
@@ -96,6 +108,14 @@ function Popup() {
   }
   function changeMode(next: Mode) {
     setMode(next); notify('');
+  }
+  function restore(id:number) {
+    if (busy || sending.current) return;
+    const next = request.current.restore(id,result ? undefined : {url,slug,title});
+    if (!next) return;
+    focusInput.current = true;
+    setResult(''); setSource('manual');
+    edit(next.url,next.slug,next.title);
   }
   const invalid = createProblem(url,slug,title);
   return <>
@@ -114,11 +134,11 @@ function Popup() {
     {mode==='create' && result ? <>
       <h1>短縮URLを作成しました。</h1>
       <section><LinkActions key={result} url={result} /></section>
-      <button type="button" onClick={clearDraft}>別のURLを短縮</button>
+      <button type="button" disabled={busy} onClick={clearDraft}>別のURLを短縮</button>
     </> : mode==='create' ? <>
       <form onSubmit={e=>{
         e.preventDefault();
-        if (!connected || busy || invalid || result || problem?.expired) return;
+        if (!connected || busy || sending.current || invalid || result || problem?.expired) return;
         const intent = request.current.begin(url,slug,title);
         if (intent) void submit(intent);
         else setProblem(expiredRequest);
@@ -142,6 +162,12 @@ function Popup() {
         </button>}
       </form>
     </> : connected && !busy && <LinkSearch search={search} update={setSearch} send={send} />}
+    {mode==='create' && connected && options.length>0 && <section className="resume" aria-label="入力を戻す">
+      <b>入力を戻す</b>
+      <small>選んでも送信されません。この画面を閉じると消えます。</small>
+      {options.map(({id,label})=><button key={id} type="button" disabled={busy}
+        onClick={()=>restore(id)}><bdi>{label}</bdi></button>)}
+    </section>}
     <div role="status" aria-live="polite">{busy?'処理中…':note}</div>
   </>;
 }

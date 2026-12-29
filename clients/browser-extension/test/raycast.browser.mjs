@@ -3,10 +3,11 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { build } from 'vite';
+import { verifyResume } from './fixtures/resume.mjs';
 
 // Use this workspace's existing Chromium and React DOM to exercise the sibling
 // command's React state. The native host and the API adapter are both replaced.
-test('Raycast favorites discard late results and copy only the chosen URL during its allowed period',async t=>{
+async function host(t,command) {
   const fake=resolve('test/fixtures/raycast-host.jsx');
   const buildResult=await build({
     configFile:false,envFile:false,publicDir:false,logLevel:'error',
@@ -14,7 +15,7 @@ test('Raycast favorites discard late results and copy only the chosen URL during
     resolve:{dedupe:['react','react-dom'],alias:[
       {find:'@raycast/api',replacement:fake},{find:/^\.\/client$/,replacement:fake},
     ]},
-    build:{write:false,lib:{entry:resolve('../raycast/src/search.tsx'),formats:['iife'],name:'Client'}},
+    build:{write:false,lib:{entry:resolve('../raycast/src/'+command+'.tsx'),formats:['iife'],name:'Client'}},
   });
   const script=[buildResult].flat()[0].output.find(entry=>entry.type==='chunk').code;
   const browser=await chromium.launch({args:['--host-resolver-rules=MAP * ~NOTFOUND']});
@@ -23,8 +24,34 @@ test('Raycast favorites discard late results and copy only the chosen URL during
   page.setDefaultTimeout(5000);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  await page.route('**/*',route=>{errors.push('network');return route.abort();});
-  await page.setContent('<main id="app"></main>');
+  await page.route('**/*',route=>{
+    if (route.request().isNavigationRequest() && route.request().url()==='https://fixture.test/')
+      return route.fulfill({contentType:'text/html',body:'<main id="app"></main>'});
+    errors.push('network');return route.abort();
+  });
+  await page.goto('https://fixture.test/');
+  return {page,errors,script};
+}
+
+test('Raycast create restores the selected request without an implicit write or clipboard action',async t=>{
+  const {page,errors,script}=await host(t,'create');
+  await page.evaluate(()=>{
+    const unknown={kind:'error',error:'未確認',uncertain:true};
+    const refused={kind:'error',error:'競合',rejected:true};
+    window.expectStatus=true;
+    window.replies=[{kind:'status',connected:true},unknown,unknown,
+      {kind:'created',shortUrl:'https://short.test/demo',hold:true},refused,refused,refused];
+  });
+  await page.addScriptTag({content:script});
+  await page.evaluate(()=>window.renderCreate(window.Client.CreateLink));
+  await verifyResume(page);
+  assert.deepEqual(await page.evaluate(()=>[window.calls.map(c=>c.kind),window.replies.length,window.copies]),
+    [['status',...Array(6).fill('create')],0,[]]);
+  assert.deepEqual(errors,[]);
+});
+
+test('Raycast favorites discard late results and copy only the chosen URL during its allowed period',async t=>{
+  const {page,errors,script}=await host(t,'search');
   const first={id:'one',title:'共通'.repeat(256),site:'site.test',shortUrl:'https://first.test/demo',favorite:true};
   const second={...first,id:'two',shortUrl:'https://second.test/demo'};
   const at=1800000000000;

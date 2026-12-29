@@ -14,6 +14,7 @@ export const Toast = {Style:{Failure:'failure'}};
 export const showToast = async ({title})=>{window.notice=title;};
 export const showHUD = async title=>{window.notice=title;};
 export const ActionPanel = ({children})=><div>{children}</div>;
+ActionPanel.Section = ({title,children})=><section aria-label={title}>{children}</section>;
 export const Action = ({title,onAction})=>
   <button ref={node=>{if (node) node.invoke=onAction;}} onClick={onAction}>{title}</button>;
 Action.Push = ({title,target})=>{
@@ -22,7 +23,19 @@ Action.Push = ({title,target})=>{
 };
 export const Form = ({children,actions})=><div>{children}{actions}</div>;
 Form.Description = ({title,text})=><p>{title} {text}</p>;
-export const Detail = ()=>{ throw Error('Unexpected access operation'); };
+Form.TextField = ({id,title,onChange,value,storeValue})=>{
+  if (storeValue!==false) throw Error('The host must not store fields');
+  return <label>{title}<input id={id} value={value} onChange={event=>onChange(event.target.value)} /></label>;
+};
+Action.SubmitForm = ({title,onSubmit})=>{
+  const submit=()=>onSubmit(Object.fromEntries([...document.querySelectorAll('input[id]')].map(el=>[el.id,el.value])));
+  return <Action title={title} onAction={submit}/>;
+};
+Action.CopyToClipboard = ({title,content})=><Action title={title} onAction={()=>Clipboard.copy(content)} />;
+export const Detail = ({isLoading})=>{
+  if (!window.expectStatus || !isLoading) throw Error('Unexpected access operation');
+  return null;
+};
 export const List = ({children,searchText,onSearchTextChange})=><main>
   <input type="search" value={searchText} onChange={event=>onSearchTextChange(event.target.value)}/>
   {children}
@@ -34,3 +47,4 @@ List.Item = ({title,subtitle,accessories,actions})=><section aria-label={title.v
 </section>;
 window.calls=[]; window.copies=[];
 window.renderSearch = Search=>createRoot(document.getElementById('app')).render(<Search favorites execute={run}/>);
+window.renderCreate = Create=>createRoot(document.getElementById('app')).render(<Create clipboard={false}/>);

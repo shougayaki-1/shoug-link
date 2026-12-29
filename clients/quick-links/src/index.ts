@@ -39,7 +39,7 @@ export type Reply =
   | { kind: 'status'; connected: boolean; warning?: string }
   | { kind: 'created'; shortUrl: string }
   | { kind: 'list'; items: Item[]; cursor: string | null }
-  | { kind: 'error'; error: string; uncertain?: true };
+  | { kind: 'error'; error: string; uncertain?: true; rejected?: true };
 
 function error(text: string): Reply { return {kind:'error', error:text}; }
 function matchesRevision(link: {id:string; revision:number; etag:string}) {
@@ -48,13 +48,18 @@ function matchesRevision(link: {id:string; revision:number; etag:string}) {
 function failure(e: unknown, creating: boolean): Reply {
   if (e instanceof AdminApiError) {
     const f = e.failure;
-    if (f.kind === 'authentication' || ('status' in f && f.status === 401))
+    // A bare HTTP status (proxy response, unreadable body, etc.) is not a
+    // receipt from the Admin API. Only mark its structured refusals.
+    const refusal = (text:string):Reply => creating && f.kind === 'problem'
+      ? {kind:'error',error:text,rejected:true} : error(text);
+    if (f.kind === 'authentication')
       return error('認証が必要です。ログアウトして再接続してください。');
     if ('status' in f) {
-      if (f.status === 403) return error('このクライアントに操作が許可されていません。');
-      if (f.status === 409) return error('作成内容が競合しています。スラッグや作成済みのリンクを確認してください。');
-      if (f.status === 429) return error('しばらく待ってから再度お試しください。');
-      if (f.status === 422 || f.status === 400) return error('入力した内容を確認してください。');
+      if (f.status === 401) return refusal('認証が必要です。ログアウトして再接続してください。');
+      if (f.status === 403) return refusal('このクライアントに操作が許可されていません。');
+      if (f.status === 409) return refusal('作成内容が競合しています。スラッグや作成済みのリンクを確認してください。');
+      if (f.status === 429) return refusal('しばらく待ってから再度お試しください。');
+      if ([400,413,415,422].includes(f.status)) return refusal('入力した内容を確認してください。');
     }
     if (f.kind === 'invalid-response' || f.kind === 'transport' || ('status' in f && f.status >= 500))
       return creating ? uncertainCreate : error('一覧を読み込めません。再試行してください。');

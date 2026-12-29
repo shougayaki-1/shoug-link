@@ -1,18 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import { Action, ActionPanel, Clipboard, Form } from '@raycast/api';
-import { createProblem, createRequest, expiredRequest, isDestination, type CreateIssue } from '@shoug-link/quick-links/input';
+import {
+  createProblem, createRequest, expiredRequest, isDestination, uncertainCreate,
+  type CreateFields, type CreateIssue, type ResumeOption,
+} from '@shoug-link/quick-links/input';
 import { Access, type Execute } from './access';
 import { Search } from './search';
 
 function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
-  const [url,setUrl] = useState('');
-  const [slug,setSlug] = useState('');
-  const [title,setTitle] = useState('');
+  const [fields,setFields] = useState<CreateFields>({url:'',slug:'',title:''});
+  const {url,slug,title} = fields;
+  const current = useRef(fields);
   const [busy,setBusy] = useState(clipboard);
   const [result,setResult] = useState('');
   const [issue,setIssue] = useState<CreateIssue>();
+  const [options,setOptions] = useState<ResumeOption[]>([]);
   const request = useRef(createRequest());
   const writing = useRef(false);
+
+  function display(next:CreateFields) {
+    current.current = next;
+    setFields(next);
+  }
 
   useEffect(()=>{
     if (!clipboard) return;
@@ -20,21 +29,27 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
     void Clipboard.readText().then(value => {
       if (closed) return;
       const text = value?.trim();
-      if (isDestination(text)) setUrl(text);
+      if (isDestination(text)) display({url:text,slug:'',title:''});
       else setIssue({kind:'error',error:'クリップボードに短縮できるURLがありません。'});
     }).catch(()=>{ if (!closed) setIssue({kind:'error',error:'クリップボードを読み取れませんでした。'}); })
       .finally(()=>{ if (!closed) setBusy(false); });
     return ()=>{ closed=true; };
   },[clipboard]);
 
-  function edit(url: string, slug: string, title: string) {
-    if (busy) return;
-    setUrl(url); setSlug(slug); setTitle(title);
-    setIssue(request.current.retry(url,slug,title));
+  function active() {
+    return !busy && !writing.current && current.current===fields;
   }
 
-  async function submit() {
-    if (busy || writing.current || result || issue?.expired) return;
+  function edit(next:CreateFields) {
+    if (!active()) return;
+    display(next); setResult('');
+    setIssue(request.current.retry(next.url,next.slug,next.title));
+    setOptions(request.current.options(next));
+  }
+
+  async function submit(input:CreateFields) {
+    if (!active() || result || issue?.expired ||
+        input.url!==url || (input.slug ?? '')!==slug || (input.title ?? '')!==title) return false;
     const invalid = createProblem(url,slug,title);
     if (invalid) { setIssue({kind:'error',error:invalid}); return; }
     const intent = request.current.begin(url,slug,title);
@@ -42,32 +57,46 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
     writing.current = true;
     setBusy(true); setIssue(undefined);
     try {
-      const response = await execute(intent);
+      const response = await execute(intent).catch(()=>uncertainCreate);
+      // Old native actions must not be able to resubmit this snapshot.
+      display({...fields});
       if (response.kind === 'created') { request.current.complete(intent); setResult(response.shortUrl); }
       else setIssue(request.current.reject(intent,response));
+      setOptions(request.current.options(response.kind==='created' ? undefined : fields));
     } finally { writing.current=false; setBusy(false); }
   }
 
+  const resume = options.length>0 && <ActionPanel.Section title="入力を戻す">
+    {options.map(({id,label})=><Action key={id} title={label} onAction={()=>{
+      if (!active()) return;
+      const next = request.current.restore(id,result ? undefined : fields);
+      if (next) edit(next);
+    }} />)}
+  </ActionPanel.Section>;
+  const hint = options.length>0 && <Form.Description title="入力を戻す"
+    text={'⌘K から選択できます（'+options.length+'件）。選んでも送信されません。この画面を閉じると消えます。'} />;
   if (result) return <Form actions={<ActionPanel>
     <Action.CopyToClipboard title="短縮URLをコピー" content={result} />
-    <Action title="別のURLを短縮" onAction={()=>{
-      setUrl(''); setSlug(''); setTitle(''); setResult(''); setIssue(undefined);
-    }} />
+    <Action title="別のURLを短縮" onAction={()=>edit({url:'',slug:'',title:''})} />
+    {resume}
   </ActionPanel>}>
     <Form.Description title="作成した短縮URL" text={result} />
+    {hint}
   </Form>;
   return <Form isLoading={busy} actions={busy ? undefined : <ActionPanel>
     {issue?.uncertain && <Action.Push title="最近のリンクを確認" target={<Search execute={execute} favorites={false} />} />}
     {!issue?.expired && <Action.SubmitForm title={issue?.uncertain?'同じ内容で再試行':'短縮URLを作成'} onSubmit={submit} />}
+    {resume}
   </ActionPanel>}>
     <Form.TextField id="url" title="転送先URL" value={url} placeholder="https://example.com/"
-      onChange={value=>edit(value,slug,title)} storeValue={false} />
+      onChange={url=>edit({...fields,url})} storeValue={false} />
     <Form.TextField id="title" title="名前" value={title} placeholder="あとで検索する名前（任意）"
-      onChange={value=>edit(url,slug,value)} storeValue={false} />
+      onChange={title=>edit({...fields,title})} storeValue={false} />
     <Form.TextField id="slug" title="スラッグ" value={slug} placeholder="空欄なら自動生成"
-      onChange={value=>edit(url,value,title)} storeValue={false} />
+      onChange={slug=>edit({...fields,slug})} storeValue={false} />
     <Form.Description text="クエリやフラグメントに秘密情報が含まれていないか、送信前にご確認ください。" />
     {issue && <Form.Description title="確認" text={issue.error} />}
+    {!busy && hint}
   </Form>;
 }
 

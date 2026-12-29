@@ -260,6 +260,74 @@ test('retry matches Core normalization, keeps the exact first body and never res
   assert.match(createProblem('https://site.test/','','あ'.repeat(513)),/512/);
 });
 
+test('only a first structured refusal releases the key and retry deadline',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const args = [link.destinationUrl,'Demo','案内'];
+  const form = createRequest();
+  const problem = {status:409,type:'about:blank',title:'Conflict',detail:'private',code:'slug_taken',requestId:'test'};
+  const headers = {'Content-Type':'application/problem+json'};
+  const send = reply => quickLinks(metadata,storage(session()),async()=>assert.fail(),reply);
+  const refused = send(()=>Response.json(problem,{status:409,headers}));
+  const first = form.begin(...args);
+  assert.equal(form.reject(first,await refused(first)).rejected,true);
+  assert.deepEqual(form.options(),[]);
+  t.mock.timers.tick(23*3600000);
+  const second = form.begin(...args);
+  assert.notEqual(second.key,first.key);
+  for (const response of [
+    ()=>new Response('private',{status:409}),
+    ()=>Response.json({...problem,status:422},{status:409,headers}),
+    ()=>Response.json({...problem,status:408},{status:408,headers}),
+    ()=>Response.json({...problem,status:503},{status:503,headers}),
+  ]) {
+    const pending = createRequest();
+    const intent = pending.begin(...args);
+    const failure = pending.reject(intent,await send(response)(intent));
+    assert.equal(failure.uncertain,true);
+    assert.doesNotMatch(failure.error,/private/);
+    assert.equal(pending.reject(intent,await refused(intent)).uncertain,true);
+    assert.deepEqual(pending.begin(...args),intent);
+  }
+  assert.equal(form.reject(second,{kind:'error',error:'unknown'}).uncertain,true);
+  form.reject(first,await refused(first));
+  assert.deepEqual(form.begin(...args),second);
+});
+
+test('resume selects only unresolved forms, keeps exact drafts and never revives a late or expired selection',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const form=createRequest();
+  const url=link.destinationUrl;
+  const a=form.begin(url,'Demo','会場入口');
+  const b=form.begin(url,'Visitor','来場者用');
+  assert.deepEqual(form.options(),[]);
+  for(const intent of [a,b]) form.reject(intent,{kind:'error',error:'unknown',uncertain:true});
+  const draft={url:'https://site.test/other?hidden',slug:'bad slug',title:' 書きかけ '};
+  const [first,second]=form.options(draft);
+  assert.match(first.label,/Demo.*会場入口.*site.test/);
+  assert.match(second.label,/Visitor.*来場者用.*site.test/);
+  assert.doesNotMatch(JSON.stringify(form.options()),/article|private|hidden|[0-9a-f]{8}-/);
+  const restored=form.restore(first.id,draft);
+  assert.deepEqual(restored,{url,slug:'Demo',title:'会場入口'});
+  assert.deepEqual(form.begin(url,'demo','会場入口'),a);
+  const other=form.restore(second.id,restored);
+  assert.deepEqual(other,{url,slug:'Visitor',title:'来場者用'});
+  const [,saved]=form.options(other);
+  assert.match(saved.label,/下書き.*書きかけ/);
+  const draft2={...draft,title:'別の下書き'};
+  assert.deepEqual(form.restore(saved.id,draft2),draft);
+  assert.equal(form.restore(saved.id),undefined);
+  assert.deepEqual(form.restore(form.options().at(-1).id),draft2);
+  form.complete(a);
+  assert.equal(form.restore(first.id,draft),undefined);
+  t.mock.timers.tick(23*3600000);
+  assert.match(form.options()[0].label,/再試行期限切れ/);
+  t.mock.timers.setTime(1000001);
+  assert.deepEqual(form.restore(second.id),other);
+  assert.equal(form.begin(url,'Visitor','来場者用'),null);
+  assert.equal(form.retry(url,'Visitor','来場者用').expired,true);
+  assert.equal(form.options().length,1);
+});
+
 test('elapsed time closes retries even if the wall clock still shows less than one hour',t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   let elapsed = 120;

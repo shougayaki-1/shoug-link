@@ -27,7 +27,9 @@ export type CreateIssue = Extract<Reply,{kind:'error'}> & { expired?:true };
 export const expiredRequest = {kind:'error',error:expiredCreate,uncertain:true,expired:true} as const;
 
 type Intent = Extract<Action, {kind:'create'}>;
-type Attempt = { intent: Intent; startedAt: number; elapsedAt: number; uncertain: boolean; expired?:boolean };
+type Attempt = { id:number; intent: Intent; startedAt: number; elapsedAt: number; uncertain: boolean; expired?:boolean };
+export type CreateFields = { url:string; slug:string; title:string };
+export type ResumeOption = { id:number; label:string };
 
 function expired(attempt: Attempt) {
   // Once a clock rollback or the 23-hour cutoff is observed the original
@@ -42,9 +44,33 @@ function identity(url: string, slug?: string, title?: string) {
   return JSON.stringify([URL.canParse(url) ? new URL(url).href : url, slug?.trim().toLowerCase() || '', title?.trim() || '']);
 }
 
+function fieldsId({url,slug,title}:CreateFields) {
+  if (!createProblem(url,slug,title)) return identity(url.trim(),slug,title);
+}
+
+function sameDraft(a:CreateFields,b:CreateFields) {
+  return a.url===b.url && a.slug===b.slug && a.title===b.title;
+}
+
+// Menu text must not include the idempotency key or a destination path/query.
+function option(id:number, state:string, {url,slug,title}:CreateFields):ResumeOption {
+  const host = isDestination(url.trim()) ? new URL(url.trim()).host : '';
+  const code = slug.trim() ? '/' + slug.trim().slice(0,64) : '自動生成';
+  const name = [...(title.trim().slice(0,512) || '名前なし')];
+  const preview = name.length<=36 ? name.join('') : name.slice(0,16).join('') + '…' + name.slice(-12).join('');
+  return {id,label:[state+' '+id,code,preview,host].filter(Boolean).join(' · ')};
+}
+
+function fields({destinationUrl:url,slug='',title=''}:Intent):CreateFields {
+  return {url,slug,title};
+}
+
 /** Keep uncertain writes in memory for the lifetime of this form, even when editing another URL. */
 export function createRequest() {
   const pending = new Map<string,Attempt>();
+  // Only remember an unsent draft when the user explicitly switches away.
+  const drafts = new Map<number,CreateFields>();
+  let sequence = 0;
   return {
     begin(url: string, slug: string, title = ''): Intent | null {
       const destinationUrl = url.trim();
@@ -54,17 +80,47 @@ export function createRequest() {
       const previous = pending.get(id);
       if (previous) return expired(previous) ? null : previous.intent;
       const intent = {kind:'create' as const, destinationUrl, slug:code, title:name, key:crypto.randomUUID()};
-      pending.set(id,{intent,startedAt:Date.now(),elapsedAt:performance.now(),uncertain:false});
+      for (const [number,draft] of drafts) if (fieldsId(draft) === id) drafts.delete(number);
+      pending.set(id,{id:++sequence,intent,startedAt:Date.now(),elapsedAt:performance.now(),uncertain:false});
       return intent;
     },
     reject(intent: Intent, response: Reply): CreateIssue {
-      const failure = response.kind === 'error' ? response : uncertainCreate;
-      const attempt = pending.get(identity(intent.destinationUrl,intent.slug,intent.title));
+      const failure:CreateIssue = response.kind === 'error' ? response : uncertainCreate;
+      const id = identity(intent.destinationUrl,intent.slug,intent.title);
+      const attempt = pending.get(id);
       if (attempt?.intent.key !== intent.key) return failure;
       // A later rejection cannot settle an earlier lost response.
-      if (failure.uncertain) attempt.uncertain = true;
-      else if (attempt.uncertain) return {...failure,uncertain:true,error:failure.error + ' 最初の作成結果は未確認です。'};
-      return failure;
+      if (failure.rejected && !failure.uncertain && !attempt.uncertain) {
+        pending.delete(id);
+        return failure;
+      }
+      attempt.uncertain = true;
+      if (expired(attempt)) return expiredRequest;
+      if (failure.uncertain) return failure;
+      return {kind:'error',uncertain:true,error:failure.error + ' 最初の作成結果は未確認です。'};
+    },
+    options(current?:CreateFields):ResumeOption[] {
+      const selected = current && fieldsId(current);
+      const items:ResumeOption[] = [];
+      for (const [key,attempt] of pending) {
+        if (!attempt.uncertain || key === selected) continue;
+        items.push(option(attempt.id,expired(attempt) ? '未確認・再試行期限切れ' : '未確認',fields(attempt.intent)));
+      }
+      for (const [id,draft] of drafts) {
+        if (!current || !sameDraft(current,draft)) items.push(option(id,'下書き',draft));
+      }
+      return items;
+    },
+    restore(id:number, current?:CreateFields):CreateFields | undefined {
+      const attempt = [...pending.values()].find(item=>item.id === id && item.uncertain);
+      const next = attempt ? fields(attempt.intent) : drafts.get(id);
+      if (!next) return;
+      drafts.delete(id);
+      if (current && (current.url || current.slug || current.title) && !pending.has(fieldsId(current) ?? '') &&
+          ![...drafts.values(),next].some(d=>sameDraft(current,d))) {
+        drafts.set(++sequence,{...current});
+      }
+      return next;
     },
     retry(url: string, slug: string, title: string): CreateIssue | undefined {
       if (!pending.size || createProblem(url,slug,title)) return;

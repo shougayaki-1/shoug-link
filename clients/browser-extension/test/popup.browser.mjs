@@ -6,6 +6,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import jsQR from 'jsqr';
 import { origin } from '@shoug-link/quick-links/profile';
+import { verifyResume } from './fixtures/resume.mjs';
 
 const issuer='https://synthetic.cloudflareaccess.com';
 const shortUrl='https://short.test/demo';
@@ -51,6 +52,15 @@ function syntheticHost() {
       const key=request.headers.get('Idempotency-Key');
       globalThis.trace.push(['POST',await request.json(),!!key]);
       globalThis.writeKeys.push(key);
+      if (globalThis.holdWrite) {
+        globalThis.holdWrite.started.resolve();
+        await globalThis.holdWrite.finished.promise;
+        globalThis.holdWrite=false;
+        return Response.json(item,{status:201,headers:{ETag:etag}});
+      }
+      if (globalThis.refusal) return Response.json({
+        type:'about:blank',status:409,title:'Conflict',detail:'private',code:'slug_taken',requestId:'test',
+      },{status:409,headers:{'Content-Type':'application/problem+json'}});
       if(globalThis.expireNext) return new Response(null,{status:503});
       if(globalThis.writeKeys.length===1) {
         return Response.json({...item,destinationUrl:'https://other.test/private'},{status:201,headers:{ETag:etag}});
@@ -319,9 +329,14 @@ test('real Chromium MV3 popup, synthetic host adapters, no network or OS clipboa
   assert.equal(await query.inputValue(),'');
   assert.ok(!await favorite.isChecked());
   assert.deepEqual(await worker.evaluate(()=>globalThis.pages.at(-1)),[null,null,null]);
+  await t.test('restore the chosen pending creation and the draft from the popup',async()=>{
+    await button('リンクを短縮').click();
+    await verifyResume(page,worker);
+  });
   await button('ログアウト').click();
   await button('接続').waitFor();
   await button('リンクを短縮').click();
+  assert.equal(await page.getByRole('region',{name:'入力を戻す'}).count(),0);
   assert.equal(await page.getByLabel('リンクのURL').inputValue(),'');
   assert.equal(await page.getByLabel('名前').inputValue(),'');
   assert.equal(await page.getByLabel('スラッグ').inputValue(),'');
