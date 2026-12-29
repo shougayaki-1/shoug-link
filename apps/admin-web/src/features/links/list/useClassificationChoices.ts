@@ -3,6 +3,7 @@ import { folderPage, tagPage } from '@shoug-link/admin-contract/links';
 
 type Item = {id:string;name:string;parentId?:string|null};
 type Choices = { folders: Item[]; tags: Item[] };
+export type TagStatus = 'deferred' | 'loading' | 'failed' | 'ready';
 
 // One in-memory signal per workspace. Changing options must never reset the
 // edited link, the current selections, or a pending operation's retry key.
@@ -49,7 +50,7 @@ function folderPaths(items:Item[]) {
 
 // The full-width navigation needs only folders. Fetch tags when a picker
 // opens and keep results in the owning component, never in shared storage.
-export function useClassificationChoices(open: boolean, withTags = true) {
+function useChoices(open: boolean, resource: 'folders'|'tags'|'both') {
   const revision = useContext(ClassificationRevision);
   const [attempt,retry]=useState(0);
   const [loaded, setLoaded] = useState<{ revision: number; choices: Choices }>();
@@ -60,13 +61,34 @@ export function useClassificationChoices(open: boolean, withTags = true) {
     const controller=new AbortController();
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
     setFailed(false);
-    Promise.all([load('folders',signal), withTags ? load('tags',signal) : []]).then(([folders,tags])=>{
+    Promise.all([resource === 'tags' ? [] : load('folders',signal),
+      resource === 'folders' ? [] : load('tags',signal)]).then(([folders,tags])=>{
       if (!signal.aborted) setLoaded({ revision, choices: { folders:folderPaths(folders), tags } });
     }).catch(()=>{if (!controller.signal.aborted) setFailed(true);});
     return ()=>controller.abort();
-  },[open,choices,attempt,withTags,revision]);
+  },[open,choices,attempt,resource,revision]);
   return {
     choices, failed, revision, retry: () => retry(n => n + 1),
     invalidate: () => { setLoaded(undefined); retry(n => n + 1); },
+  };
+}
+
+export function useClassificationChoices(open: boolean, withTags = true) {
+  return useChoices(open, withTags ? 'both' : 'folders');
+}
+
+// The folder selector remains usable while the separate tag pages load.
+// After a catalog edit, recheck a pending assignment even if the user
+// never opened the tags. Nothing survives a change of detail editor.
+export function useDetailChoices(enabled: boolean, requested: boolean, changed: boolean) {
+  const folders = useChoices(enabled, 'folders');
+  const [initial] = useState(folders.revision);
+  const needed = requested || (changed && folders.revision !== initial);
+  const tags = useChoices(enabled && needed, 'tags');
+  const tagStatus: TagStatus = !needed ? 'deferred' : tags.choices ? 'ready' : tags.failed ? 'failed' : 'loading';
+  return {
+    ...folders, tagStatus,
+    choices: folders.choices && { folders: folders.choices.folders, tags: tags.choices?.tags ?? [] },
+    retry: () => { folders.retry(); tags.retry(); },
   };
 }

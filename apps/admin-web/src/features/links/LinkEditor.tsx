@@ -3,7 +3,7 @@ import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import TextField from '@mui/material/TextField';
 import { Icon, IconButton } from '../../ui/Icon.tsx';
-import { availableClassification, ClassificationEditor, type ClassificationPatch } from './ClassificationEditor.tsx';
+import { ClassificationEditor, knownAssignment, type ClassificationPatch } from './ClassificationEditor.tsx';
 import { editFields, editPatch, periodFields, periodKnown, type PeriodField } from './editModel.ts';
 import { PublicationPreview, publicationNotice } from './PublicationPreview.tsx';
 import { ConflictPreview } from './history/LinkHistory.tsx';
@@ -11,7 +11,7 @@ import type { LinkAction } from './LinkCommand.tsx';
 import type { EditGuard } from './list/useDetail.tsx';
 import { linkName, type ListItem } from './list/model.ts';
 import { PublicationStatus } from './list/PublicationStatus.tsx';
-import { useClassificationChoices } from './list/useClassificationChoices.ts';
+import { useDetailChoices } from './list/useClassificationChoices.ts';
 import { useLinkMutation } from './useLinkMutation.ts';
 
 type Props = {
@@ -62,11 +62,14 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
   const [issue, setIssue] = useState<{ field: PeriodField; text: string }>();
   const { busy, save, failure } = useLinkMutation();
   const locked = busy || starring || !!failure?.stale || !!failure?.uncertain;
-  const catalog = useClassificationChoices(item.folderId !== undefined && !!item.tagIds);
+  const [tagPanel, setTagPanel] = useState<'initial'|'open'|'closed'>('initial');
+  const changed = classification.folderId !== undefined || classification.tagIds !== undefined;
+  const catalog = useDetailChoices(item.folderId !== undefined && !!item.tagIds, tagPanel !== 'initial', changed);
   const assignment = { item, catalog, value: classification, onChange: setClassification, disabled: locked };
   // A retry is bound to a previously submitted patch. Only a new submission
   // must wait for its selected IDs to be present in the refreshed catalog.
-  const checkSelection = !failure?.uncertain && !availableClassification(catalog.choices, classification);
+  const checkSelection = !failure?.uncertain && changed && (
+    catalog.tagStatus === 'failed' || catalog.tagStatus === 'loading' || !knownAssignment(assignment));
   const { changes, error, field } = editPatch(item, fields, classification);
   const incomplete = partial.startsAt || partial.expiresAt;
   const dirty = incomplete || !changes || Object.keys(changes).length > 0;
@@ -82,6 +85,12 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
     input?.focus({ preventScroll: true });
     input?.scrollIntoView({ block: 'center' });
   }, [issue]);
+  // The tag list can arrive after a date receives focus or a validation
+  // error reopens the panel. Keep the active field visible without refocusing.
+  const tagsVisible = tagPanel === 'open' && catalog.tagStatus === 'ready' && !!catalog.choices;
+  useLayoutEffect(() => {
+    if (tagsVisible) details.current?.querySelector('input[type="datetime-local"]:focus')?.scrollIntoView({ block: 'center' });
+  }, [tagsVisible]);
   useLayoutEffect(() => {
     if (!locked) return;
     lockFavorite(item.id);
@@ -150,13 +159,14 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
         </select>
       </label>
       {!known && <p className="sl-hint">公開期間未確認。再開や期間の変更には一覧の再取得が必要です。</p>}
-      <details className="sl-expand" ref={details}>
+      <details className="sl-expand" ref={details}
+        onToggle={event => setTagPanel(event.currentTarget.open ? 'open' : 'closed')}>
         <summary>説明・タグ・公開期間<Icon name="down" /></summary>
         <div className="sl-fields">
           <TextField name="description" label="説明" multiline minRows={2} maxRows={6} value={fields.description}
             onChange={e => setFields({ ...fields, description: e.target.value })}
             slotProps={{ inputLabel: { shrink: true }, htmlInput: { readOnly: locked, maxLength: 4096 } }} />
-          <ClassificationEditor {...assignment} tagsOnly />
+          {tagPanel === 'open' && <ClassificationEditor {...assignment} tagsOnly />}
           {known && <p>公開期間（日本時間）・空欄は制限なし</p>}
           {known && periodFields.map(([key, label]) => <TextField key={key} name={key} type="datetime-local" label={label}
             error={issue?.field === key} helperText={issue?.field === key && <span role="alert">{issue.text}</span>}

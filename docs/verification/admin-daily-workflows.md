@@ -86,5 +86,22 @@ Context7 は月間利用上限のため、この作業ではブラウザー、Re
 ```sh
 pnpm check
 pnpm --filter @shoug-link/admin-web test:browser
-SHOUG_WORKSPACE_BROWSER=webkit SHOUG_SAFE_AREA_BROWSER=webkit pnpm --filter @shoug-link/admin-web exec node --test test/primary-search.browser.mjs test/workspace.browser.mjs test/webkit-origin.webkit.mjs test/safe-area.browser.mjs test/publication-edit.browser.mjs
+SHOUG_WORKSPACE_BROWSER=webkit SHOUG_SAFE_AREA_BROWSER=webkit pnpm --filter @shoug-link/admin-web exec node --test test/primary-search.browser.mjs test/workspace.browser.mjs test/webkit-origin.webkit.mjs test/safe-area.browser.mjs test/publication-edit.browser.mjs test/detail-tags.browser.mjs
 ```
+
+### 1万件の一覧から詳細を開く
+
+合成データ [seedSearch](../../apps/admin-worker/test/search-fixture.mjs) のうち通常一覧9,901件、検索語「開発資料 9」で275件。ビルド済みの画面・ローカル HTTPS・合成署名・メモリー SQLite を使い、Chromium 149 の幅1280と320、高さ800で各1回予行後、20回ずつ単独で測定した。表は操作開始から対象行や選択肢が DOM に現れるまでの p95（ミリ秒）。詳細は2ページ目の2行で各幅40回測った。端末の描画完了や本番の通信時間を示す値ではない。
+
+| 操作 | 幅1280 | 幅320 |
+| --- | ---: | ---: |
+| 最初の50件 | 51.6 | 49.8 |
+| 文字入力で絞り込む（240ms の待ち時間を含む） | 269.7 | 266.9 |
+| 「開発資料 1012」を入力して Enter で確定 | 23.2 | 23.5 |
+| 次の50件 | 17.6 | 15.3 |
+| 詳細の名前入力欄 | 19.2 | 18.4 |
+| 詳細のフォルダ選択肢 | 19.3 | 23.6 |
+
+「詳細を閉じる」とブラウザーの「戻る」の計80回すべてで、選んだ行にフォーカスが戻り、縦位置の変化は0px。「進む」も各幅で3回ずつ、一覧の再取得なしに2ページ目の同じ詳細を再表示した。`15a6aa1` では「進む」の6回すべてで先頭ページに戻っていた。
+
+[タグの読み込み](sl009-detail-tags.md)を初展開時に移した。同じデータを使った変更前の詳細表示では毎回フォルダ1要求・タグ2要求、フォルダ選択肢までの p95 は43.6 / 57.9ms。変更後の80回はフォルダだけを1回ずつ取得した。上記コマンドで通常341件、Chromium 128件、WebKit 90件が成功した。性能値は同一端末での参考値として記録し、テストの合否に使っていない。
