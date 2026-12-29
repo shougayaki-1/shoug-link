@@ -168,6 +168,67 @@ test('changing the report filters cancels a pending search',async t=>{
   assert.doesNotMatch(page.url(),/q=/);
 });
 
+test('one primary URL check serves the individual report and its download, including a deleted link',async t=>{
+  const {page,state}=await open(t,320);
+  const download=async name=>{
+    const saving=page.waitForEvent('download');
+    await button(page,name).click();
+    const file=await saving;
+    const bytes=await readFile(await file.path(),'utf8');
+    assert.doesNotMatch(bytes,/event5\.test|preview|private\.test|shortUrl|destination|title/);
+    return {filename:file.suggestedFilename(),report:JSON.parse(bytes).current};
+  };
+  const overview=await download('表示中の分析をJSONで保存');
+  assert.equal(overview.filename,'analytics-'+day+'-'+day+'.json');
+  assert.equal(overview.report.link,null);
+  const path='links/'+id(5);
+  const hold=Promise.withResolvers();
+  state.reply=async key=>{
+    if (key!==path) return;
+    await hold.promise;
+    return {status:503};
+  };
+  await button(page,'転送数の上位を表示').click();
+  await page.getByRole('link',{name:/^5位.*poster/}).click();
+  await page.locator('html').evaluate(el=>{el.style.fontSize='125%';});
+  const normal=button(page,'個別の分析をJSONで保存');
+  await page.getByText(/主URLを確認中です。確認後に保存/).waitFor();
+  assert.ok(await normal.isDisabled());
+  hold.resolve();
+  await page.getByText(/主URLは未確認/).waitFor();
+  await page.getByLabel('開始日').fill('2026-01-06');
+  await page.getByRole('combobox',{name:'内訳'}).selectOption('browser');
+  await page.getByText(/設定は未適用/).waitFor();
+  const target=await button(page,'このIDの分析をJSONで保存').evaluate(el=>
+    document.getElementById(el.getAttribute('aria-describedby')).textContent);
+  assert.match(target,/保存対象.*個別.*2026-01-07（JST）・端末別/);
+  assert.ok(target.includes(id(5)) && target.includes('/poster'));
+  const fallback=await download('このIDの分析をJSONで保存');
+  assert.deepEqual(fallback.report.link,{id:id(5),slug});
+  assert.equal(fallback.filename,'analytics-link-'+day+'-'+day+'.json');
+  await fits(page);
+  const {title,description,etag,...row}=rows[4];
+  state.reply=key=>key===path ? {headers:{ETag:etag},json:{...row,status:'deleted'}} : undefined;
+  await button(page,'保存対象の主URLを再確認').click();
+  await page.getByText(row.shortUrl,{exact:true}).waitFor();
+  await page.getByText('主URL　'+row.shortUrl,{exact:true}).waitFor();
+  assert.deepEqual(await download('個別の分析をJSONで保存'),fallback);
+  assert.deepEqual(state.paths.filter(key=>key===path),[path,path]);
+  await fits(page);
+});
+
+test('an invalid primary URL never labels the file and a denied retry removes the download',async t=>{
+  const {page,state}=await open(t,1280);
+  state.mismatch=true;
+  await page.goto(origin+'/links/'+id(2)+'/analytics'+period);
+  await button(page,'このIDの分析をJSONで保存').waitFor();
+  assert.doesNotMatch(await page.locator('body').innerText(),/event2\.test/);
+  state.reply=key=>key==='links/'+id(2) ? {status:403} : undefined;
+  await button(page,'主URLを再確認').click();
+  await page.getByText(/権限がありません/).waitFor();
+  assert.doesNotMatch(await page.locator('body').innerText(),/poster|リンクID|JSONで保存/);
+});
+
 const selected=(page,n)=>page.getByRole('checkbox',{name:new RegExp('event'+n+'\\.test')});
 const comparison=page=>page.getByRole('region',{name:'2件のリンクの比較'});
 const counts=(page,name)=>comparison(page).getByRole('row',{name}).getByRole('cell').allTextContents();
@@ -208,6 +269,7 @@ for (const width of [1280,320]) test('compare across pages, retry one side and r
   await button(page,'Bを再試行').click();
   const report=comparison(page);
   await report.getByText('モバイル',{exact:true}).waitFor();
+  await report.getByText('Aに表示できる端末別の内訳はありません。',{exact:true}).waitFor();
   assert.deepEqual(await counts(page,/推定転送（件）/),['—','7']);
   assert.deepEqual(await counts(page,/推定ボット/),['—','0']);
   assert.deepEqual(await counts(page,/サンプリング検出/),['—','1']);
@@ -330,6 +392,37 @@ test('two complete days can have different observed days for the selected links'
   assert.deepEqual(await counts(page,/観測できた日数/),['1','2']);
   assert.deepEqual(await counts(page,/欠測・未集計/),['0','0']);
   assert.deepEqual(await counts(page,/サンプリング検出/),['1','1']);
+  await comparison(page).getByText('A・Bに表示できる端末別の内訳はありません。',{exact:true}).waitFor();
+  await fits(page);
+});
+
+test('partial-day bot zeros agree across daily rows, comparison and saved data',async t=>{
+  const {page,state}=await open(t,320);
+  state.reply=path=>{
+    const n=path===reportPath(1) ? 1 : path===reportPath(2) ? 2 : null;
+    if (!n && path!=='analytics/overview') return;
+    const clicks=n===1 ? 7 : n===2 ? 3 : 10;
+    const {json}=reply(n,clicks,[{value:'mobile',clicks}]);
+    if (!n) json.link=null;
+    Object.assign(json.daily[0],{status:'partial',sampled:false});
+    return {json};
+  };
+  await page.reload();
+  await page.getByText(/一部のみ集計した日の0件/).waitFor();
+  const daily=page.getByRole('table',{name:'期間別の転送数と集計の状態'});
+  assert.deepEqual(await daily.getByRole('cell').allTextContents(),['10','0']);
+  await choose(page);
+  await selected(page,2).check();
+  await button(page,'比較する').click();
+  const save=button(page,'比較した2件をJSONで保存');
+  await save.waitFor();
+  assert.deepEqual(await counts(page,/推定転送（件）/),['7','3']);
+  assert.deepEqual(await counts(page,/推定ボット/),['0','0']);
+  assert.deepEqual(await counts(page,/一部のみ・欠測/),['1','1']);
+  const downloading=page.waitForEvent('download');
+  await save.click();
+  const {comparison:pair}=JSON.parse(await readFile(await (await downloading).path(),'utf8'));
+  assert.deepEqual([pair.A,pair.B].map(report=>report.daily[0].botClicks),[0,0]);
   await fits(page);
 });
 

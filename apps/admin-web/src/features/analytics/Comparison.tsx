@@ -116,6 +116,7 @@ export function Comparison({items,filters,checkAccess}:{
     (day.clicks===null)!==(b.data!.daily[index]!.clicks===null));
   const dimensions=reports.map(({data})=>new Map(data?.dimension?.values.map(row=>[row.value,row.clicks])));
   const names=[...new Set(dimensions.flatMap(values=>[...values.keys()]))];
+  const empty=sides.filter((_,i)=>reports[i]?.data?.dimension?.values.length===0);
   function row(name:string,values:(number|null|undefined)[]) {
     return <tr key={name}>
       <th scope="row">{name}</th>
@@ -127,12 +128,12 @@ export function Comparison({items,filters,checkAccess}:{
       <Typography component="h2" variant="h6" id={heading} tabIndex={-1}>2件のリンクの比較</Typography>
       <Button onClick={()=>show(choices)}>比較対象を変更</Button>
     </Box>
-    <Typography variant="body2">{filters.from} 〜 {filters.through}（JST）</Typography>
+    <Typography variant="body2">{filters.from} 〜 {filters.through}（JST）・{labels[filters.dimension]}別</Typography>
     <Box sx={{display:'grid',gap:1,my:1.5,gridTemplateColumns:{xs:'minmax(0,1fr)',sm:'repeat(2,minmax(0,1fr))'}}}>
       {reports.map((report,i)=><Side key={i} item={items[i]!} name={sides[i]!} report={report} />)}
     </Box>
     <Typography variant="body2" color="text.secondary">
-      転送数は記録できた範囲の推定値です。「—」は未観測・集計外または未取得です。
+      0件を含め、記録できた範囲の推定値です。「—」は未観測・集計外または未取得です。
     </Typography>
     {differentDays && <Alert severity="warning" sx={{my:1}}>
       AとBで転送数を観測できた日が異なります。集計済みでも観測値のない日を0件としては扱いません。
@@ -155,6 +156,9 @@ export function Comparison({items,filters,checkAccess}:{
         {names.map(name=>row(display[name] ?? name,dimensions.map(values=>values.get(name))))}
       </tbody>}
     </Box>
+    {!!empty.length && <Typography variant="body2" sx={{mt:1}}>
+      {empty.join('・')}に表示できる{labels[filters.dimension]}別の内訳はありません。
+    </Typography>}
     {reports.some(({data})=>data?.dimension?.truncated) && <Typography variant="body2">
       リンクごとに上位200件までを表示しています。範囲外の値も「—」で示します。
     </Typography>}

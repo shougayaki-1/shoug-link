@@ -10,9 +10,10 @@ import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import { LinkPicker } from './LinkPicker.tsx';
 import { Comparison, type ComparisonSelection } from './Comparison.tsx';
-import { errorText, invalidPeriod, japanDate, labels, loadAnalytics,
+import { errorText, invalidPeriod, japanDate, labels, loadAnalytics, type CheckAccess,
   preceding, query, readFilters, type Filters } from './model.ts';
 import { Overview, Results, panel, controls } from './Results.tsx';
+import { useReportUrl } from './ReportUrl.tsx';
 
 function PeriodForm({current,apply}:{current:Filters;apply:(filters:Filters)=>void}) {
   const [draft,setDraft]=useState(current);
@@ -53,17 +54,17 @@ function PeriodForm({current,apply}:{current:Filters;apply:(filters:Filters)=>vo
   </Paper>;
 }
 
+type Loaded={data:AnalyticsReport;prior?:AnalyticsReport};
+
 function Report({id,filters,children}:{id?:string;filters:Filters;children:ReactNode}) {
-  const [result,setResult]=useState<{data:AnalyticsReport;prior?:AnalyticsReport}>();
+  const [result,setResult]=useState<Loaded>();
   const [error,setError]=useState('');
   const [attempt,setAttempt]=useState(0);
-  const [selection,setSelection]=useState<ComparisonSelection>();
   // A later denied or missing resource must also remove any already-visible
   // reports, identities and search results. Retrying starts with a fresh read.
   const checkAccess=useCallback((reason:unknown)=>{
     const status=(reason as {status?:number})?.status;
     if (status!==401 && status!==403 && status!==404) return false;
-    setSelection(undefined);
     setResult(undefined);
     setError(errorText(reason));
     return true;
@@ -86,17 +87,26 @@ function Report({id,filters,children}:{id?:string;filters:Filters;children:React
     </Box>
   </>;
   if (!result) return <Typography role="status">集計を読み込んでいます。</Typography>;
+  return <ReportContent result={result} filters={filters} checkAccess={checkAccess}>{children}</ReportContent>;
+}
+
+function ReportContent({result,filters,checkAccess,children}:{
+  result:Loaded;filters:Filters;checkAccess:CheckAccess;children:ReactNode;
+}) {
+  const [selection,setSelection]=useState<ComparisonSelection>();
+  const link=result.data.link;
+  const lookup=useReportUrl(link,checkAccess);
   return <>
-    <Overview {...result} checkAccess={checkAccess} />
-    <Box sx={{display:'grid',gap:2,gridTemplateColumns:{xs:'minmax(0,1fr)',md:id?'1fr':'minmax(0,3fr) minmax(0,2fr)'}}}>
+    <Overview {...result} lookup={lookup} />
+    <Box sx={{display:'grid',gap:2,gridTemplateColumns:{xs:'minmax(0,1fr)',md:link?'1fr':'minmax(0,3fr) minmax(0,2fr)'}}}>
       {children}
-      {!id && <LinkPicker filters={filters} selection={selection} change={setSelection} checkAccess={checkAccess} />}
+      {!link && <LinkPicker filters={filters} selection={selection} change={setSelection} checkAccess={checkAccess} />}
     </Box>
     {selection?.active && <>
       <Comparison items={selection.items} filters={filters} checkAccess={checkAccess} />
       <Typography component="h2" variant="h5">すべてのリンクの分析</Typography>
     </>}
-    <Results {...result} comparing={!!selection?.active} />
+    <Results {...result} comparing={!!selection?.active} lookup={lookup} />
   </>;
 }
 

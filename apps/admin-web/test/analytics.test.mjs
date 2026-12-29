@@ -19,6 +19,20 @@ test('Japan date boundaries, leap year comparison, retention and URL filters',()
   assert.deepEqual(readFilters(query(filters)),filters);
 });
 
+test('a zero recorded during partial coverage survives, but never fills an unobserved day',()=>{
+  const recorded={date:'2026-01-07',status:'partial',sampled:false,clicks:7,botClicks:0,uniqueEstimate:null};
+  const empty={...recorded,date:'2026-01-08',status:'complete',clicks:0};
+  const absent={...empty,clicks:null,botClicks:null,sampled:true};
+  assert.deepEqual(summarize([recorded,empty]),{clicks:7,botClicks:0,sampled:0,incomplete:1});
+  assert.equal(series([recorded],'day')[0].botClicks,0);
+  assert.equal(series([recorded,empty],'week')[0].botClicks,0);
+  for (const status of ['complete','partial','missing','unrecorded']) {
+    const partial=summarize([recorded,{...absent,status}]);
+    assert.equal(partial.clicks,7);
+    assert.equal(partial.botClicks,null);
+  }
+});
+
 test('rollups preserve unknown totals and quality, weeks start Monday and use only displayed dates',()=>{
   const day=(date,clicks,status='complete',sampled=false)=>({date,clicks,botClicks:clicks===null?null:0,
     status,sampled,uniqueEstimate:null});

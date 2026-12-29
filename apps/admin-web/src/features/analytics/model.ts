@@ -151,13 +151,14 @@ export function errorText(error:unknown) {
   }
 }
 
-// A known zero on a single day cannot turn a gap elsewhere into a zero total.
+// A partial day can have an observed zero (for example, no bot among the
+// recorded redirects). A gap elsewhere still prevents a zero period total.
 export function summarize(rows:Row[]) {
   const sampled=rows.some(row=>row.sampled!==null) ? rows.filter(row=>row.sampled===true).length : null;
   const incomplete=rows.filter(row=>row.status!=='complete').length;
   const sum=(field:'clicks'|'botClicks')=>{
     const total=rows.reduce((n,r)=>n+(r[field] ?? 0),0);
-    return total===0 && rows.some(r=>r[field]===null || r.status!=='complete') ? null : total;
+    return total===0 && rows.some(r=>r[field]===null || r.status==='missing' || r.status==='unrecorded') ? null : total;
   };
   return {sampled,incomplete,clicks:sum('clicks'),botClicks:sum('botClicks')};
 }

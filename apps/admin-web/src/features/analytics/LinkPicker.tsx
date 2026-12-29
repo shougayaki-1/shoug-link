@@ -8,7 +8,7 @@ import Typography from '@mui/material/Typography';
 import { listError } from '../links/list/model.ts';
 import { Choices, LinkLabel, type ChooseLinks } from './Comparison.tsx';
 import { controls, panel } from './Results.tsx';
-import { ReportUrl } from './ReportUrl.tsx';
+import { RankedUrl } from './ReportUrl.tsx';
 import { errorText, loadRanking, query, SearchChanged, searchLinks, type CheckAccess, type Filters, type SearchPage } from './model.ts';
 
 type Action='search'|'next'|'top';
@@ -32,7 +32,7 @@ function Ranking({ranking,filters,checkAccess}:Props & {ranking:AnalyticsTopLink
           <Box component="span" sx={{color:'text.secondary'}}>{index+1}位</Box>
           <bdi dir="ltr">/{link.slug}</bdi> 推定 {link.clicks.toLocaleString('ja-JP')}件
         </Button>
-        <ReportUrl link={link} rank={index+1} checkAccess={checkAccess} />
+        <RankedUrl link={link} rank={index+1} checkAccess={checkAccess} />
       </Box>)}
     </Box>
   </>;
