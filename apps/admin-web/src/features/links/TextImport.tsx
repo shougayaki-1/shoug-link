@@ -14,8 +14,8 @@ import { canRetryCreate, parseShortUrl, type CreateLink } from './quick-create/m
 
 const eligible = (row:Row) => row.state === 'ready' || row.state === 'retry';
 
-export function TextImport({ open, close, createLink, listLinks, generation, writeClipboard, onChange }: {
-  open: boolean; close: () => void; createLink: CreateLink; listLinks?: ListLinks;
+export function TextImport({ open, close, creating, createLink, listLinks, generation, writeClipboard, onChange }: {
+  open: boolean; close: () => void; creating: boolean; createLink: CreateLink; listLinks?: ListLinks;
   generation: number; writeClipboard?: (text:string) => Promise<void>; onChange: () => void;
 }) {
   const [draft, setDraft] = useState(emptyDraft);
@@ -58,7 +58,7 @@ export function TextImport({ open, close, createLink, listLinks, generation, wri
     setStopping(true);
   }
   async function submit(queue: Row[]) {
-    if (running.current || started==='expired' || !queue.some(eligible)) return;
+    if (creating || running.current || started==='expired' || !queue.some(eligible)) return;
     if (!navigator.onLine) return setNotice('接続を確認してから再試行してください。');
     const firstAttempt = started ?? { epoch:Date.now(), elapsed:performance.now() };
     const next = [...queue];
@@ -134,7 +134,7 @@ export function TextImport({ open, close, createLink, listLinks, generation, wri
         if (next.text !== draft.text || next.format !== draft.format) setPrior(undefined);
         setDraft(next);
       }} review={setRows} />
-        : started === undefined ? <ImportSelection rows={rows} open={open} listLinks={listLinks} generation={generation}
+        : started === undefined ? <ImportSelection rows={rows} open={open} creating={creating} listLinks={listLinks} generation={generation}
           prior={prior} back={reset} submit={submit} denied={() => { close(); onChange(); }} />
         : <>
           <Typography role="status" variant="subtitle1">
@@ -146,7 +146,8 @@ export function TextImport({ open, close, createLink, listLinks, generation, wri
           {busy ? <Button variant="outlined" disabled={stopping} onClick={closeOrStop}>
             {stopping ? '現在の行を確認して中断します…' : 'この1件の後で中断'}
           </Button> : <>
-            {!!remaining && started!=='expired' && <Button variant="contained" onClick={() => submit(rows)}>
+            {!!remaining && started!=='expired' && creating && <Typography role="status">単体の短縮が終わると再開できます。</Typography>}
+            {!!remaining && started!=='expired' && <Button variant="contained" disabled={creating} onClick={() => submit(rows)}>
               {retry ? '残りを再試行' : '未送信の'+remaining+'件を登録'}
             </Button>}
             {open && <CreatedUrls rows={rows} writeClipboard={writeClipboard} />}

@@ -24,7 +24,15 @@ const WebhooksPage = import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.m
 
 type Props = { listLinks?: ListLinks; createLink?: CreateLink; writeClipboard?: (text: string) => Promise<void> };
 
-function Links({ createLink, listLinks, writeClipboard }: Props) {
+function Links({ createLink: issue, listLinks, writeClipboard }: Props) {
+  // While a quick creation is unresolved, a list scan can still miss it.
+  // The import editor remains available but cannot check or send yet.
+  const [creating, setCreating] = useState(false);
+  const createLink: CreateLink | undefined = issue && (async input => {
+    setCreating(true);
+    try { return await issue(input); }
+    finally { setCreating(false); }
+  });
   const [review, setReview] = useState(needsCreateReview);
   const [generation, setGeneration] = useState(0);
   const [importing, setImporting] = useState<boolean>();
@@ -47,8 +55,8 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
       <Header importLinks={importLinks} />
       <Container component="main" maxWidth="md" className="sl-standalone"><h1>リンクを短縮</h1>{create}</Container>
     </>}
-    {createLink && !review && importing !== undefined && <TextImport open={importing} close={() => setImporting(false)}
-      createLink={createLink} listLinks={listLinks} generation={generation} writeClipboard={writeClipboard} onChange={refresh} />}
+    {issue && !review && importing !== undefined && <TextImport open={importing} close={() => setImporting(false)}
+      creating={creating} createLink={issue} listLinks={listLinks} generation={generation} writeClipboard={writeClipboard} onChange={refresh} />}
   </>;
 }
 

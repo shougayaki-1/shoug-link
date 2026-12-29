@@ -95,6 +95,7 @@ async function workspace(t,width,query='') {
     } else if ([401,403].includes(state.failure)) return route.fulfill({status:state.failure});
     const end = Math.min(offset+size,202);
     const items = Array.from({length:end-offset},(_,n)=>row(n+1+offset));
+    if (offset===0 && state.latest) items[0] = state.latest;
     return route.fulfill({json:{items,nextCursor:end===202 ? null : String(end)}});
   });
   await page.goto(origin+'/'+query);
@@ -175,6 +176,48 @@ async function review(page,text,format='text',names=false) {
   await dialog.getByText('登録する行を選択').waitFor();
   return dialog;
 }
+
+test('a pending single creation keeps import editable but defers checking and writing until the receipt', async t => {
+  const {page,scans,state} = await workspace(t,320);
+  const destinationUrl = 'https://example.test/in-progress?part=3#slide';
+  const release = Promise.withResolvers();
+  state.create = async n => {
+    if (n === 1) {
+      await release.promise;
+      const id = '019c187b-0000-7000-8000-000000000001';
+      state.latest = { ...row(1), destinationUrl, id, etag:'"sl-'+id+'-v1"', status:'active',
+        shortUrl:'https://s.example.test/abc001', slug:'abc001' };
+    }
+    return { n };
+  };
+  const create = page.getByRole('region', { name:'リンクを短縮' });
+  await create.getByLabel('リンク先URL').fill(destinationUrl);
+  const done = page.waitForResponse(r => r.url()===origin+'/internal/api/links' && r.request().method()==='POST');
+  let dialog;
+  try {
+    await button(create,'短縮する').click();
+    dialog = await review(page,destinationUrl+'\nhttps://example.test/new');
+    await dialog.getByText(/単体の短縮が終わると照合・登録できます/).waitFor();
+    assert.ok(await button(dialog,'登録済みの転送先を確認').isDisabled());
+    assert.ok(await button(dialog,'2件を公開登録').isDisabled());
+    const second = dialog.getByRole('checkbox',{name:'2行目を登録'});
+    await second.uncheck();
+    assert.ok(await button(dialog,'1件を公開登録').isDisabled());
+    assert.deepEqual(scans, []);
+    assert.equal(state.calls.length,1);
+  } finally {
+    release.resolve();
+    await done;
+  }
+  await button(dialog,'登録済みの転送先を確認').click();
+  await dialog.getByText('1行目・登録済みのため除外').waitFor();
+  await dialog.getByText('公開設定 1件・停止中 0件').waitFor();
+  assert.ok(await button(dialog,'0件を公開登録').isDisabled());
+  await dialog.getByRole('checkbox',{name:'2行目を登録'}).check();
+  await button(dialog,'1件を公開登録').click();
+  await dialog.getByText(/処理が完了しました/).waitFor();
+  assert.deepEqual(state.calls.map(call=>call.body.destinationUrl),[destinationUrl,'https://example.test/new']);
+});
 
 for (const width of [1280,320]) test('choose rows, exclude matches, then copy only the created URLs at '+width, async t => {
   const {page,state,scans} = await workspace(t,width,'?status=paused&q=sample');

@@ -9,8 +9,8 @@ import { matchDestinations, selectRows, type Matches } from './matches.ts';
 import type { Row } from './model.ts';
 
 export type PriorSelection = { skippedLines: Set<number>; requested: boolean };
-export function ImportSelection({ rows, open, generation, listLinks, prior, back, submit, denied }: {
-  rows: Row[]; open: boolean; generation: number; listLinks?: ListLinks;
+export function ImportSelection({ rows, open, creating, generation, listLinks, prior, back, submit, denied }: {
+  rows: Row[]; open: boolean; creating: boolean; generation: number; listLinks?: ListLinks;
   prior?: PriorSelection; back: (choices:PriorSelection) => void; submit: (rows:Row[]) => void; denied: () => void;
 }) {
   const [excluded, setExcluded] = useState(() => new Set(rows.filter(
@@ -20,7 +20,7 @@ export function ImportSelection({ rows, open, generation, listLinks, prior, back
   const { state, start, cancel } = useLinkScan<Matches>();
   // The dialog stays mounted across dismissals to retain the input. A previous
   // list reading is no longer valid after a dismissal or a local create.
-  useEffect(() => { cancel(); }, [open, generation, listLinks, cancel]);
+  useEffect(() => { cancel(); }, [open, creating, generation, listLinks, cancel]);
   const reading = state.phase === 'reading';
   const matches = state.phase === 'complete' ? state.result : undefined;
   // A stale, cancelled or failed re-check must not silently reselect a row
@@ -41,7 +41,7 @@ export function ImportSelection({ rows, open, generation, listLinks, prior, back
     setExcluded(next);
   }
   function readAll() {
-    if (!listLinks) return;
+    if (creating || !listLinks) return;
     setRequested(true);
     void start((signal, progress) => matchDestinations(listLinks,rows,signal,progress),denied);
   }
@@ -60,7 +60,7 @@ export function ImportSelection({ rows, open, generation, listLinks, prior, back
         {requested && state.phase==='idle' && <Typography role="status">照合が必要です。もう一度確認してください。</Typography>}
         {matches && <Typography role="status" variant="body2">照合完了・登録済みの{matches.size}件を除外しました。</Typography>}
         <Stack direction={{ xs:'column', sm:'row' }} sx={{ gap:0.5 }}>
-          <Button variant="outlined" sx={{ flexGrow:1 }} onClick={reading ? cancel : readAll}>
+          <Button variant="outlined" sx={{ flexGrow:1 }} disabled={creating} onClick={reading ? cancel : readAll}>
             {reading ? '確認を中止' : requested ? '登録済みの転送先を再確認' : '登録済みの転送先を確認'}
           </Button>
           {requested && !reading && <Button onClick={() => {
@@ -73,14 +73,15 @@ export function ImportSelection({ rows, open, generation, listLinks, prior, back
     </Stack>
     <Stack spacing={1} sx={{ borderTop:1, borderColor:'divider', pt:1.25, flexShrink:0 }}>
       <Typography variant="body2" role="status">
-        {locked ? '照合が終わるまで登録できません。' : rows.length+'件中'+(rows.length-count)+'件を除外'}
-        {!requested && candidates > 0 && '・登録済み未確認'}
+        {creating ? '単体の短縮が終わると照合・登録できます。' :
+          locked ? '照合が終わるまで登録できません。' : rows.length+'件中'+(rows.length-count)+'件を除外'}
+        {!creating && !requested && candidates > 0 && '・登録済み未確認'}
       </Typography>
       <Stack direction="row" sx={{ flexWrap:'wrap',justifyContent:'space-between',gap:1 }}>
         <Button onClick={() => back({ requested, skippedLines:new Set(selected.filter(
           row => row.state==='skipped' || row.state==='existing',
         ).map(row => row.line)) })}>入力に戻る</Button>
-        {candidates > 0 && <Button variant="contained" disabled={!count || locked}
+        {candidates > 0 && <Button variant="contained" disabled={creating || !count || locked}
           onClick={() => submit(selected)}>{fromExport && '保護なしで'}{count}件を公開登録</Button>}
       </Stack>
     </Stack>
