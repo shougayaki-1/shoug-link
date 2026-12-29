@@ -144,6 +144,34 @@ for (const width of [1280,320]) test('export from page two preserves filters and
   assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
 });
 
+test('an invalid or composing search cannot export a previous set of matches', async t => {
+  const {page,dialog,scans,state,downloads} = await workspace(t,320,'?q=before');
+  const input = page.getByRole('searchbox');
+  const save = button(page,'エクスポート');
+  assert.ok(await save.isEnabled());
+  await input.fill('あ'.repeat(257));
+  await page.getByText(/256文字以内/).waitFor();
+  assert.ok(await save.isDisabled());
+  await input.dispatchEvent('compositionstart');
+  await input.fill('before');
+  assert.ok(await save.isDisabled());
+  await input.fill('確定後');
+  assert.ok(await save.isDisabled());
+  await save.evaluate(el=>el.click());
+  assert.equal(await dialog.count(),0);
+  assert.deepEqual(scans,[]);
+  assert.deepEqual(downloads,[]);
+  assert.deepEqual(state.pages.map(query=>query.q),['before']);
+  await input.dispatchEvent('compositionend');
+  const sent = page.waitForRequest(r => new URL(r.url()).searchParams.get('q')==='確定後');
+  await input.press('Enter');
+  await sent;
+  await save.click();
+  await button(dialog,'全ページを取得').click();
+  await dialog.getByText('条件に合う全ページを保存（202件）').waitFor();
+  assert.deepEqual(scans.map(query=>query.q),['確定後','確定後']);
+});
+
 test('a cancelled, failed, or denied scan cannot expose a previous or partial full export', async t => {
   const {page,dialog,state,downloads} = await workspace(t,320);
   await button(page,'エクスポート').click();
@@ -306,8 +334,15 @@ test('cancel or lose a recheck without publishing or silently reselecting a know
   assert.deepEqual(state.calls,[]);
 });
 
-for (const action of ['この1件の後で中断','閉じる','Escape']) test('stop after one pending write and resume only unsent rows via '+action,async t=>{
+for (const action of ['この1件の後で中断','閉じる','Escape','Back']) test('stop after one pending write and resume only unsent rows via '+action,async t=>{
   const {page,state} = await workspace(t,320);
+  if (action==='Back') {
+    const input=page.getByRole('searchbox');
+    await input.fill('資料');
+    await input.press('Enter');
+    await page.waitForURL(url=>url.searchParams.get('q')==='資料');
+    await page.getByRole('listitem').first().waitFor();
+  }
   const dialog = await review(page,'https://one.test/\nhttps://two.test/\nhttps://three.test/');
   const sent = page.waitForRequest(request => request.method()==='POST');
   state.hold = Promise.withResolvers();
@@ -320,6 +355,7 @@ for (const action of ['この1件の後で中断','閉じる','Escape']) test('s
   await button(dialog,'3件を公開登録').click();
   await sent;
   if (action==='Escape') await page.keyboard.press('Escape');
+  else if (action==='Back') await page.goBack();
   else await button(dialog,action).click();
   await dialog.getByText(/現在の行を確認して中断/).waitFor();
   assert.deepEqual(await page.evaluate(()=>({...sessionStorage})),{'shoug-link-review-import':'1'});
@@ -335,6 +371,7 @@ for (const action of ['この1件の後で中断','閉じる','Escape']) test('s
   await discard;
   assert.match(prompt,/未送信の2件/);
   await button(dialog,'閉じる').click();
+  if (action==='Back') assert.equal(await page.getByRole('searchbox').inputValue(),'');
   await startImport(page);
   await button(dialog,'未送信の2件を登録').click();
   await dialog.getByText(/処理が完了しました/).waitFor();

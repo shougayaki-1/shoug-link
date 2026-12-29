@@ -27,13 +27,7 @@ type Props = ManagementProps & {
 };
 
 export function LinkList({ generation, listLinks, writeClipboard, create, importLinks, pageRefresh, onLinkChange }: Props) {
-  const list = useLinkPage(listLinks, generation);
-  const lastRefresh = useRef(pageRefresh);
-  useLayoutEffect(() => {
-    if (lastRefresh.current === pageRefresh) return;
-    lastRefresh.current = pageRefresh;
-    list.reload();
-  }, [pageRefresh, list.reload]);
+  const list = useLinkPage(listLinks, generation, pageRefresh);
   const { filters, cursors, page, loading } = list;
   const [selection, select] = useState<string[] | null>(null);
   const [batch, setBatch] = useState<ListItem[]>();
@@ -49,6 +43,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const folders = wide || !!filters.folderId || panel === 'folders' || picker;
   const catalog = useClassificationChoices(import.meta.env.VITE_WEB_API_ENABLED === 'true' && folders, picker);
   const search = useRef<SearchDraft>(null);
+  const [editingSearch, setEditingSearch] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const height = useRef(0);
@@ -193,7 +188,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const scope = viewName(filters, catalog);
   return <div className={'sl-shell' + (current ? ' has-detail' : '')}>
     <Header inert={detail.modal} importLinks={importLinks}>
-      <Search ref={search} value={filters.q ?? ''} search={(value, replace, cancel) =>
+      <Search ref={search} suspended={detail.modal || panel === 'export' || !!batch} value={filters.q ?? ''} onEditing={setEditingSearch} search={(value, replace, cancel) =>
         apply({ ...filters, q: value || undefined }, replace, cancel)} />
     </Header>
     <Navigation inert={detail.modal} filters={filters} catalog={catalog} change={apply}
@@ -203,7 +198,8 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
         <h1 ref={heading} tabIndex={-1} title={scope}>{scope}</h1>
         {!!page?.items.length && <>
           {!selection && <IconButton icon="select" label="複数選択" onClick={() => select([])} />}
-          <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" onClick={() => setPanel('export')} />
+          <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" disabled={editingSearch}
+            onClick={() => setPanel('export')} />
         </>}
       </div>
       {create}

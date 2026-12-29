@@ -67,6 +67,13 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
     stop.current = true;
     setStopping(true);
   }
+  // Back may navigate to an earlier filter in this document. Treat it like
+  // Escape so that leaving the current view cannot silently send later rows.
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener('popstate', closeOrStop);
+    return () => window.removeEventListener('popstate', closeOrStop);
+  }, [open, close]);
   function checked(matches: Matches) {
     // Exclude newly registered unsent destinations only. Keep the exact
     // payload, key and status of an ambiguous write until its own receipt.
