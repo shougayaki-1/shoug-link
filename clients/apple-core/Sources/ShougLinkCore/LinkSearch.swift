@@ -20,6 +20,33 @@ public struct LinkSearch: Sendable {
         self.favorites = favorites
     }
 
+    public enum ShortcutFailure: Error, LocalizedError, CustomLocalizedStringResourceConvertible, Equatable {
+        case invalidAddress, moreCandidates
+
+        public var localizedStringResource: LocalizedStringResource {
+            switch self {
+            case .invalidAddress:
+                "主URLの完全一致には、ドメインとスラッグだけのHTTPSの短縮URLを入力してください。"
+            case .moreCandidates:
+                "候補がまだあります。Shoug Link本体の「検索」で同じ主URLと絞り込みを指定し、「続きを検索」を押してください。"
+            }
+        }
+
+        public var errorDescription: String? { String(localized: localizedStringResource) }
+    }
+
+    /// A shortcut has no interactive continuation. Never substitute a text
+    /// result for an explicit URL lookup, or report a partial scan as no match.
+    public static func shortcutResults(query: String?, favorites: Bool = false, matchShortURL: Bool = false,
+                                       using client: LinkClient) async throws -> [ShortLink] {
+        let text = query ?? ""
+        let search = Self(query: text, favorites: favorites, matchShortURL: matchShortURL)
+        if matchShortURL && (text != text.trimmed || search.target == nil) { throw ShortcutFailure.invalidAddress }
+        let page = try await search.load(using: client)
+        if matchShortURL && page.next != nil { throw ShortcutFailure.moreCandidates }
+        return page.links
+    }
+
     public func load(using client: LinkClient) async throws -> (links: [ShortLink], next: LinkSearch?) {
         // Only advance on success. A failed request can safely retry this same continuation.
         var more = self

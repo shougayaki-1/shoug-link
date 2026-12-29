@@ -549,6 +549,63 @@ private func periodInList(_ settings: String) async throws -> PublicationPeriod 
     #expect(await fixture.requests.count == 2)
 }
 
+@Test func shortcutUsesTextUnlessAnExactPrimaryURLWasRequested() async throws {
+    let address = "https://source.test/article"
+    let other = listBody.replacingOccurrences(of: "https://site.test/path?private", with: address)
+    let fixture = Fixture { request in
+        let fields = URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let query = fields.first { $0.name == "q" }?.value
+        if query == "article" {
+            #expect(fields.contains(URLQueryItem(name: "favorite", value: "true")))
+            return json(#"{"items":[\#(other)],"nextCursor":null}"#)
+        }
+        #expect(!fields.contains { $0.name == "favorite" })
+        if query == nil { return json(#"{"items":[],"nextCursor":null}"#) }
+        #expect(query == address)
+        return json(#"{"items":[\#(other)],"nextCursor":"more"}"#)
+    }
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app, store: Memory(credential()), transport: fixture)
+    let recent = try await LinkSearch.shortcutResults(query: nil, using: client)
+    #expect(recent.isEmpty)
+    let text = try await LinkSearch.shortcutResults(query: address, using: client)
+    #expect(text.map(\.id) == [id])
+    let exact = try await LinkSearch.shortcutResults(query: address, favorites: true, matchShortURL: true, using: client)
+    #expect(exact.isEmpty)
+    for query in [nil, "", "article", "http://source.test/article", address + "/", address + "?q=private",
+                  address + "#part", address + "/other", " " + address, address + "\n"] {
+        await #expect(throws: LinkSearch.ShortcutFailure.invalidAddress) {
+            try await LinkSearch.shortcutResults(query: query, matchShortURL: true, using: client)
+        }
+    }
+    #expect(await fixture.requests.count == 3)
+}
+
+@Test func shortcutDistinguishesAMatchAtSixtyFromAnUnfinishedSearch() async throws {
+    let fixture = Fixture { request in
+        let fields = URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(fields.contains(URLQueryItem(name: "limit", value: "20")))
+        #expect(fields.contains(URLQueryItem(name: "favorite", value: "true")))
+        #expect(fields.contains(URLQueryItem(name: "q", value: "demo01")))
+        let offset = try #require(Int(fields.first { $0.name == "cursor" }?.value ?? "0"))
+        let rows = (1...20).map { index in
+            listBody.replacingOccurrences(of: "short.test", with: "\(offset + index).example.test")
+                .replacingOccurrences(of: id, with: String(format: "01940000-0000-7000-8000-%012d", offset + index))
+        }.joined(separator: ",")
+        return json(#"{"items":[\#(rows)],"nextCursor":"\#(offset + 20)"}"#)
+    }
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app, store: Memory(credential()), transport: fixture)
+    let found = try await LinkSearch.shortcutResults(query: "HTTPS://60.EXAMPLE.TEST/DEMO01",
+                                                     favorites: true, matchShortURL: true, using: client)
+    #expect(found.map(\.shortURL.absoluteString) == ["https://60.example.test/demo01"])
+    #expect(await fixture.requests.count == 3)
+    await #expect(throws: LinkSearch.ShortcutFailure.moreCandidates) {
+        try await LinkSearch.shortcutResults(query: "https://61.example.test/demo01", favorites: true,
+                                             matchShortURL: true, using: client)
+    }
+    #expect(LinkSearch.ShortcutFailure.moreCandidates.localizedDescription.contains("続きを検索"))
+    #expect(await fixture.requests.count == 6)
+}
+
 @Test func repeatedCursorsAreDetectedAcrossAutomaticAndManualPages() async throws {
     for exact in [false, true] {
         let fixture = Fixture { request in

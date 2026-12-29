@@ -59,9 +59,12 @@ struct FindLinks: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     @Parameter(title: "検索語") var search: String?
     @Parameter(title: "お気に入りのみ", default: false) var favorites: Bool
+    @Parameter(title: "主URLの完全一致", default: false) var matchShortURL: Bool
+
     func perform() async throws -> some IntentResult & ReturnsValue<[SavedLink]> {
-        let page = try await AppServices.connected().list(query: search ?? "", favorites: favorites)
-        return .result(value: page.links.map(SavedLink.init))
+        let links = try await LinkSearch.shortcutResults(query: search, favorites: favorites,
+                                                         matchShortURL: matchShortURL, using: AppServices.connected())
+        return .result(value: links.map(SavedLink.init))
     }
 }
 
