@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, linkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, linkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const checker = fileURLToPath(new URL('../scripts/check-recovery.mjs', import.meta.url));
+const drill = fileURLToPath(new URL('../scripts/drill-recovery.mjs', import.meta.url));
 const root = new URL('../migrations/', import.meta.url);
 
 function fixture(t) {
@@ -36,7 +37,8 @@ function fixture(t) {
     const result = spawnSync(process.execPath, ['--no-warnings',checker,...args], {encoding:'utf8'});
     assert.equal(result.status,error ? 1 : 0);
     assert.equal(result.stderr,error ? error+'\n' : '');
-    assert.equal(result.stdout,error ? '' : 'Core snapshots match, including outbox rowids\n');
+    const success = args[0] === '--analytics' ? 'Analytics snapshots match\n' : 'Core snapshots match, including outbox rowids\n';
+    assert.equal(result.stdout,error ? '' : success);
   }
   return {paths,edit,run};
 }
@@ -50,6 +52,24 @@ test('offline comparison is read only and detects outbox renumbering beyond safe
   run('mismatch in outbox_events');
 });
 
+test('a standalone WAL-mode snapshot remains untouched and a live WAL is never ignored', t=>{
+  const {paths,edit,run} = fixture(t);
+  edit('PRAGMA journal_mode=WAL');
+  const restored = paths[1] + ' #復旧%.sqlite';
+  renameSync(paths[1], restored);
+  const args = [paths[0], restored];
+  const before = readdirSync(dirname(restored));
+  run(null, args);
+  assert.deepEqual(readdirSync(dirname(restored)), before);
+
+  const db = new DatabaseSync(restored);
+  try {
+    db.exec("UPDATE principals SET display_name='new-marker'");
+    run('expected standalone snapshots', args);
+  } finally { db.close(); }
+  run('mismatch in principals', args);
+});
+
 test('permissions, dangling references and missing triggers block recovery without exposing rows', t=>{
   const {edit,run} = fixture(t);
   edit("INSERT INTO principal_permissions VALUES('owner','links:create',1)");
@@ -60,12 +80,94 @@ test('permissions, dangling references and missing triggers block recovery witho
   run('schema mismatch');
 });
 
+test('the exact stored text matters even after an embedded NUL or invalid UTF-8', t=>{
+  const {paths,edit,run} = fixture(t);
+  const source = new DatabaseSync(paths[0]);
+  try {
+    for (const [first, second] of [['610062','610063'], ['6181','6182']]) {
+      source.exec(`UPDATE principals SET display_name=CAST(x'${first}' AS TEXT)`);
+      edit(`UPDATE principals SET display_name=CAST(x'${first}' AS TEXT)`);
+      run();
+      edit(`UPDATE principals SET display_name=CAST(x'${second}' AS TEXT)`);
+      run('mismatch in principals');
+    }
+  } finally { source.close(); }
+});
+
+test('an incident can affect tombstones, active grants and retained grants at once', t=>{
+  const {paths,edit,run} = fixture(t);
+  const initial = `
+    INSERT INTO domains VALUES('d','short.test','active',1,1,1,1);
+    INSERT INTO links(id,destination_url,title,status,redirect_status,is_favorite,query_policy,revision,created_at,updated_at)
+      VALUES('active','https://one.test/','a','active',302,0,'discard',1,1,1),
+            ('unlimited','https://two.test/','b','paused',302,0,'discard',1,1,1);
+    INSERT INTO public_urls VALUES
+      ('a','active','d','primary',1,1,1,NULL),
+      ('b','unlimited','d','second',1,1,1,NULL);
+    INSERT INTO link_usage_limits VALUES('active',1,0,1,1)`;
+  edit(initial);
+  const source = new DatabaseSync(paths[0]);
+  try {
+    source.exec(initial);
+    run();
+    source.exec(`
+      INSERT INTO public_urls VALUES('c','active','d','deleted-alias',0,0,2,3);
+      UPDATE link_usage_limits SET used_count=1;
+      UPDATE links SET retained_usage_count=4 WHERE id='unlimited'`);
+    run('mismatch in link_usage_limits, links, public_urls');
+  } finally { source.close(); }
+});
+
+test('Analytics snapshots require their own schema and preserve sampling and checkpoint state', t=>{
+  const {paths,run} = fixture(t);
+  const files = paths.map(path => path+'-analytics');
+  const migrations = new URL('../../analytics-db/migrations/', import.meta.url);
+  for (const file of files) {
+    const db = new DatabaseSync(file);
+    try {
+      for (const migration of readdirSync(migrations).filter(name => name.endsWith('.sql')).sort()) {
+        db.exec(readFileSync(new URL(migration,migrations),'utf8'));
+      }
+      db.exec(`
+        INSERT INTO analytics_rollup_runs VALUES('run',1,2,'partial',1,2);
+        INSERT INTO analytics_quality VALUES('2026-12-28','partial',1,2,'run');
+        INSERT INTO analytics_checkpoints VALUES('local',2)`);
+    } finally { db.close(); }
+  }
+  run('schema mismatch', files);
+  run('schema mismatch', ['--analytics',paths[0],files[1]]);
+  run(null, ['--analytics',...files]);
+  const restored = new DatabaseSync(files[1]);
+  try {
+    restored.exec(`UPDATE analytics_quality SET sampling_detected=NULL;
+      UPDATE analytics_checkpoints SET last_completed_at=1`);
+  } finally { restored.close(); }
+  run('mismatch in analytics_checkpoints, analytics_quality', ['--analytics',...files]);
+});
+
 test('a second name for the same file or missing snapshot is never accepted', t=>{
   const {paths,run} = fixture(t);
   const alias = paths[0]+'-alias';
   run('Core recovery comparison unavailable',[paths[0],alias]);
   linkSync(paths[0],alias);
   run('expected distinct files',[paths[0],alias]);
+});
+
+test('the encrypted drill restores only its synthetic pair and leaves no snapshots', t=>{
+  const dir = mkdtempSync(join(tmpdir(), 'drill-check-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const run = (...args) => spawnSync(process.execPath, ['--no-warnings',drill,...args], {
+    encoding:'utf8', cwd:dir, env:{ TMPDIR:dir, TEMP:dir, TMP:dir },
+  });
+  const invalid = run(join(dir,'private-marker'));
+  assert.equal(invalid.status, 1);
+  assert.equal(invalid.stderr, 'Synthetic drill takes no arguments\n');
+  assert.equal(invalid.stdout, '');
+  const success = run();
+  assert.equal(success.status, 0, success.stderr);
+  assert.match(success.stdout, /^Synthetic Core \(10000 links\) and Analytics restored\./);
+  assert.equal(success.stderr, '');
+  assert.deepEqual(readdirSync(dir), []);
 });
 
 test('only known D1 metadata layouts are excluded, never triggers or unknown tables', t=>{

@@ -1,0 +1,72 @@
+# #21 合成データの隔離復旧訓練
+
+2026-12-29、macOS arm64、Node.js 24.12.0、内蔵 SQLite 3.50.4、pnpm 10.34.10。
+Core 0001〜0016、Analytics 0001 を別々に適用した。
+実データ、環境の資格情報、ネットワーク、既存 DB は使わない。
+
+```sh
+node packages/core-db/scripts/drill-recovery.mjs
+node --test packages/core-db/test/recovery.test.mjs
+```
+
+訓練コマンドは引数を拒否する。通常終了時と例外時に専用の一時ディレクトリを片付ける。
+終了値0は、以下の復元と異常検出の両方に成功したことを示す。
+
+## 観測した結果
+
+1. 合成リンク1万件、削除済みの別名、利用制限、間隔を空けた Outbox の行番号、集計品質が一部欠測の Analytics を用意した。
+   両方とも WAL にデータが残った状態から [SQLite Backup API](https://www.sqlite.org/backup.html) を
+   [Node.js の backup](https://nodejs.org/download/release/v24.12.0/docs/api/sqlite.html) で呼び、単独で開ける複製を取得した。
+2. 実行ごとに [Web Crypto](https://nodejs.org/download/release/v24.12.0/docs/api/webcrypto.html) で取り出し不可の一時鍵を生成した。
+   AES-256-GCM で DB ごとに別の初期化ベクトルを使い、DB の種別と共通のマニフェストを認証対象にした。
+   マニフェストには世代、取得時刻、各 DB の最終移行名、バイト数、SHA-256 を記録し、鍵はファイルに書き込まなかった。
+3. 別の鍵、暗号文の変更、Analytics を Core として開く操作、マニフェストの変更、指定と異なる世代を拒否した。
+   両方の復号、世代・サイズ・チェックサムの確認後にだけ隔離先に書き出した。
+   [照合コマンド](../../packages/core-db/README.md)と同じ処理で、各複製が対応する取得元と一致した。
+4. 復元後も削除済みの別名の再予約は失敗し、使い切った1回制限の条件付き更新は0件だった。
+   同じ時刻の Outbox で行番号5の後には1件残った。取得後の変更を合成した別時点との照合では、
+   `public_urls`、`link_usage_limits`、`links` の3表すべてで差異を検出した。
+5. 独立した一時領域を使うテストで終了後の残存ファイルは0件だった。
+   コマンドを5回実行し、プロセス起動と合成データ生成を含む経過時間は0.22〜0.23秒だった。
+
+## 照合時の修正
+
+実行環境の Node.js では SQLite の TEXT を直接読むと、埋め込み NUL より後の違いを見落とした。
+不正な UTF-8 も同じ置換文字に変わり得る。[SQLite の NUL の扱い](https://www.sqlite.org/nulinstr.html)を踏まえ、
+TEXT だけを [hex()](https://www.sqlite.org/lang_corefunc.html#hex) で比較し、整数は BigInt で精度を維持した。
+回帰テストで両方の文字列差、2の53乗を超える Outbox 行番号の差を検出した。
+
+また、読取専用で開いても WAL モードの複製の隣に補助ファイルが生成された。
+[WAL と読み取り専用 DB](https://www.sqlite.org/wal.html#read_only_databases) と
+[immutable の制約](https://sqlite.org/uri.html)を踏まえ、停止済みで単独の複製に限り、
+補助ファイルの有無、ファイル識別子、サイズ、更新時刻などを照合前後で確認する。
+試験では補助ファイルを作らず、書き込みが WAL に残る複製は照合を拒否した。
+最初から WAL を切り離された複製の完全性や、停止時点までの証跡の網羅性は、ファイル単体からは判定できない。
+
+## 保存世代の点検
+
+[運用手順](../operations/recovery.md)の `check-backup-coverage.mjs` に合成台帳を標準入力で渡し、条件充足は終了値0、
+空の台帳や外部複製未確認は1、不正な入力は2になった。次の試験で24時間ちょうどと1ミリ秒超過、
+年をまたぐ月曜始まりの週、うるう日、同日複数回取得、鍵と外部複製の未確認、重複や未来の時刻を検査した。
+
+```sh
+node --test packages/core-db/test/backup-coverage.test.mjs
+```
+
+## D1 使用量の点検
+
+[RB-004](../operations/recovery.md) の合成例は終了値1。日次読取は警告、日次書込は P1、総容量は警告未満、
+Core と Analytics の容量はそれぞれ P2 で、DB ごとに異なる確認候補が表示された。
+次の試験では60・75・80・85・90・95・100%の直前と境界、上限超過、欠測、無効な入力を確認した。
+使用量の取得や稼働中の処理の特定は入力者が行う。実環境の枠、外部通知や自動制御は検証対象に含めていない。
+
+```sh
+node --test packages/core-db/test/d1-usage.test.mjs
+```
+
+## 未検証の範囲
+
+この訓練は各 SQLite データベースを順番に取得する。実際の D1 で同じ時点を保証する仕組み、
+SQL エクスポートからの行番号再現、独立した最新の予約・消費証跡、継続的な鍵保管と交代、
+外部保管と通知、実際の障害時の RPO・RTO の確認は残る。
+実運用の鍵、バックアップ形式、保存先、復元・再開の承認は別に必要となる。

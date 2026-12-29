@@ -33,6 +33,13 @@ pnpm build:evidence
 See the [PR inventory and acceptance record](docs/verification/integrated-prs.md)
 for dependencies, test scope, rollout constraints and pending owner decisions.
 
+## Recovery and capacity
+
+Run `node packages/core-db/scripts/drill-recovery.mjs` for a self-contained
+recovery rehearsal with synthetic Core and Analytics data. See the
+[operations guide](docs/operations/recovery.md) for daily backup checks,
+D1 usage warnings and the steps for investigating data loss.
+
 Design baseline: `docs/MASTER_SPEC.md`, `docs/ADR_INDEX.md`, `docs/IMPLEMENTATION_PLAN.md`. Follow `AGENTS.md`. Start with SL-001–003; no production deployment until release gates are verified.
 
 License: MIT.
