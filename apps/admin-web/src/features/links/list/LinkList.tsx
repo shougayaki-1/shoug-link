@@ -263,7 +263,13 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       </div>
     </Panel>}
     {panel === 'export' && page && <Panel title="エクスポート" close={closePanel}>
-      <PageExport items={chosen.length ? chosen : page.items} selected={!!chosen.length} />
+      <PageExport key={chosen.length ? 'selection' : 'page'} items={chosen.length ? chosen : page.items}
+        selected={!!chosen.length} multiple={!!page.nextCursor || cursors.length>0} filters={filters}
+        listLinks={listLinks} denied={() => {
+          closePanel();
+          list.reload();
+          feedback.notify('エクスポートを中止しました。ログイン状態と権限を確認してください。');
+        }} />
     </Panel>}
     {star.failure && starTarget && <Panel title="お気に入り" close={reloadFavorite}>
       <p role="alert">{star.failure.message}</p>

@@ -21,7 +21,7 @@ test('page exports round-trip destinations without turning restricted links into
   const items = [item, { ...item, status: 'paused' }, { ...item, status: 'deleted' },
     { ...item, startsAt: '2027-01-01T00:00:00.000Z' }, { ...item, expiresAt: '2027-01-02T00:00:00.000Z' }, item];
   for (const format of ['csv', 'json']) {
-    const rows = preview(serializePageExport(items, format, true).text, format);
+    const rows = preview(serializePageExport(items, format, 'selection').text, format);
     assert.deepEqual(rows.map(row => row.state), ['ready', 'invalid', 'invalid', 'invalid', 'invalid', 'duplicate']);
     assert.equal(rows[0].url, item.destinationUrl);
     assert.equal(rows[1].line, format === 'csv' ? 4 : 2);
