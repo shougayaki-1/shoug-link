@@ -14,7 +14,7 @@ struct ComposeView: View {
     var body: some View {
         Form {
             if let result = form.result {
-                ResultSections(item: result, sharing: sharing, copy: copy)
+                ResultSections(item: result, sharing: sharing, copy: copy, name: .sent(form.sentTitle))
                 if !sharing && !form.hasDraft {
                     Section {
                         Button("別のURLを短縮") { form.another() }.accessibilityIdentifier("another")
@@ -185,9 +185,12 @@ struct ResultSections: View {
         let image: UIImage
     }
 
+    enum Name { case saved, sent(String?) }
+
     let item: ShortLink
     let sharing: Bool
     let copy: (URL) -> Void
+    var name = Name.saved
     @State private var copied = false
     @State private var code: Code?
     @State private var generating = false
@@ -211,17 +214,25 @@ struct ResultSections: View {
                 qrButton
             }
             if !error.isEmpty { Text(error) }
+            if case let .sent(title?) = name {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("送信した名前").font(.subheadline).foregroundStyle(.secondary)
+                    fullName(title)
+                }
+            }
             if !sharing {
                 ShareLink(item: item.shortURL) { Label("共有", systemImage: "square.and.arrow.up") }
                 Link("管理画面を開く", destination: PublicClient.origin)
             }
         }
-        if !item.title.isEmpty {
-            Section("名前") {
-                Text(verbatim: item.title).fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled).accessibilityIdentifier("fullName")
-            }
+        if case .saved = name, !item.title.isEmpty {
+            Section("名前") { fullName(item.title) }
         }
+    }
+
+    private func fullName(_ title: String) -> some View {
+        Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled).accessibilityIdentifier("fullName")
     }
 
     private var copyButton: some View {

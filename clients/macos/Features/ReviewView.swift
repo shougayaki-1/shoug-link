@@ -28,13 +28,21 @@ struct ReviewView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         content
-                        if !review.message.isEmpty {
-                            Label(review.message, systemImage: "exclamationmark.triangle")
-                                .fixedSize(horizontal: false, vertical: true)
+                        if let title = review.form?.sentTitle {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("送信した名前").font(.subheadline).foregroundStyle(.secondary)
+                                Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled).accessibilityIdentifier("sentTitle")
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(2)
+                }
+                // A new selection can arrive while a long name is scrolled to its end.
+                if !review.message.isEmpty {
+                    Label(review.message, systemImage: "exclamationmark.triangle")
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Divider()
                 actions

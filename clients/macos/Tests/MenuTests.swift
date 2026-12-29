@@ -167,6 +167,49 @@ private func reviewFor(_ transport: OfflineTransport) throws -> Review {
 }
 
 @MainActor
+@Test(arguments: [false, true])
+func aNewServiceRequestCannotReplaceAnUncopiedResult(copyFailed: Bool) async throws {
+    let transport = OfflineTransport()
+    let review = try reviewFor(transport)
+    let service = SelectionService(receive: review.accept)
+    #expect(try review.accept(CreateLink(destination: destination)))
+    await review.connect(open: syntheticLogin)
+    await review.create()
+    let previous = try #require(review.result)
+    if copyFailed {
+        review.copy { _ in false }
+        #expect(review.message.contains("コピーできません"))
+    }
+
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let next = try CreateLink(destination: "https://other.test/second?hidden#private")
+    #expect(board.setString(next.destinationUrl, forType: .URL))
+    var error: NSString?
+    service.shortenSelection(board, userData: nil, error: &error)
+    #expect(error != nil && !String(error ?? "").contains("hidden"))
+    #expect(review.message.contains("クリア") && !review.message.contains("hidden"))
+    #expect(review.result == previous && review.selection == nil && !review.copied)
+    await review.create()
+    #expect(await transport.keys.count == 1)
+
+    if copyFailed {
+        var written = ""
+        review.copy { written = $0; return true }
+        #expect(review.copied && written == previous.shortURL.absoluteString)
+    } else {
+        review.reset()
+    }
+    #expect(review.selection == nil)
+    error = nil
+    service.shortenSelection(board, userData: nil, error: &error)
+    #expect(error == nil && review.selection == next && review.form?.input == next)
+    #expect(review.message.isEmpty && !review.copied && review.result == nil)
+    #expect(board.string(forType: .URL) == next.destinationUrl)
+    #expect(await transport.keys.count == 1)
+}
+
+@MainActor
 @Test func reviewEditsOnlyTheLocalDraftAndRetriesTheReviewedBody() async throws {
     let target = "https://source.test/shared"
     let transport = OfflineTransport(loseFirst: true,
@@ -196,12 +239,14 @@ private func reviewFor(_ transport: OfflineTransport) throws -> Review {
     #expect(form.unconfirmed?.slug == "review-27" && form.unconfirmed?.title == "共有資料")
     // A late edit notification must not change the payload while the panel shows a retry.
     form.destination = "https://other.test/late"
+    form.title = "別の資料"
     await review.create()
     let keys = await transport.keys
     let payloads = await transport.payloads
     #expect(keys.count == 2 && Set(keys).count == 1)
     #expect(payloads.count == 2 && Set(payloads).count == 1)
     #expect(review.result?.shortURL.absoluteString == "https://short.test/review-27")
+    #expect(form.sentTitle == "共有資料" && review.result?.title == "")
     #expect(board.string(forType: .string) == destination)
     review.closed()
     #expect(review.form == nil && review.result == nil)
@@ -242,9 +287,12 @@ private func reviewFor(_ transport: OfflineTransport) throws -> Review {
 func hiddenReviewWindow(width: Int) async throws {
     _ = NSApplication.shared
     let simulateLoss = width == 392
-    let transport = OfflineTransport(loseFirst: simulateLoss)
+    let title = "共有資料・会場案内"
+    let transport = OfflineTransport(loseFirst: simulateLoss,
+        expected: ["destinationUrl": destination, "title": title])
     let review = try reviewFor(transport)
     #expect(try review.accept(CreateLink(destination: destination)))
+    review.form?.title = title
     await review.check()
     let output = NSPasteboard.withUniqueName()
     defer { output.releaseGlobally() }
@@ -297,8 +345,15 @@ func hiddenReviewWindow(width: Int) async throws {
         #expect(review.result == nil && output.string(forType: .string) == nil)
         try await pressPrimary("retry") { review.result != nil }
     }
+    #expect(review.form?.sentTitle == title)
+    let next = try CreateLink(destination: "https://other.test/next")
+    if simulateLoss {
+        #expect(!review.accept(next))
+        #expect(review.message.contains("クリア") && review.form?.sentTitle == title)
+    }
     try await pressPrimary("copy") { review.copied }
     #expect(output.string(forType: .string) == "https://short.test/demo01")
+    #expect(review.accept(next) && review.form?.sentTitle == nil && review.message.isEmpty)
     #expect(window.alphaValue == 0 && !window.isKeyWindow)
     let keys = await transport.keys
     #expect(keys.count == (simulateLoss ? 2 : 1) && Set(keys).count == 1)

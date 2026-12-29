@@ -56,7 +56,11 @@ public final class CreationForm {
     public var slug: String { didSet { error = nil } }
     public var title: String { didSet { error = nil } }
     public private(set) var sending = false
-    public private(set) var result: ShortLink?
+    // The 201 receipt confirms the short URL, but does not echo the submitted title.
+    // Keep the name from that specific attempt with the result, never with a later draft.
+    private var receipt: (link: ShortLink, sentTitle: String?)?
+    public var result: ShortLink? { receipt?.link }
+    public var sentTitle: String? { receipt?.sentTitle }
     public private(set) var error: LinkError?
     private var pending = CreationKeys()
     // While reviewing a retry, leave unrelated, possibly incomplete edits untouched.
@@ -89,21 +93,21 @@ public final class CreationForm {
             slug = attempt.input.slug ?? ""
             title = attempt.input.title ?? ""
         }
-        result = nil
+        receipt = nil
         error = attempt.canRetry(at: .now) ? nil : .retryExpired
     }
 
     public func resumeDraft() {
         guard !sending, review != nil else { return }
         review = nil
-        result = nil
+        receipt = nil
         error = nil
     }
 
     public func another() {
         guard !sending, !hasDraft else { return }
         review = nil
-        result = nil
+        receipt = nil
         destination = ""
         slug = ""
         title = ""
@@ -118,7 +122,8 @@ public final class CreationForm {
         defer { sending = false }
         do {
             let attempt = try pending.attempt(for: input)
-            result = try await client.create(attempt.input, key: attempt.id)
+            let link = try await client.create(attempt.input, key: attempt.id)
+            receipt = (link, attempt.input.title)
             pending.complete(input)
             if !hasDraft { review = nil }
         } catch {

@@ -26,6 +26,11 @@ final class Review {
     func accept(_ value: CreateLink) -> Bool {
         guard configured, !busy else { return false }
         if let selection { return selection == value && form?.input == value }
+        if result != nil && !copied {
+            // Do not retain a second selection or lose a URL after a failed copy.
+            message = "新しい選択は受け取っていません。コピーまたは「クリア」の後に、もう一度サービスを実行してください。"
+            return false
+        }
         reset()
         selection = value
         form = CreationForm(value)

@@ -786,11 +786,13 @@ private func periodInList(_ settings: String) async throws -> PublicationPeriod 
     await gate.finish()
     await recovery.value
     #expect(form.result?.shortURL.absoluteString == "https://short.test/demo01")
+    #expect(form.sentTitle == "配布" && form.title == "  入力中 " && form.result?.title == "")
     #expect(form.unconfirmedInputs == [second] && form.hasDraft)
     form.restoreUnconfirmed(first)
     #expect(form.result != nil)
     form.restoreUnconfirmed()
     #expect(form.input == second && form.hasDraft && form.result == nil)
+    #expect(form.sentTitle == nil)
     await form.submit(using: client)
     #expect(form.unconfirmedInputs == [second] && form.error == .uncertain)
     form.resumeDraft()
@@ -820,6 +822,7 @@ private func periodInList(_ settings: String) async throws -> PublicationPeriod 
                                store: Memory(credential().shared), transport: accepted)
     await form.submit(using: connected)
     #expect(form.result?.shortURL.absoluteString == "https://short.test/example")
+    #expect(form.sentTitle == nil)
     #expect(form.unconfirmedInputs == [first] && !form.retrying)
     form.restoreUnconfirmed()
     #expect(form.retryReview == first && !form.hasDraft && form.result == nil)
@@ -841,19 +844,23 @@ private func periodInList(_ settings: String) async throws -> PublicationPeriod 
     let transport = Fixture { _ in await gate.suspend(); return json(autoBody, status: 201) }
     let client = LinkClient(profile: try PublicClient(metadata), role: .app,
                             store: Memory(credential()), transport: transport)
-    let input = try CreateLink(destination: "https://site.test/path?private")
+    let input = try CreateLink(destination: "https://site.test/path?private", title: "  会場案内  ")
     let form = CreationForm(input)
     let first = Task { await form.submit(using: client) }
     await gate.wait()
     await form.submit(using: client)
     form.another()
     #expect(form.input == input && form.sending)
+    // An edit notification can arrive after the request has already left the form.
+    form.title = "後から届いた入力"
+    #expect(form.sentTitle == nil)
     await gate.finish()
     await first.value
     #expect(await transport.requests.count == 1)
     #expect(form.result != nil && !form.sending && !form.hasUnconfirmed)
+    #expect(form.sentTitle == "会場案内")
     form.another()
-    #expect(form.input == nil && form.result == nil)
+    #expect(form.input == nil && form.result == nil && form.sentTitle == nil)
 }
 
 @Test func readableQR() throws {
