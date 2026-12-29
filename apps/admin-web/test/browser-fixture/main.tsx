@@ -21,6 +21,12 @@ async function createLink(input: CreateInput): Promise<CreateOutcome> {
   if (scenario === 'interleaved') {
     if (fixture.calls.length === 1) return { kind: 'unknown' };
     if (fixture.calls.length === 2) return { kind: 'rejected', reason: 'invalid' };
+    // A distinct operation in the same import creates a different reservation.
+    if (input.idempotencyKey !== fixture.calls[0]?.idempotencyKey) {
+      const id = '019c181a-0000-7000-8000-000000000083';
+      const another = { id, revision:1, etag:'"sl-'+id+'-v1"', slug:'abc083', shortUrl:'https://short.test/abc083' };
+      return { kind:'created', ...another };
+    }
   }
   if (scenario === 'malformed' && fixture.calls.length === 1) {
     return { kind: 'created', shortUrl: 'https://short.test/test-id?secret=synthetic' };

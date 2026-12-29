@@ -501,17 +501,25 @@ test('isolated web build → signed session → SQLite → public redirect', asy
       await page.getByRole('button',{name:'結果を閉じる'}).click();
 
       const destination='https://'+format+'.test/item?q=1#part';
-      const input=format==='csv'?'destinationUrl,status\r\n'+destination+',active\r\nhttps://skip.test/,paused':
-        JSON.stringify([{destinationUrl:destination},{destinationUrl:'https://skip.test/',expiresAt:'2020-01-01T00:00:00.000Z'}]);
+      const title='資料 '+format;
+      const input=format==='csv'?'destinationUrl,status,title\r\n'+destination+',active,'+title+
+        '\r\nhttps://skip.test/,paused,停止\r\nhttps://ONE.test,active,既存':
+        JSON.stringify([{destinationUrl:destination,title},{destinationUrl:'https://skip.test/',expiresAt:'2020-01-01T00:00:00.000Z'},
+          {destinationUrl:'https://one.test/',title:'既存'}]);
       await page.getByLabel(/ファイルを開く/).setInputFiles({
         name:'synthetic.'+format,mimeType:'text/plain',buffer:Buffer.from(input),
       });
       await page.waitForFunction(()=>document.querySelector('input[type=file]')?.disabled===false);
       assert.equal(await page.getByLabel('入力形式').inputValue(),format);
+      await page.getByRole('checkbox',{name:'名前（title）も取り込む'}).check();
       await page.getByText('登録内容を確認',{exact:true}).click();
+      await button(page,'登録済みの転送先を確認').click();
+      await page.getByText(/照合完了・登録済みの1件を除外/).waitFor();
       await page.getByRole('button',{name:'1件を公開登録'}).click();
       await page.getByText(/処理が完了しました/).waitFor();
       assert.equal(db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(destination).n,1);
+      assert.equal(db.prepare('SELECT title FROM links WHERE destination_url=?').get(destination).title,title);
+      assert.equal(db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get('https://one.test/').n,1);
     }
     assert.equal(count(),prior+4);
     // The sort persistence check reloaded without classification filters.

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { preview } from '../src/features/links/import/model.ts';
 import { serializePageExport } from '../src/features/links/list/page-export.ts';
+import { matchDestinations, selectRows } from '../src/features/links/import/matches.ts';
 
 test('plain text keeps line numbers and full destinations, with one stable key per preview row', () => {
   const rows = preview('  https://EXAMPLE.test:443  \r\n\nhttps://example.test/\rhttps://example.test/?a=1#hash\nftp://example.test');
@@ -63,4 +64,64 @@ test('oversized inputs cannot partially enqueue the first rows', () => {
     ['destinationUrl\n' + urls.join('\n'), 'csv'], ['https://example.test/' + ' '.repeat(82_000), 'text']]) {
     assert.deepEqual(preview(text, format).map(row => row.state), ['invalid']);
   }
+});
+
+test('duplicate JSON names cannot replace a restriction, destination or whole document', () => {
+  for (const text of [
+    '[{"destinationUrl":"https://a.test","status":"paused","status":"active"}]',
+    '[{"destinationUrl":"https://a.test","destination\\u0055rl":"https://b.test"}]',
+    '{"schemaVersion":1,"items":[],"it\\u0065ms":["https://b.test"]}',
+    '[{"destinationUrl":"https://a.test","title":{"a":"x","a":"y"}}]',
+  ]) {
+    const rows = preview(text,'json');
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].state,'invalid');
+    assert.match(rows[0].reason,/重複/);
+    assert.doesNotMatch(JSON.stringify(rows),/\.test/);
+  }
+  const title = '資料：「:」\\"見出し": https://example.test/';
+  const [row] = preview(JSON.stringify([{destinationUrl:'https://a.test',title}]),'json',true);
+  assert.equal(row.title,title);
+});
+
+test('a name is opt-in, single-line and bounded, without undoing spreadsheet protection', () => {
+  const item = {destinationUrl:'https://example.test/',status:'active',shortUrl:'https://short.test/keep',
+    title:'=1+1,"資料"',description:'original description'};
+  for (const format of ['csv','json']) {
+    const input = serializePageExport([item],format).text;
+    assert.equal(preview(input,format)[0].title,undefined);
+    const [named] = preview(input,format,true);
+    assert.equal(named.title,(format==='csv' ? "'" : '')+item.title);
+    assert.doesNotMatch(JSON.stringify(named),/original description|short\.test/);
+  }
+  for (const title of [123, ['name'], 'a\nb', 'x\u0000y', '名'.repeat(513)]) {
+    const input = JSON.stringify([{...item,title}]);
+    assert.equal(preview(input,'json',true)[0].state,'invalid');
+    assert.equal(preview(input,'json')[0].state,'ready');
+  }
+  const rows = preview('destinationUrl,title\nhttps://example.test,  説明  \nhttps://two.test,','csv',true);
+  assert.equal(rows[0].title,'説明');
+  assert.equal(rows[1].title,undefined);
+});
+
+test('deduplication never sends input URLs and compares the full destination across all non-trash pages',async()=>{
+  const rows = preview(['https://EXAMPLE.test:443/?a=1#x','https://example.test/?a=2#x',
+    'https://example.test/?a=1#y','https://example.test/?a=1#x','invalid'].join('\n'));
+  const row = (id,status) => ({id,revision:1,etag:'"sl-'+id+'-v1"',status,
+    destinationUrl:'https://EXAMPLE.test?a=1#x',shortUrl:'https://short.test/'+id});
+  const queries = [], counts = [];
+  const list = async query => {
+    queries.push(query);
+    return query.cursor ? {items:[row('b','paused'),row('c','active')],nextCursor:null}
+      : {items:[row('a','paused')],nextCursor:'next'};
+  };
+  const matches = await matchDestinations(list,rows,new AbortController().signal,n=>counts.push(n));
+  assert.deepEqual(queries,[{limit:200},{limit:200,cursor:'next'}]);
+  assert.deepEqual(counts,[1,3]);
+  assert.deepEqual([...matches],[[rows[0].key,{active:1,paused:2}]]);
+  const selected = selectRows(rows,new Set([rows[1].key]),matches);
+  assert.deepEqual(selected.map(r=>r.state),['existing','skipped','ready','duplicate','invalid']);
+  assert.equal(selected[2].key,rows[2].key);
+  assert.equal(rows[0].state,'ready');
+  assert.equal(rows[1].state,'ready');
 });

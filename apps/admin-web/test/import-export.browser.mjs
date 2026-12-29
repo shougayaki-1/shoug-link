@@ -36,7 +36,16 @@ async function workspace(t,width,query='') {
   });
   const page = await context.newPage();
   const errors = [], downloads = [], scans = [];
-  const state = { failure:0, hold:null };
+  const state = { failure:0, hold:null, create:null, calls:[] };
+  await page.addInitScript(() => {
+    window.importCopies = [];
+    Object.defineProperty(navigator,'clipboard',{value:{
+      writeText:async text => {
+        if (window.refuseCopy) throw new Error('Synthetic refusal');
+        window.importCopies.push(text);
+      },
+    }});
+  });
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
   page.on('download', download => downloads.push(download));
@@ -48,6 +57,22 @@ async function workspace(t,width,query='') {
   await context.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
+    if (state.create && url.href === origin+'/internal/api/csrf' && request.method()==='GET') {
+      return route.fulfill({json:{token:'1234567890.'+'b'.repeat(64)}});
+    }
+    if (state.create && url.href === origin+'/internal/api/links' && request.method()==='POST') {
+      const body = request.postDataJSON();
+      const key = request.headers()['idempotency-key'];
+      state.calls.push({body,key});
+      const {status=201,n=state.calls.length} = await state.create(state.calls.length);
+      if (status!==201) return route.fulfill({status});
+      const id = '019c187b-0000-7000-8000-'+String(n).padStart(12,'0');
+      const slug = 'abc'+String(n).padStart(3,'0');
+      return route.fulfill({status, headers:{etag:'"sl-'+id+'-v1"'},json:{
+        id,slug,shortUrl:'https://s.example.test/'+slug,status:'active',revision:1,
+        destinationUrl:body.destinationUrl,createdAt:'2026-01-01T00:00:00.000Z',folderId:null,tagIds:[],
+      }});
+    }
     if (url.origin !== origin || request.method()!=='GET') {
       errors.push('Unexpected external request or write');
       return route.abort();
@@ -139,4 +164,232 @@ test('a cancelled, failed, or denied scan cannot expose a previous or partial fu
   await page.getByText(/リンクを閲覧する権限がありません/).waitFor();
   assert.equal(await button(page,'エクスポート').count(),0);
   assert.equal(downloads.length,0);
+});
+
+async function review(page,text,format='text',names=false) {
+  const dialog = await startImport(page);
+  if (format!=='text') await dialog.getByLabel('入力形式').selectOption(format);
+  if (names) await dialog.getByRole('checkbox',{name:'名前（title）も取り込む'}).check();
+  await dialog.getByLabel('登録するURL').fill(text);
+  await button(dialog,'登録内容を確認').click();
+  await dialog.getByText('登録する行を選択').waitFor();
+  return dialog;
+}
+
+for (const width of [1280,320]) test('choose rows, exclude matches, then copy only the created URLs at '+width, async t => {
+  const {page,state,scans} = await workspace(t,width,'?status=paused&q=sample');
+  const items = [
+    {destinationUrl:row(202).destinationUrl,title:'既存'},
+    {destinationUrl:row(202).destinationUrl+'2',title:' 名前付き '},
+    {destinationUrl:'https://example.test/omit',title:'省く'},
+    {destinationUrl:'https://other.test/?secret=synthetic#anchor',title:'次の資料'},
+    {destinationUrl:'https://other.test/?secret=synthetic#anchor'},
+    {destinationUrl:'https://skip.test/',status:'paused'},
+  ];
+  state.create = () => ({});
+  const dialog = await review(page,JSON.stringify(items),'json',true);
+  await dialog.getByRole('checkbox',{name:'3行目を登録'}).uncheck();
+  await button(dialog,'登録済みの転送先を確認').click();
+  await dialog.getByText('1行目・登録済みのため除外').waitFor();
+  await dialog.getByText('公開設定 0件・停止中 1件').waitFor();
+  assert.deepEqual(scans,[{limit:'200'},{limit:'200',cursor:'200'}]);
+  assert.equal(state.calls.length,0);
+  assert.equal(await dialog.getByRole('checkbox',{name:'3行目を登録'}).isChecked(),false);
+  assert.doesNotMatch(await dialog.innerText(),/secret|synthetic|#section|#anchor/);
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await button(dialog,'2件を公開登録').click();
+  await dialog.getByText(/処理が完了しました/).waitFor();
+  assert.deepEqual(state.calls.map(call=>call.body),[
+    {destinationUrl:items[1].destinationUrl,title:'名前付き'},items[3],
+  ]);
+  assert.notEqual(state.calls[0].key,state.calls[1].key);
+  assert.equal(await dialog.getByText('3行目・選択外').count(),1);
+  assert.equal(await dialog.getByText('5行目・入力内で重複').count(),1);
+  const copy = button(dialog,'短縮URLをコピー（2件）');
+  const output = 'https://s.example.test/abc001\nhttps://s.example.test/abc002';
+  await page.evaluate(()=>{window.refuseCopy=true;});
+  await copy.click();
+  const manual = dialog.getByRole('textbox',{name:'作成済みの短縮URL'});
+  assert.equal(await manual.inputValue(),output);
+  assert.ok(await manual.evaluate(el=>el.readOnly));
+  assert.ok(await manual.evaluate(el=>el.selectionStart===0 && el.selectionEnd===el.value.length));
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.evaluate(()=>{window.refuseCopy=false;});
+  await copy.click();
+  await dialog.getByText(/入力順に短縮URLをコピー/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.importCopies),[output]);
+  assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
+});
+
+test('cancel or lose a recheck without publishing or silently reselecting a known match',async t=>{
+  const {page,state} = await workspace(t,320);
+  const dialog = await review(page,row(202).destinationUrl+'\nhttps://new.test/');
+  await button(dialog,'登録済みの転送先を確認').click();
+  await dialog.getByText('1行目・登録済みのため除外').waitFor();
+  state.hold = Promise.withResolvers();
+  await button(dialog,'登録済みの転送先を再確認').click();
+  await dialog.getByText(/転送先を確認中… 200件/).waitFor();
+  const register = dialog.getByRole('button',{name:/件を公開登録/});
+  assert.ok(await register.isDisabled());
+  await button(dialog,'確認を中止').click();
+  state.hold.resolve();
+  state.hold = null;
+  assert.ok(await register.isDisabled());
+  await button(dialog,'閉じる').click();
+  await startImport(page);
+  assert.ok(await register.isDisabled());
+  state.failure=503;
+  await button(dialog,'登録済みの転送先を再確認').click();
+  await dialog.getByText(/照合は完了していません/).waitFor();
+  assert.ok(await register.isDisabled());
+  await button(dialog,'照合なしに戻る').click();
+  assert.equal(await dialog.getByRole('checkbox',{name:'1行目を登録'}).isChecked(),false);
+  await button(dialog,'1件を公開登録').waitFor();
+  state.failure=0;
+  await button(dialog,'登録済みの転送先を確認').click();
+  await dialog.getByText('1行目・登録済みのため除外').waitFor();
+  await button(dialog,'入力に戻る').click();
+  await button(dialog,'登録内容を確認').click();
+  assert.ok(await register.isDisabled());
+  assert.equal(await dialog.getByRole('checkbox',{name:'1行目を登録'}).isChecked(),false);
+  state.failure=403;
+  await button(dialog,'登録済みの転送先を再確認').click();
+  await dialog.waitFor({state:'hidden'});
+  await page.getByText(/リンクを閲覧する権限がありません/).waitFor();
+  assert.deepEqual(state.calls,[]);
+});
+
+for (const action of ['この1件の後で中断','閉じる','Escape']) test('stop after one pending write and resume only unsent rows via '+action,async t=>{
+  const {page,state} = await workspace(t,320);
+  const dialog = await review(page,'https://one.test/\nhttps://two.test/\nhttps://three.test/');
+  const sent = page.waitForRequest(request => request.method()==='POST');
+  state.hold = Promise.withResolvers();
+  state.create = async n => {
+    if (n===1) {
+      await state.hold.promise;
+    }
+    return {};
+  };
+  await button(dialog,'3件を公開登録').click();
+  await sent;
+  if (action==='Escape') await page.keyboard.press('Escape');
+  else await button(dialog,action).click();
+  await dialog.getByText(/現在の行を確認して中断/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>({...sessionStorage})),{'shoug-link-review-import':'1'});
+  state.hold.resolve();
+  await dialog.getByText(/未送信の行から再開/).waitFor();
+  assert.equal(state.calls.length,1);
+  assert.equal(await page.evaluate(()=>sessionStorage.length),0);
+  const confirmation = page.waitForEvent('dialog');
+  const discard = button(dialog,'未送信の2件を破棄').click();
+  const question = await confirmation;
+  const prompt = question.message();
+  await question.dismiss();
+  await discard;
+  assert.match(prompt,/未送信の2件/);
+  await button(dialog,'閉じる').click();
+  await startImport(page);
+  await button(dialog,'未送信の2件を登録').click();
+  await dialog.getByText(/処理が完了しました/).waitFor();
+  assert.deepEqual(state.calls.map(call=>call.body.destinationUrl),['https://one.test/','https://two.test/','https://three.test/']);
+  assert.equal(new Set(state.calls.map(call=>call.key)).size,3);
+});
+
+test('a repeated reservation blocks later writes and a later rejection cannot replace the ambiguous operation',async t=>{
+  const {page,state} = await workspace(t,1280);
+  const items = ['one','two','three'].map(name=>({destinationUrl:'https://'+name+'.test/',title:'資料 '+name}));
+  state.create = n => [{n:1},{n:1},{status:422},{n:2},{n:3}][n-1];
+  const dialog = await review(page,JSON.stringify(items),'json',true);
+  await button(dialog,'3件を公開登録').click();
+  await dialog.getByText('2行目・要再試行').waitFor();
+  assert.equal(state.calls.length,2);
+  assert.equal(await dialog.getByText('https://s.example.test/abc001',{exact:true}).count(),1);
+  await button(dialog,'短縮URLをコピー（1件）').click();
+  assert.deepEqual(await page.evaluate(()=>window.importCopies),['https://s.example.test/abc001']);
+  await button(dialog,'残りを再試行').click();
+  await button(dialog,'残りを再試行').waitFor();
+  assert.deepEqual(state.calls[2],state.calls[1]);
+  assert.deepEqual(await page.evaluate(()=>({...sessionStorage})),{'shoug-link-review-import':'1'});
+  await button(dialog,'閉じる').click();
+  await startImport(page);
+  await button(dialog,'残りを再試行').click();
+  await dialog.getByText(/処理が完了しました/).waitFor();
+  assert.deepEqual(state.calls[3],state.calls[1]);
+  assert.deepEqual(state.calls.map(call=>call.body),[items[0],items[1],items[1],items[1],items[2]]);
+  assert.equal(new Set(state.calls.map(call=>call.key)).size,3);
+  assert.equal(await page.evaluate(()=>sessionStorage.length),0);
+});
+
+for (const diff of [-1000,23*3600*1000]) test('expired import stays expired after clock correction from '+diff,async t=>{
+  const {page,state} = await workspace(t,320);
+  const dialog = await review(page,'https://one.test/\nhttps://two.test/');
+  state.create = () => ({status:503});
+  const now = Date.parse('2026-12-29T00:00:00Z');
+  await page.clock.setFixedTime(new Date(now));
+  await button(dialog,'2件を公開登録').click();
+  await dialog.getByText('1行目・要再試行').waitFor();
+  await button(dialog,'閉じる').click();
+  await startImport(page);
+  await page.clock.setFixedTime(new Date(now+diff));
+  await button(dialog,'残りを再試行').click();
+  await dialog.getByText(/再試行期限を過ぎました/).waitFor();
+  await button(dialog,'閉じる').click();
+  await page.clock.setFixedTime(new Date(now+22*3600*1000));
+  await startImport(page);
+  await dialog.getByText(/再試行期限を過ぎました/).waitFor();
+  assert.equal(await button(dialog,'残りを再試行').count(),0);
+  assert.equal(state.calls.length,1);
+  assert.deepEqual(await page.evaluate(()=>({...sessionStorage})),{'shoug-link-review-import':'1'});
+});
+
+test('a 20-row export can be reviewed down to its last item and clearly warns about new, unprotected links', async t => {
+  const {page,state} = await workspace(t,320);
+  await page.setViewportSize({width:320,height:568});
+  const items = Array.from({length:20},(_,i) => ({
+    title:'資料 '+i,destinationUrl:'https://example.test/'+i+'?q=hidden#safe',shortUrl:'https://s.example.test/a'+i,status:'active',
+  }));
+  const dialog = await review(page,JSON.stringify({scope:'matching',schemaVersion:1,items}),'json',true);
+  const section = dialog.getByRole('region',{name:'公開する転送先'});
+  const register = button(dialog,'保護なしで20件を公開登録');
+  await register.waitFor();
+  const box = await section.boundingBox();
+  assert.ok(box.y+box.height <= (await register.boundingBox()).y);
+  await dialog.getByRole('checkbox',{name:'20行目を登録',exact:true}).uncheck();
+  await button(dialog,'保護なしで19件を公開登録').waitFor();
+  assert.doesNotMatch(await dialog.innerText(),/hidden|s\.example\.test/);
+  await button(dialog,'入力に戻る').click();
+  assert.equal(JSON.parse(await dialog.getByLabel('登録するURL').inputValue()).items.length,20);
+  await button(dialog,'登録内容を確認').click();
+  await button(dialog,'保護なしで19件を公開登録').waitFor();
+  assert.equal(await dialog.getByRole('checkbox',{name:'20行目を登録',exact:true}).isChecked(),false);
+  await button(dialog,'入力に戻る').click();
+  await dialog.getByLabel('登録するURL').fill(JSON.stringify(['https://other.test/']));
+  await button(dialog,'登録内容を確認').click();
+  await button(dialog,'1件を公開登録').waitFor();
+  assert.deepEqual(state.calls,[]);
+});
+
+test('a failed file replacement cannot enqueue the previous text until the owner edits or loads a valid file', async t=>{
+  const {page,state} = await workspace(t,320);
+  const dialog = await startImport(page);
+  await dialog.getByLabel('登録するURL').fill('https://old.test/');
+  const file = dialog.getByLabel(/ファイルを開く/);
+  const confirm = button(dialog,'登録内容を確認');
+  for (const buffer of [Buffer.from([255,254,0]),Buffer.alloc(328001),Buffer.from('x'.repeat(82001))]) {
+    await file.setInputFiles({name:'replacement.csv',mimeType:'text/plain',buffer});
+    await dialog.getByText(/別のファイルを選ぶか/).waitFor();
+    assert.ok(await confirm.isDisabled());
+    assert.equal(await dialog.getByLabel('登録するURL').inputValue(),'https://old.test/');
+    await dialog.getByLabel('入力形式').selectOption('csv');
+    assert.ok(await confirm.isDisabled());
+    await dialog.getByLabel('入力形式').selectOption('text');
+    await dialog.getByLabel('登録するURL').fill('https://changed.test/');
+    assert.ok(await confirm.isEnabled());
+    await dialog.getByLabel('登録するURL').fill('https://old.test/');
+  }
+  await file.setInputFiles({name:'valid.txt',mimeType:'text/plain',buffer:Buffer.from('https://new.test/')});
+  await confirm.click();
+  await dialog.getByText('https://new.test/',{exact:true}).waitFor();
+  assert.doesNotMatch(await dialog.innerText(),/old\.test/);
+  assert.deepEqual(state.calls,[]);
 });

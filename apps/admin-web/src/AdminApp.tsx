@@ -7,7 +7,6 @@ import { ThemeProvider } from '@mui/material/styles';
 import { theme } from './ui/theme.ts';
 import { Viewport } from './ui/Viewport.tsx';
 import { Header } from './ui/Header.tsx';
-import { Panel } from './ui/Panel.tsx';
 import { LinkList } from './features/links/list/LinkList.tsx';
 import type { ListLinks } from './features/links/list/model.ts';
 import { TextImport } from './features/links/TextImport.tsx';
@@ -48,9 +47,8 @@ function Links({ createLink, listLinks, writeClipboard }: Props) {
       <Header importLinks={importLinks} />
       <Container component="main" maxWidth="md" className="sl-standalone"><h1>リンクを短縮</h1>{create}</Container>
     </>}
-    {createLink && !review && importing !== undefined && <Panel title="インポート" open={importing} close={() => setImporting(false)} keepMounted>
-      <TextImport createLink={createLink} onChange={refresh} />
-    </Panel>}
+    {createLink && !review && importing !== undefined && <TextImport open={importing} close={() => setImporting(false)}
+      createLink={createLink} listLinks={listLinks} generation={generation} writeClipboard={writeClipboard} onChange={refresh} />}
   </>;
 }
 
