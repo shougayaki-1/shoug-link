@@ -4,7 +4,7 @@ import { test, before, after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
-import { button, openTool, rowCommand } from './ui.mjs';
+import { button, openLink, openTool, rowCommand } from './ui.mjs';
 import { styleKey } from '../src/features/links/qr/saved-style.ts';
 
 let server, browser, origin;
@@ -27,9 +27,10 @@ const target = 'https://print.test/poster';
 const waitForDecode = dialog=>dialog.getByText(/短縮URLとの一致を確認/).waitFor();
 const slot = dialog=>dialog.locator('summary').filter({ hasText:'この端末のスタイル' });
 const label = dialog=>dialog.getByRole('checkbox',{ name:'QRの下に短縮URLを表示' });
+const scheduled = { startsAt:'2026-01-01T00:01:00.000Z', expiresAt:'2026-01-01T00:02:00.000Z' };
 
-async function workspace(t, width, period = {}, aliasUrl = target) {
-  const context = await browser.newContext({ viewport:{width,height:800}, colorScheme:width === 320 ? 'dark' : 'light',
+async function openList(t, width, period, {aliasUrl = target, height = 800} = {}) {
+  const context = await browser.newContext({ viewport:{width,height}, colorScheme:width === 320 ? 'dark' : 'light',
     isMobile:width === 320, hasTouch:width === 320, serviceWorkers:'block', acceptDownloads:true });
   const page = await context.newPage();
   const errors = [], downloads = [];
@@ -37,6 +38,14 @@ async function workspace(t, width, period = {}, aliasUrl = target) {
   page.on('pageerror', error=>errors.push(error.message));
   page.on('download', download=>downloads.push(download));
   t.after(async ()=>{ await context.close(); assert.deepEqual(errors, []); });
+  await page.addInitScript(()=>{
+    window.copies = [];
+    Object.defineProperty(navigator,'clipboard',{ value:{ async writeText(text) {
+      if (window.denyCopy) throw Error('denied');
+      if (window.holdCopy) await window.holdCopy.promise;
+      window.copies.push(text);
+    } } });
+  });
   const item = { id:id(1), slug:'poster', title:'合成テスト', status:'active', createdAt,
     destinationUrl:'https://destination.test/article?private=1', shortUrl:primary, description:null,
     etag:'"sl-'+id(1)+'-v1"', revision:1, startsAt:null, expiresAt:null, ...period };
@@ -70,13 +79,20 @@ async function workspace(t, width, period = {}, aliasUrl = target) {
     }
   });
   if (period.startsAt) await page.clock.install({ time:new Date(createdAt) });
-  await page.goto(origin);
+  await page.goto(item.status === 'deleted' ? origin+'/?status=deleted' : origin);
   const row = page.getByRole('listitem');
+  await row.waitFor();
+  return {page,row,state,alias,downloads};
+}
+
+async function workspace(t, width, period = {}, aliasUrl = target) {
+  const view = await openList(t,width,period,{aliasUrl});
+  const { page, row } = view;
   const dialog = page.getByRole('dialog');
   await openTool(page, row, primary+' の別名URLを管理');
   const show = button(dialog.getByRole('group',{ name:aliasUrl, exact:true }), 'QRコード');
   await show.waitFor();
-  return { page, row, dialog, state, alias, show, downloads };
+  return { ...view, dialog, show };
 }
 
 async function downloadQr(page, dialog, format, size, expected, height = size) {
@@ -115,6 +131,99 @@ async function downloadQr(page, dialog, format, size, expected, height = size) {
   assert.deepEqual(decoded,[size,height,expected,true]);
 }
 
+const noOverflow = panel=>panel.evaluate(el=>[el,...el.querySelectorAll('.MuiDialogContent-root')]
+  .every(node=>node.scrollWidth<=node.clientWidth));
+const description = control=>control.evaluate(el=>document.getElementById(el.getAttribute('aria-describedby'))?.textContent);
+
+for (const width of [320,1280]) test('primary QR stays printable as publication starts and ends at '+width,async t=>{
+  const {page,row,state} = await openList(t,width,scheduled,{height:640});
+  const dialog = page.getByRole('dialog',{ name:'QRコード', exact:true });
+  const copy = button(row,primary+' をコピー');
+  assert.equal(await description(copy),'公開予定');
+  await copy.click();
+  await page.locator('.sl-toast').getByText(/開始前は転送されません/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.copies),[primary]);
+  await button(row,primary+' の操作').click();
+  const menu = page.getByRole('dialog',{name:'合成テスト'});
+  await menu.getByText(/公開予定/).waitFor();
+  assert.match(await description(button(menu,'コピー')),/開始前/);
+  await button(menu,'QRコード').click();
+  await waitForDecode(dialog);
+  const save = button(dialog,'PNGで保存');
+  assert.match(await description(save),/公開予定/);
+  assert.ok(await noOverflow(dialog));
+  assert.ok(await save.evaluate(el=>{
+    const content = el.closest('.MuiDialogContent-root').getBoundingClientRect();
+    const notice = document.getElementById(el.getAttribute('aria-describedby')).getBoundingClientRect();
+    return notice.top>=content.top && notice.bottom<=el.getBoundingClientRect().top &&
+      el.getBoundingClientRect().bottom<=content.bottom;
+  }));
+  await page.addScriptTag({path:fileURLToPath(import.meta.resolve('jsqr'))});
+  await downloadQr(page,dialog,'png',512,primary);
+  await page.clock.pauseAt(new Date(Date.parse(scheduled.startsAt)-1));
+  assert.match(await description(save),/公開予定/);
+  await page.clock.runFor(1);
+  await dialog.getByText(/公開予定/).waitFor({state:'detached'});
+  assert.equal(await description(save),undefined);
+  await page.clock.fastForward(59999);
+  assert.equal(await description(save),undefined);
+  await page.clock.runFor(1);
+  await dialog.getByText(/期間終了/).waitFor();
+  assert.match(await description(button(dialog,'SVGで保存')),/転送されません/);
+  await page.clock.resume();
+  await downloadQr(page,dialog,'svg',512,primary);
+  assert.equal(state.lists,1);
+  assert.equal(state.read,0);
+  assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
+});
+
+for (const [period,reason] of [
+  [{status:'paused',expiresAt:undefined},/停止中のため転送されません/],
+  [{startsAt:undefined},/公開期間を確認できません/],
+  [{startsAt:createdAt,expiresAt:createdAt},/公開期間が不正/],
+]) test('row, manual copy and detail QR agree on '+reason,async t=>{
+  const {page,row} = await openList(t,320,period,{height:640});
+  await rowCommand(page,row,'コピー');
+  await page.locator('.sl-toast').getByText(reason).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.copies),[primary]);
+  await page.evaluate(()=>{window.denyCopy = true;});
+  const detail = await openLink(page,row);
+  await button(detail,'コピー').click();
+  const manual = page.getByRole('dialog',{name:'短縮URLを手動でコピーしてください'});
+  await manual.getByText(reason).waitFor();
+  assert.match(await description(manual),reason);
+  assert.equal(await manual.getByLabel('短縮URL',{exact:true}).inputValue(),primary);
+  await button(manual,'閉じる').click();
+  await button(detail,'QRコード').click();
+  const dialog = page.getByRole('dialog',{name:'QRコード',exact:true});
+  await waitForDecode(dialog);
+  await dialog.getByText(reason).waitFor();
+  assert.doesNotMatch(await dialog.innerText(),/destination\.test|private/);
+  assert.ok(await noOverflow(dialog));
+  assert.ok(await button(dialog,'PNGで保存').isEnabled());
+});
+
+test('trash keeps the copy warning and offers no QR action',async t=>{
+  const {page,row} = await openList(t,320,{status:'deleted',expiresAt:undefined});
+  await button(row,primary+' の操作').click();
+  const menu = page.getByRole('dialog',{name:'合成テスト'});
+  await menu.getByText(/削除済み/).waitFor();
+  assert.equal(await button(menu,'QRコード').count(),0);
+  await button(menu,'コピー').click();
+  await page.locator('.sl-toast').getByText(/削除済みのため転送されません/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.copies),[primary]);
+});
+
+test('a delayed clipboard response uses the end time reached in the meantime',async t=>{
+  const {page,row} = await openList(t,320,{...scheduled,startsAt:createdAt});
+  await page.evaluate(()=>{window.holdCopy = Promise.withResolvers();});
+  await button(row,primary+' をコピー').click();
+  await page.clock.fastForward(120000);
+  await page.evaluate(()=>window.holdCopy.resolve());
+  await page.locator('.sl-toast').getByText(/期間終了/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.copies),[primary]);
+});
+
 for (const width of [1280,320]) test('save the selected alias and reuse only its style at '+width,async t=>{
   const { page, row, dialog, state, show } = await workspace(t, width);
   const draft = dialog.getByRole('textbox',{name:'短縮名'});
@@ -147,7 +256,7 @@ for (const width of [1280,320]) test('save the selected alias and reuse only its
   await button(dialog,'スタイルを保存').click();
   const style = { ink:'#00483D', paper:'#FFF7E3', pixels:256, border:6, ecc:'H' };
   assert.deepEqual(await page.evaluate(()=>({...localStorage})), { [styleKey]:JSON.stringify(style) });
-  assert.ok(await dialog.evaluate(el=>[el,...el.querySelectorAll('.MuiDialogContent-root')].every(e=>e.scrollWidth<=e.clientWidth)));
+  assert.ok(await noOverflow(dialog));
   for (const format of ['png','svg']) await downloadQr(page, dialog, format, 256, target, 282);
   assert.equal(state.read,6);
   await button(dialog,'別名一覧に戻る').click();
@@ -193,7 +302,7 @@ for (const width of [1280,320]) test('print a long alias and cancel a pending sa
   await label(dialog).check();
   hold.resolve();
   await waitForDecode(dialog);
-  assert.ok(await dialog.evaluate(el=>[el,...el.querySelectorAll('.MuiDialogContent-root')].every(e=>e.scrollWidth<=e.clientWidth)));
+  assert.ok(await noOverflow(dialog));
   await page.addScriptTag({path:fileURLToPath(import.meta.resolve('jsqr'))});
   for (const format of ['png','svg']) await downloadQr(page, dialog, format, 256, url, 522);
   assert.equal(downloads.length,2);
@@ -276,9 +385,7 @@ test('an omitted publication setting is not permission to distribute an alias',a
 });
 
 test('the publication window changes while open and cancelled checks cannot download',async t=>{
-  const { page, dialog, state, show, downloads } = await workspace(t,1280,{
-    startsAt:'2026-01-01T00:01:00.000Z', expiresAt:'2026-01-01T00:02:00.000Z',
-  });
+  const { page, dialog, state, show, downloads } = await workspace(t,1280,scheduled);
   assert.ok(await show.isDisabled());
   await page.clock.fastForward(60000);
   await show.click();
@@ -294,6 +401,34 @@ test('the publication window changes while open and cancelled checks cannot down
   await dialog.getByText(/公開中の別名URLを確認できません/).waitFor();
   await page.keyboard.press('Escape');
   assert.ok(await show.isDisabled());
+  assert.equal(downloads.length,0);
+});
+
+test('expiry during an alias check explains the disabled QR beside its copy button',async t=>{
+  const {page,dialog,state,show,downloads} = await workspace(t,320,{...scheduled,startsAt:createdAt});
+  await show.click();
+  await waitForDecode(dialog);
+  // A two-minute jump during the request also fires WebKit's 15 s network
+  // timeout. Start the check just before expiry to isolate the boundary.
+  await page.clock.pauseAt(new Date(Date.parse(scheduled.expiresAt)-1));
+  const hold = Promise.withResolvers();
+  state.hold = hold.promise;
+  const started = page.waitForRequest('**/internal/api/links/*/aliases?*');
+  await button(dialog,'PNGで保存').click();
+  await started;
+  await dialog.getByText(/登録状態を確認中/).waitFor();
+  await page.clock.runFor(1);
+  await dialog.getByRole('alert').getByText(/期間終了/).waitFor();
+  hold.resolve();
+  await page.clock.resume();
+  await button(dialog,'別名一覧に戻る').click();
+  const alias = dialog.getByRole('group',{name:target});
+  await alias.getByText(/主リンクは期間終了/).waitFor();
+  const copy = button(alias,'コピー');
+  assert.match(await description(copy),/期間終了/);
+  assert.ok(await show.isDisabled());
+  await copy.click();
+  assert.deepEqual(await page.evaluate(()=>window.copies),[target]);
   assert.equal(downloads.length,0);
 });
 

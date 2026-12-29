@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -10,6 +10,7 @@ import DialogTitle from '@mui/material/DialogTitle';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
+import { PublicationNotice, usePublicationWarning, type Publication } from '../list/PublicationStatus.tsx';
 import { StyleControls } from './StyleControls.tsx';
 import {
   borders, checkedPng, inks, levels, logoBox, logoFromPng, makeQr,
@@ -37,10 +38,13 @@ function Choice<T extends string|number>({ label, options, value, change, disabl
   </Stack>;
 }
 
-export function QrComposer({ shortUrl, beforeDownload }: {
+export function QrComposer({ shortUrl, beforeDownload, publication }: {
   shortUrl:string;
   beforeDownload?:(signal:AbortSignal)=>Promise<boolean>;
+  publication?:Publication;
 }) {
+  const warning = usePublicationWarning(publication);
+  const notice = useId();
   const [style,setStyle] = useState<Style>(presets.標準);
   const pending = useRef<AbortController | null>(null);
   const [verifying,setVerifying] = useState(false);
@@ -107,10 +111,15 @@ export function QrComposer({ shortUrl, beforeDownload }: {
 
   return <Box sx={{ display:'grid', alignItems:'start', gap:2,
     gridTemplateColumns:{xs:'minmax(0,1fr)',sm:'minmax(0,1fr) minmax(236px,1fr)'} }}>
-    <Stack spacing={1.5} sx={{ minWidth:0 }}>
-      {showUrl ? <img src={svg} alt="短縮URLのQRコード" width="100%" style={{ maxWidth:256, alignSelf:'center' }} />
+    <Stack spacing={1.5} sx={{ minWidth:0,
+      // Leave room for the warning and save buttons on short desktop windows.
+      // The download still uses the requested pixel size and full quiet zone.
+      '& > img, & > svg': { alignSelf:'center', maxWidth:publication ? { xs:256, sm:'clamp(180px, 32dvh, 256px)' } : 256 },
+      '& .MuiAlert-message': { textWrap:'balance' },
+    }}>
+      {showUrl ? <img src={svg} alt="短縮URLのQRコード" width="100%" />
         : <svg role="img" aria-label="短縮URLのQRコード" viewBox={`0 0 ${qr.size} ${qr.size}`}
-        width="100%" style={{ maxWidth:256, alignSelf:'center' }}>
+        width="100%">
         <rect width="100%" height="100%" fill={paper} />
         <path shapeRendering="crispEdges" fill={ink} d={qr.path} />
         {logo && <>
@@ -123,9 +132,12 @@ export function QrComposer({ shortUrl, beforeDownload }: {
             {verifying ? '別名URLの登録状態を確認中…' : canSave ?
               '短縮URLとの一致を確認しました。印刷前に実機でも読み取ってください。' : '読み取りを確認中…'}
           </Typography>}
+      <PublicationNotice id={notice} warning={warning} />
       <Stack direction="row" sx={{gap:1,flexWrap:'wrap',justifyContent:'center','& button':{px:1.5,flexGrow:1}}}>
-        <Button disabled={!canSave || verifying} variant="contained" onClick={()=>download('png')}>PNGで保存</Button>
-        <Button disabled={!canSave || verifying} variant="outlined" onClick={()=>download('svg')}>SVGで保存</Button>
+        <Button disabled={!canSave || verifying} aria-describedby={warning ? notice : undefined}
+          variant="contained" onClick={()=>download('png')}>PNGで保存</Button>
+        <Button disabled={!canSave || verifying} aria-describedby={warning ? notice : undefined}
+          variant="outlined" onClick={()=>download('svg')}>SVGで保存</Button>
       </Stack>
     </Stack>
     <StyleControls style={style} ecc={ecc} change={setStyle} canSave={canSave}>
@@ -172,12 +184,12 @@ export function QrComposer({ shortUrl, beforeDownload }: {
   </Box>;
 }
 
-export function LinkQrDialog({ shortUrl, close }: { shortUrl: string; close: () => void }) {
+export function LinkQrDialog({ shortUrl, publication, close }: { shortUrl: string; publication?: Publication; close: () => void }) {
   return <Dialog open onClose={close} fullWidth maxWidth="sm" aria-label="QRコード">
     <DialogTitle>QRコード</DialogTitle>
     <DialogContent>
       <Typography variant="body2" sx={{overflowWrap:'anywhere',mb:2}}>{shortUrl}</Typography>
-      <QrComposer key={shortUrl} shortUrl={shortUrl} />
+      <QrComposer key={shortUrl} shortUrl={shortUrl} publication={publication} />
       {import.meta.env.VITE_WEB_API_ENABLED === 'true' && <Typography variant="body2" color="text.secondary" sx={{ mt:1 }}>
         別名のQRコードは、リンクの詳細で「その他の操作」から「別名URL」を開くと作成できます。
       </Typography>}

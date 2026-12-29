@@ -12,7 +12,7 @@ import Typography from '@mui/material/Typography';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import {createAliasInput,type LinkAlias} from '@shoug-link/admin-contract/links';
 import type {ListItem} from '../list/model.ts';
-import {usePublicationState} from '../list/PublicationStatus.tsx';
+import {publicationWarnings,usePublicationState} from '../list/PublicationStatus.tsx';
 import {AliasQr} from './AliasQr.tsx';
 import {AliasFailure,changeAlias,eligibleAlias,loadAliases,notices,type AliasAction,type AliasData} from './requests.ts';
 
@@ -24,10 +24,13 @@ const urlStyle={fontFamily:'monospace',overflowWrap:'anywhere',userSelect:'all'}
 const actionUrl=(action:AliasAction)=>action.kind==='create'
   ? 'https://'+action.domain.hostname+'/'+action.slug : action.alias.shortUrl;
 
-function AliasRow({alias,available,disabled,choose,qr}:{
-  alias:LinkAlias;available:boolean;disabled:boolean;choose:(action:Existing)=>void;
+function AliasRow({alias,available,disabled,choose,qr,warning}:{
+  alias:LinkAlias;available:boolean;disabled:boolean;choose:(action:Existing)=>void;warning:string;
   qr?: (trigger:HTMLButtonElement)=>void;
 }) {
+  const notice=useId();
+  const reason=!alias.enabled || !available ? 'この別名からは転送されません。'
+    : warning ? '主リンクは'+warning : !qr ? '別名の登録を確認できません。配布前に一覧を再取得してください。' : '';
   const text=useRef<HTMLParagraphElement>(null);
   const [status,setStatus]=useState('');
   async function copy() {
@@ -44,9 +47,11 @@ function AliasRow({alias,available,disabled,choose,qr}:{
       {alias.enabled?'別名の設定は有効':'別名は停止中'}{!available && ' ・ ドメイン利用不可'}
     </Typography>
     <Typography ref={text} dir="ltr" sx={urlStyle}>{alias.shortUrl}</Typography>
+    {reason && <Typography id={notice} variant="body2" sx={{mt:0.5}}>{reason}</Typography>}
     <Stack direction="row" sx={{flexWrap:'wrap',gap:0.5,mt:0.5,'& button':{px:{xs:1,sm:1.5},minWidth:48}}}>
-      <Button variant="outlined" disabled={disabled} onClick={copy}>コピー</Button>
-      <Button variant="outlined" disabled={disabled || !qr} onClick={event=>qr?.(event.currentTarget)}>QRコード</Button>
+      <Button variant="outlined" aria-describedby={reason ? notice : undefined} disabled={disabled} onClick={copy}>コピー</Button>
+      <Button variant="outlined" aria-describedby={reason ? notice : undefined} disabled={disabled || !qr}
+        onClick={event=>qr?.(event.currentTarget)}>QRコード</Button>
       <Button disabled={disabled || (!alias.enabled && !available)}
         onClick={()=>choose({kind:alias.enabled?'pause':'resume',alias})}>{alias.enabled?'停止':'再開'}</Button>
       <Button color="error" disabled={disabled} onClick={()=>choose({kind:'retire',alias})}>削除</Button>
@@ -64,7 +69,8 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
   const [invalidated,setInvalidated]=useState<keyof typeof notices>();
   // A legacy list may omit the period. Only an explicit null means open-ended.
   const datesKnown=item.startsAt!==undefined && item.expiresAt!==undefined;
-  const published=usePublicationState(item)==='active' && datesKnown;
+  const publication=usePublicationState(item);
+  const published=publication==='active' && datesKnown;
   useLayoutEffect(()=>{
     if (qr) heading.current?.focus();
     else if (trigger.current) {
@@ -166,7 +172,7 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
     </DialogTitle>
     {qr && <DialogContent dividers>
       {data && published ? <AliasQr item={item} data={data} alias={qr} invalidate={setInvalidated} />
-        : <Alert severity="warning">公開中の別名URLを確認できません。別名一覧に戻ってください。</Alert>}
+        : <Alert severity="warning">{publicationWarnings[publication]}公開中の別名URLを確認できません。別名一覧に戻ってください。</Alert>}
     </DialogContent>}
     <DialogContent dividers sx={{overflowWrap:'anywhere',display:qr?'none':'block'}}>
       {confirm ? <Stack spacing={2}>
@@ -220,6 +226,7 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
             {!datesKnown && data.aliases.length>0 &&
               <Typography variant="body2">公開期間を確認できないため、別名のQRコードは作成できません。</Typography>}
             {data.aliases.map(alias=><AliasRow key={alias.id} alias={alias} disabled={blocked} choose={choose}
+              warning={publicationWarnings[publication]}
               qr={published && eligibleAlias(data,alias,item.shortUrl) ? button=>{
                 trigger.current=button;
                 setQr(alias);
