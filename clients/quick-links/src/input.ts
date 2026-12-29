@@ -1,4 +1,5 @@
 import type { Action, Reply } from './index.js';
+export { period, periodLabel, primaryTerm, readPage, watchPeriods, type SearchQuery, type SearchResult } from './search.js';
 
 export function isDestination(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 4096 || !/^https?:\/\/[^/?#]/i.test(value) ||
@@ -22,21 +23,19 @@ export const uncertainCreate = {
   error:'作成結果を確認できません。最近のリンクを確認し、未作成ならこの画面で再試行してください。',
 } as const;
 export const expiredCreate = '再試行できる時間を過ぎました。作成済みか一覧で確認してください。';
-
-export type SearchQuery = { query: string; favorites: boolean; trail: readonly string[] };
-export type SearchResult = Extract<Reply,{kind:'list'|'error'}>;
-
-/** Keep cursors local to the current query. A previous page only needs its cursor, never a row cache. */
-export async function readPage(execute: (action: Action) => Promise<Reply>, {query,favorites,trail}: SearchQuery): Promise<SearchResult> {
-  if (query.length > 256) return {kind:'error',error:'検索語は256文字以内で入力してください。'};
-  const response = await execute({kind:'list',q:query,favorite:favorites || undefined,cursor:trail.at(-1)});
-  if (response.kind === 'error') return response;
-  if (response.kind === 'list' && (!response.cursor || !trail.includes(response.cursor))) return response;
-  return {kind:'error',error:'続きのページを確認できません。最初から検索してください。'};
-}
+export type CreateIssue = Extract<Reply,{kind:'error'}> & { expired?:true };
+export const expiredRequest = {kind:'error',error:expiredCreate,uncertain:true,expired:true} as const;
 
 type Intent = Extract<Action, {kind:'create'}>;
-type Failure = Extract<Reply,{kind:'error'}>;
+type Attempt = { intent: Intent; startedAt: number; elapsedAt: number; uncertain: boolean; expired?:boolean };
+
+function expired(attempt: Attempt) {
+  // Once a clock rollback or the 23-hour cutoff is observed the original
+  // request cannot be retried, even after a clock correction.
+  const ages = [Date.now() - attempt.startedAt, performance.now() - attempt.elapsedAt];
+  if (!ages.every(age => age >= 0 && age < 23 * 60 * 60 * 1000)) attempt.expired = true;
+  return attempt.expired;
+}
 
 // Match Core's identity for retries, but send exactly the first request again.
 function identity(url: string, slug?: string, title?: string) {
@@ -45,7 +44,7 @@ function identity(url: string, slug?: string, title?: string) {
 
 /** Keep uncertain writes in memory for the lifetime of this form, even when editing another URL. */
 export function createRequest() {
-  const pending = new Map<string,{ intent: Intent; startedAt: number; uncertain: boolean }>();
+  const pending = new Map<string,Attempt>();
   return {
     begin(url: string, slug: string, title = ''): Intent | null {
       const destinationUrl = url.trim();
@@ -53,16 +52,12 @@ export function createRequest() {
       const code = slug.trim() || undefined;
       const id = identity(destinationUrl,code,name);
       const previous = pending.get(id);
-      if (previous) {
-        // As on Web, keep an hour's margin before Core's 24-hour receipt expires.
-        const age = Date.now() - previous.startedAt;
-        return age >= 0 && age < 23 * 60 * 60 * 1000 ? previous.intent : null;
-      }
+      if (previous) return expired(previous) ? null : previous.intent;
       const intent = {kind:'create' as const, destinationUrl, slug:code, title:name, key:crypto.randomUUID()};
-      pending.set(id,{intent,startedAt:Date.now(),uncertain:false});
+      pending.set(id,{intent,startedAt:Date.now(),elapsedAt:performance.now(),uncertain:false});
       return intent;
     },
-    reject(intent: Intent, response: Reply): Failure {
+    reject(intent: Intent, response: Reply): CreateIssue {
       const failure = response.kind === 'error' ? response : uncertainCreate;
       const attempt = pending.get(identity(intent.destinationUrl,intent.slug,intent.title));
       if (attempt?.intent.key !== intent.key) return failure;
@@ -71,9 +66,11 @@ export function createRequest() {
       else if (attempt.uncertain) return {...failure,uncertain:true,error:failure.error + ' 最初の作成結果は未確認です。'};
       return failure;
     },
-    retry(url: string, slug: string, title: string) {
+    retry(url: string, slug: string, title: string): CreateIssue | undefined {
       if (!pending.size || createProblem(url,slug,title)) return;
-      if (pending.get(identity(url.trim(),slug,title))?.uncertain) return uncertainCreate;
+      const attempt = pending.get(identity(url.trim(),slug,title));
+      if (attempt && expired(attempt)) return expiredRequest;
+      if (attempt?.uncertain) return uncertainCreate;
     },
     complete(intent: Intent) {
       const id = identity(intent.destinationUrl,intent.slug,intent.title);

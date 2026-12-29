@@ -51,6 +51,7 @@ function syntheticHost() {
       const key=request.headers.get('Idempotency-Key');
       globalThis.trace.push(['POST',await request.json(),!!key]);
       globalThis.writeKeys.push(key);
+      if(globalThis.expireNext) return new Response(null,{status:503});
       if(globalThis.writeKeys.length===1) {
         return Response.json({...item,destinationUrl:'https://other.test/private'},{status:201,headers:{ETag:etag}});
       }
@@ -62,6 +63,16 @@ function syntheticHost() {
     const favorite=url.searchParams.get('favorite');
     globalThis.pages.push([q,favorite,cursor]);
     globalThis.trace.push(['GET',q]);
+    const scripted=globalThis.replies?.shift();
+    if (scripted) {
+      globalThis.requests.push(Object.fromEntries(url.searchParams));
+      if (scripted.hold) {
+        globalThis.pause.started.resolve();
+        await globalThis.pause.finished.promise;
+      }
+      if (scripted.status) return new Response('private',{status:scripted.status});
+      return Response.json({items:scripted.items,nextCursor:scripted.next ?? null});
+    }
     if (q==='失敗') return new Response('private provider diagnostics',{status:403});
     if (favorite==='true') {
       if (cursor==='second' && !globalThis.failedOnce) {
@@ -100,6 +111,21 @@ async function launch(dir) {
     await page.goto('chrome-extension://'+base+'/popup.html');
     return {context,page,worker,base,errors,blocked};
   } catch(e) {await context.close();throw e;}
+}
+
+async function decodeQR(page) {
+  const pixels=await page.getByAltText('短縮URLのQRコード').evaluate(async img=>{
+    await img.decode();
+    const rect=img.getBoundingClientRect();
+    if (rect.bottom>innerHeight || rect.top<0 || document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)!==img)
+      throw Error('QR must remain in view and unobscured');
+    const canvas=document.createElement('canvas');
+    canvas.width=canvas.height=img.naturalWidth;
+    const ctx=canvas.getContext('2d');
+    ctx.drawImage(img,0,0);
+    return {width:canvas.width,pixels:[...ctx.getImageData(0,0,canvas.width,canvas.height).data]};
+  });
+  return jsQR(Uint8ClampedArray.from(pixels.pixels),pixels.width,pixels.width)?.data;
 }
 
 test('real Chromium MV3 popup, synthetic host adapters, no network or OS clipboard',async t=>{
@@ -198,18 +224,7 @@ test('real Chromium MV3 popup, synthetic host adapters, no network or OS clipboa
   await page.getByRole('status').filter({hasText:'コピーしました'}).waitFor();
   assert.equal(await page.evaluate(()=>globalThis.copied),shortUrl);
   await button('QRコード').click();
-  const pixels=await page.getByAltText('短縮URLのQRコード').evaluate(async img=>{
-    await img.decode();
-    const rect=img.getBoundingClientRect();
-    if (rect.bottom>innerHeight || rect.top<0 || document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)!==img)
-      throw Error('QR must remain in view and unobscured');
-    const canvas=document.createElement('canvas');
-    canvas.width=canvas.height=img.naturalWidth;
-    const ctx=canvas.getContext('2d');
-    ctx.drawImage(img,0,0);
-    return {width:canvas.width,pixels:[...ctx.getImageData(0,0,canvas.width,canvas.height).data]};
-  });
-  assert.equal(jsQR(Uint8ClampedArray.from(pixels.pixels),pixels.width,pixels.width)?.data,shortUrl);
+  assert.equal(await decodeQR(page),shortUrl);
   await page.setViewportSize({width:320,height:550});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
   await button('検索・最近のリンク').click();
@@ -263,8 +278,9 @@ test('real Chromium MV3 popup, synthetic host adapters, no network or OS clipboa
   await page.getByText('お気に入り B').waitFor();
   await button('前の10件').click();
   await page.getByText('お気に入り A').waitFor();
-  assert.deepEqual(await worker.evaluate(()=>globalThis.pages.slice(-6)),
-    [null,'second','second','empty','second',null].map(cursor=>['記事','true',cursor]));
+  // Reopening Search after checking the creation receipt revalidates page two.
+  assert.deepEqual(await worker.evaluate(()=>globalThis.pages.slice(-7)),
+    [null,'second','second','empty','second','second',null].map(cursor=>['記事','true',cursor]));
   const before=(await trace()).length;
   await query.fill('長'.repeat(257));
   await button('検索').click();
@@ -277,6 +293,32 @@ test('real Chromium MV3 popup, synthetic host adapters, no network or OS clipboa
   assert.deepEqual(await worker.evaluate(()=>globalThis.pages.at(-1)),['新しい検索',null,null]);
   assert.doesNotMatch(await page.locator('body').innerText(),/fake-|private/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+  await t.test('reuse a same-slug URL by host, date, favorites and exact matching',async()=>{
+    await verifyReuse(page,worker);
+  });
+  await button('リンクを短縮').click();
+  await button('別のURLを短縮').click();
+  await worker.evaluate(()=>{globalThis.expireNext=true;});
+  await page.getByLabel('リンクのURL').fill('https://site.test/later');
+  await page.evaluate(()=>{Date.now=()=>1800000000000;});
+  await button('短縮URLを作成').click();
+  await button('同じ内容で再試行').waitFor();
+  await page.evaluate(()=>{Date.now=()=>1800000000000+23*3600000;});
+  await button('同じ内容で再試行').click();
+  await page.getByText(/再試行できる時間を過ぎました/).waitFor();
+  await page.evaluate(()=>{Date.now=()=>1800000001000;});
+  await page.getByLabel('名前').fill('別の内容');
+  assert.ok(await button('短縮URLを作成').isEnabled());
+  await page.getByLabel('名前').fill('');
+  assert.equal(await button('同じ内容で再試行').count(),0);
+  assert.equal(await button('短縮URLを作成').count(),0);
+  await page.locator('form').evaluate(form=>form.requestSubmit());
+  assert.equal(await worker.evaluate(()=>globalThis.writeKeys.length),4);
+  await button('最近のリンクを確認').click();
+  await page.getByText('記事 <script>').waitFor();
+  assert.equal(await query.inputValue(),'');
+  assert.ok(!await favorite.isChecked());
+  assert.deepEqual(await worker.evaluate(()=>globalThis.pages.at(-1)),[null,null,null]);
   await button('ログアウト').click();
   await button('接続').waitFor();
   await button('リンクを短縮').click();
@@ -288,3 +330,109 @@ test('real Chromium MV3 popup, synthetic host adapters, no network or OS clipboa
   assert.deepEqual(errors,[]);
   assert.deepEqual(blocked,[]);
 });
+
+async function verifyReuse(page,worker) {
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const region=item=>page.getByRole('region',{name:item.shortUrl,exact:true});
+  const copy=item=>region(item).getByRole('button',{name:'コピー',exact:true});
+  const query=page.getByRole('searchbox');
+  const favorite=page.getByRole('checkbox',{name:'お気に入りのみ'});
+  const at=1800000000000;
+  const title='案内'+'A'.repeat(510);
+  function fixture(n,host,fields={}) {
+    const id='01940000-0000-7000-8000-00000000000'+n;
+    return {id,slug:'demo',shortUrl:'https://'+host+'.test/demo',status:'active',revision:1,
+      createdAt:'2026-12-01T00:00:00.000Z',etag:'"sl-'+id+'-v1"',title,description:null,
+      destinationUrl:'https://site.test/page?private=hidden',isFavorite:true,...fields};
+  }
+  const first=fixture(1,'first'), second=fixture(2,'second');
+  const expired=fixture(3,'expired',{expiresAt:new Date(at).toISOString()});
+  const future=fixture(4,'later',{startsAt:new Date(at+3600000).toISOString()});
+  const ending=fixture(5,'ending',{expiresAt:new Date(at+3600000).toISOString()});
+  await page.evaluate(now=>{Date.now=()=>now;},at);
+  const plan=replies=>worker.evaluate(replies=>{
+    globalThis.replies=replies;
+    globalThis.requests=[];
+    globalThis.pause={started:Promise.withResolvers(),finished:Promise.withResolvers()};
+  },replies);
+
+  await plan([{items:[first,second,expired,future,ending]}]);
+  await query.fill('demo');
+  await query.press('Enter');
+  await copy(second).waitFor();
+  await region(second).getByText(/お気に入り/).waitFor();
+  assert.ok((await region(first).boundingBox()).height<260);
+  await region(first).locator('summary').click();
+  await region(first).locator('details > bdi').waitFor();
+  assert.equal(await region(first).locator('details > bdi').innerText(),title);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+  await region(first).locator('summary').click();
+  await copy(second).click();
+  assert.equal(await page.evaluate(()=>globalThis.copied),second.shortUrl);
+  await region(expired).getByText('期限切れ').waitFor();
+  assert.equal(await region(expired).getByRole('button').count(),0);
+  assert.equal(await copy(future).count(),0);
+  await region(future).getByRole('button',{name:'開始前のURLを使う'}).click();
+  await copy(future).click();
+  assert.equal(await page.evaluate(()=>globalThis.copied),future.shortUrl);
+  await region(ending).getByRole('button',{name:'QRコード'}).click();
+  assert.equal(await decodeQR(page),ending.shortUrl);
+  // Simulate a suspended timer. A click exactly at the end cannot copy the URL.
+  await page.evaluate(now=>{Date.now=()=>now;},at+3600000);
+  await copy(ending).click();
+  await region(ending).getByText('期限切れ').waitFor();
+  assert.equal(await page.getByRole('img',{name:'短縮URLのQRコード'}).count(),0);
+  assert.equal(await page.evaluate(()=>globalThis.copied),future.shortUrl);
+  assert.doesNotMatch(await page.locator('body').innerText(),/private|hidden/);
+
+  await plan([{items:[first],next:'more'},{status:503},{items:[first,second],next:'unused'}]);
+  await query.fill(second.shortUrl);
+  await favorite.check();
+  await button('短縮URLで探す').click();
+  await button('続きを探す').waitFor();
+  assert.equal(await button('コピー').count(),0);
+  await button('続きを探す').click();
+  await button('再試行').click();
+  await copy(second).click();
+  assert.equal(await page.evaluate(()=>globalThis.copied),second.shortUrl);
+  assert.equal(await page.getByRole('region').count(),1);
+  assert.equal(await button('続きを探す').count(),0);
+  const filters={q:'demo',favorite:'true',limit:'200',status:'active'};
+  assert.deepEqual(await worker.evaluate(()=>globalThis.requests),[filters,
+    {...filters,cursor:'more'},{...filters,cursor:'more'}]);
+
+  // A canceled read can still arrive over runtime messaging. It cannot
+  // populate a new, even identically worded request or replace a later 403.
+  for (const cancel of [true,false]) {
+    await plan([{items:[second],hold:true},{status:403}]);
+    await button('完全一致').click();
+    await worker.evaluate(()=>globalThis.pause.started.promise);
+    assert.ok(await query.isEnabled());
+    assert.ok(await button('リンクを短縮').isEnabled());
+    if (cancel) await button('中止').click();
+    else {
+      await query.fill(first.shortUrl);
+      await query.fill(second.shortUrl);
+    }
+    await button(cancel ? '完全一致' : '短縮URLで探す').click();
+    await worker.evaluate(()=>globalThis.pause.finished.resolve());
+    await page.getByText(/許可されていません/).waitFor();
+    assert.equal(await button('コピー').count(),0);
+    assert.equal(await page.getByRole('region').count(),0);
+  }
+  const host=[63,63,63,56].map(n=>'h'.repeat(n)).join('.');
+  const slug='x'.repeat(64);
+  const long=fixture(6,host,{slug,shortUrl:'https://'+host+'.test/'+slug});
+  assert.equal(long.shortUrl.length,326);
+  await plan([{items:[long]}]);
+  await query.fill(long.shortUrl);
+  await query.press('Enter');
+  await copy(long).click();
+  assert.equal(await page.evaluate(()=>globalThis.copied),long.shortUrl);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+  await query.fill(long.shortUrl+'x');
+  await query.press('Enter');
+  await page.getByText(/256文字以内/).waitFor();
+  assert.equal(await button('コピー').count(),0);
+  assert.deepEqual(await worker.evaluate(()=>globalThis.requests),[{...filters,q:slug}]);
+}

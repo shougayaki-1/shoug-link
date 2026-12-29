@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { authorizationUrl, browserCode, createProblem, createRequest, isDestination, notConfigured, quickLinks } from '../dist/index.js';
 import { profile, origin, raycastRedirect } from '../dist/profile.js';
-import { readPage } from '../dist/input.js';
+import { period, periodLabel, primaryTerm, readPage, watchPeriods } from '../dist/input.js';
 
 const issuer = 'https://synthetic.cloudflareaccess.com';
 const browser = {
@@ -151,7 +151,7 @@ test('a rotated token is reused on the queued operation and the original write k
   });
   const [created,list]=await Promise.all([run(create),run({kind:'list',favorite:true,q:'例'})]);
   assert.deepEqual(created,{kind:'created',shortUrl:link.shortUrl});
-  assert.deepEqual(list,{kind:'list',items:[{title:'Sample',site:'site.test',id,shortUrl:link.shortUrl}],cursor:'next'});
+  assert.deepEqual(list,{kind:'list',items:[{title:'Sample',site:'site.test',id,shortUrl:link.shortUrl,favorite:true,periodUnknown:true}],cursor:'next'});
   assert.deepEqual(calls,[['Bearer old',create.key],'refresh',['Bearer oauth:sample-access',create.key],['read','Bearer oauth:sample-access']]);
   assert.equal(store.value.refreshToken,grant.refresh_token);
   assert.doesNotMatch(JSON.stringify([created,list]),/private|sensitive|sample-access/);
@@ -247,11 +247,45 @@ test('retry matches Core normalization, keeps the exact first body and never res
   assert.deepEqual(form.begin('https://site.test/','demo','資料'),first);
   t.mock.timers.tick(hour);
   assert.equal(form.begin('https://site.test/','demo','資料'),null);
+  t.mock.timers.setTime(1000001);
+  assert.equal(form.retry('https://site.test/','demo','資料').expired,true);
+  assert.equal(form.begin('https://site.test/','demo','資料'),null);
   t.mock.timers.setTime(999999);
+  assert.equal(form.retry('https://site.test/','demo','別の名前').expired,true);
+  t.mock.timers.setTime(1000002);
+  assert.equal(form.begin('https://site.test/','Demo','別の名前'),null);
   assert.equal(form.begin('https://site.test/','demo','資料'),null);
   assert.equal(createProblem('https://site.test/','a'.repeat(64),'あ'.repeat(512)),'');
   assert.match(createProblem('https://site.test/','a'.repeat(65),''),/64/);
   assert.match(createProblem('https://site.test/','','あ'.repeat(513)),/512/);
+});
+
+test('elapsed time closes retries even if the wall clock still shows less than one hour',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  let elapsed = 120;
+  t.mock.method(performance,'now',()=>elapsed);
+  const form = createRequest();
+  const args = ['https://site.test/book', 'Demo', '資料'];
+  const first = form.begin(...args);
+  form.reject(first,{kind:'error',error:'unknown',uncertain:true});
+  elapsed += 23 * 60 * 60 * 1000 - 1;
+  assert.deepEqual(form.begin(...args),first);
+  elapsed++;
+  assert.equal(form.retry(...args).expired,true);
+  assert.equal(form.begin(...args),null);
+  elapsed = 121;
+  assert.equal(form.begin(...args),null);
+});
+
+test('an omitted period differs from explicit null settings on an active row',async()=>{
+  for (const [fields,expected] of [[{},'公開期間を確認できません'],[{startsAt:null},'公開期間を確認できません'],
+    [{expiresAt:null,startsAt:null},''],[{expiresAt:'2025-01-01T00:00:00.000Z'},'期限切れ']]) {
+    const run = quickLinks(metadata,storage(session()),async()=>assert.fail(),()=>
+      Response.json({items:[{...item,...fields}],nextCursor:null}));
+    const list = await run({kind:'list'});
+    assert.equal(list.kind,'list');
+    assert.equal(periodLabel(list.items[0],Date.parse('2026-12-29T00:00:00Z')),expected);
+  }
 });
 
 test('uncertain writes and failed searches give separate advice without diagnostics or stale results',async()=>{
@@ -303,4 +337,72 @@ test('search refuses a cursor cycle across pages and never sends an overlong que
   };
   assert.equal((await readPage(load,query)).kind,'error');
   assert.equal((await readPage(()=>assert.fail(),{...query,query:'長'.repeat(257)})).kind,'error');
+});
+
+test('primary lookup sends just the slug, verifies the domain and keeps a bounded, retryable cursor',async()=>{
+  const otherId = id.slice(0,-1)+'2';
+  const other = {...item,id:otherId,etag:'"sl-'+otherId+'-v1"',shortUrl:'https://other.test/demo'};
+  const dates = {startsAt:'2026-01-01T00:00:00.000Z',expiresAt:'2026-12-01T00:00:00.000Z'};
+  const calls = [];
+  const run = quickLinks(metadata,storage(session()),async()=>assert.fail(),req=>{
+    const query = Object.fromEntries(new URL(req.url).searchParams);
+    calls.push(query);
+    if (query.q === item.shortUrl) return Response.json({items:[],nextCursor:null});
+    if (!query.cursor) return Response.json({items:[other],nextCursor:'two'});
+    if (calls.length===3) return new Response('private',{status:503});
+    return Response.json({items:[other,{...item,...dates}],nextCursor:'unused'});
+  });
+  const filters = {query:item.shortUrl,favorites:true,trail:[]};
+  assert.deepEqual(await readPage(run,filters),{kind:'list',items:[],cursor:null});
+  const exact = {...filters,primary:true};
+  assert.deepEqual(await readPage(run,exact),{kind:'list',items:[],cursor:'two'});
+  const next = {...exact,trail:['two']};
+  assert.equal((await readPage(run,next)).kind,'error');
+  assert.deepEqual(await readPage(run,next),{kind:'list',cursor:null,items:[{
+    id,title:item.title,shortUrl:item.shortUrl,site:'site.test',favorite:true,
+    startsAt:Date.parse(dates.startsAt),expiresAt:Date.parse(dates.expiresAt),
+  }]});
+  const lookup = {q:'demo',limit:'200',status:'active',favorite:'true'};
+  assert.deepEqual(calls,[{...lookup,q:item.shortUrl,limit:'10'},lookup,
+    {...lookup,cursor:'two'},{...lookup,cursor:'two'}]);
+  for (const shortUrl of [item.shortUrl+'?private',item.shortUrl+'#extra',item.shortUrl+'/x',
+    'https://a@short.test/demo','https://short.test:443/demo','https://short.test/DEMO']) {
+    assert.equal(primaryTerm(shortUrl),undefined);
+    assert.equal((await run({kind:'primary',shortUrl})).kind,'error');
+    assert.equal((await readPage(()=>assert.fail(),{...exact,query:shortUrl})).kind,'error');
+  }
+  assert.equal(calls.length,4);
+  const repeated = await readPage(async()=>({kind:'list',cursor:'two',items:[]}),{...exact,trail:['two','three']});
+  assert.equal(repeated.kind,'error');
+});
+
+test('search rejects paused, deleted, duplicate and invalid-period rows even on an exact hit',async()=>{
+  const otherId = id.slice(0,-1)+'2';
+  const at = '2026-12-01T00:00:00.000Z';
+  for (const items of [[{...item,status:'paused'}],[{...item,status:'deleted'}],
+    [item,{...item,id:otherId,etag:'"sl-'+otherId+'-v1"'}],[{...item,startsAt:at,expiresAt:at}]]) {
+    const run = quickLinks(metadata,storage(session()),async()=>assert.fail(),()=>
+      Response.json({items,nextCursor:null}));
+    for (const request of [{kind:'list'},{kind:'primary',shortUrl:item.shortUrl}])
+      assert.equal((await run(request)).kind,'error');
+  }
+});
+
+test('period begins inclusively and ends exclusively, including an open view and cleanup',t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+  const scheduled = {startsAt:1002,expiresAt:2000};
+  const states = [];
+  const stop = watchPeriods([scheduled,{startsAt:3000}],()=>states.push(period(scheduled)));
+  assert.equal(period(scheduled),'scheduled');
+  assert.match(periodLabel(scheduled),/開始前/);
+  t.mock.timers.tick(2);
+  assert.deepEqual(states,['current']);
+  t.mock.timers.tick(997);
+  assert.equal(period(scheduled),'current');
+  t.mock.timers.tick(1);
+  assert.deepEqual(states,['current','expired']);
+  assert.equal(periodLabel(scheduled),'期限切れ');
+  stop();
+  t.mock.timers.tick(1000);
+  assert.equal(states.length,2);
 });

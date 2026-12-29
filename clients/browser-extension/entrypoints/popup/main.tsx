@@ -1,57 +1,25 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { browser } from 'wxt/browser';
-import { renderSVG } from 'uqr';
+import { LinkActions } from './LinkActions';
+import { LinkSearch, recent } from './LinkSearch';
 import {
-  createProblem, createRequest, expiredCreate, failed, notConfigured, readPage, uncertainCreate,
-  type SearchQuery, type SearchResult,
+  createProblem, createRequest, expiredRequest, failed, notConfigured, uncertainCreate,
+  type CreateIssue,
 } from '@shoug-link/quick-links/input';
 import type { Action, Reply } from '@shoug-link/quick-links';
 import type { Draft } from '../../lib/selection';
 import './style.css';
 
 type Mode = 'create'|'search';
-type Command = Exclude<Action,{kind:'list'}> | {kind:'list';trail:readonly string[]};
+type Command = Exclude<Action,{kind:'list'|'primary'}>;
 type Failure = Extract<Reply,{kind:'error'}>;
 type Prefill = Draft & {kind:'draft'; configured:boolean};
-const recent: SearchQuery = {query:'',favorites:false,trail:[]};
 
 async function send(action: Action): Promise<Reply> {
   const fallback: Failure = action.kind === 'create' ? uncertainCreate : {kind:'error',error:failed};
   try { return await browser.runtime.sendMessage(action) ?? fallback; }
   catch { return fallback; }
-}
-
-function QR({value,message}: {value:string;message:string}) {
-  const image = useRef<HTMLImageElement>(null);
-  // A copy notice above the code can push its bottom edge out of the popup.
-  useLayoutEffect(()=>{ image.current?.scrollIntoView({block:'nearest'}); },[message]);
-  try {
-    const svg = renderSVG(value,{ecc:'M',border:4});
-    return <img ref={image} className="qr" alt="短縮URLのQRコード" src={'data:image/svg+xml,' + encodeURIComponent(svg)} />;
-  } catch { return <p role="alert">QRコードを生成できませんでした。</p>; }
-}
-
-function LinkActions({url}: {url:string}) {
-  const [message,notify] = useState('');
-  const [show,setShow] = useState(false);
-  const text = useRef<HTMLElement>(null);
-  async function copy() {
-    try { await navigator.clipboard.writeText(url); notify('短縮URLをコピーしました。'); }
-    catch {
-      if (text.current) window.getSelection()?.selectAllChildren(text.current);
-      notify('コピーできません。短縮URLを手動でコピーしてください。');
-    }
-  }
-  return <>
-    <bdi ref={text} className="url" dir="ltr">{url}</bdi>
-    <div className="row">
-      <button type="button" onClick={copy}>コピー</button>
-      <button type="button" aria-expanded={show} onClick={()=>setShow(!show)}>QRコード{show?'を閉じる':''}</button>
-    </div>
-    <div role="status">{message}</div>
-    {show && <QR value={url} message={message} />}
-  </>;
 }
 
 function Popup() {
@@ -60,14 +28,13 @@ function Popup() {
   const [source,setSource] = useState<Draft['source']>('manual');
   const [slug,setSlug] = useState('');
   const [title,setTitle] = useState('');
-  const [problem,setProblem] = useState<Failure>();
+  const [problem,setProblem] = useState<CreateIssue>();
   const [configured,setConfigured] = useState(false);
   const [connected,setConnected] = useState(false);
   const [busy,setBusy] = useState(true);
   const [note,notify] = useState('');
   const [result,setResult] = useState('');
-  const [search,setSearch] = useState<SearchQuery & {page?: SearchResult}>(recent);
-  const {query,favorites,trail,page} = search;
+  const [search,setSearch] = useState(recent);
   const request = useRef(createRequest());
   const sending = useRef(false);
 
@@ -112,13 +79,6 @@ function Popup() {
     setBusy(true);
     notify('');
     try {
-      if (action.kind === 'list') {
-        const params = {query,favorites,trail:action.trail};
-        setSearch(params);
-        const page = await readPage(send,params);
-        setSearch({...params,page});
-        return;
-      }
       const response = await send(action);
       if (action.kind === 'create') {
         if (response.kind === 'created') {
@@ -136,13 +96,7 @@ function Popup() {
   }
   function changeMode(next: Mode) {
     setMode(next); notify('');
-    if (next === 'search' && connected && !page && !query) void submit({kind:'list',trail:[]});
   }
-  function filters(query: string, favorites: boolean) {
-    setSearch({query,favorites,trail:[]});
-    notify('');
-  }
-  const next = page?.kind === 'list' ? page.cursor : null;
   const invalid = createProblem(url,slug,title);
   return <>
     <header>
@@ -164,10 +118,10 @@ function Popup() {
     </> : mode==='create' ? <>
       <form onSubmit={e=>{
         e.preventDefault();
-        if (!connected || busy || invalid || result) return;
+        if (!connected || busy || invalid || result || problem?.expired) return;
         const intent = request.current.begin(url,slug,title);
         if (intent) void submit(intent);
-        else setProblem({kind:'error',error:expiredCreate});
+        else setProblem(expiredRequest);
       }}>
         <label htmlFor="url">{{page:'現在のページ',link:'選択したリンク',invalid:'リンク',manual:'リンク'}[source]}のURL</label>
         <textarea id="url" value={url} dir="ltr" rows={3} required disabled={busy}
@@ -182,42 +136,12 @@ function Popup() {
           onChange={e=>edit(url,e.target.value,title)} />
         {(source==='invalid' || url) && invalid && <p role="alert">{invalid}</p>}
         {problem && !busy && <p role="alert">{problem.error}</p>}
-        <button className="main" disabled={!connected || busy || !!invalid}>
+        {problem?.uncertain && !busy && <button type="button" onClick={()=>{setSearch(recent);changeMode('search');}}>最近のリンクを確認</button>}
+        {!problem?.expired && <button className="main" disabled={!connected || busy || !!invalid}>
           {problem?.uncertain?'同じ内容で再試行':'短縮URLを作成'}
-        </button>
+        </button>}
       </form>
-    </> : <>
-      <form onSubmit={e=>{e.preventDefault();if(connected) void submit({kind:'list',trail:[]});}}>
-        <label htmlFor="query">リンクを検索</label>
-        <div className="row">
-          <input type="search" id="query" disabled={busy} value={query} placeholder="空欄で最近のリンク"
-            autoComplete="off" onChange={e=>filters(e.target.value,favorites)} />
-          <button className="main" disabled={!connected || busy}>検索</button>
-        </div>
-        <label className="row favorites">
-          <input type="checkbox" disabled={busy} checked={favorites} onChange={e=>filters(query,e.target.checked)}/>
-          お気に入りのみ
-        </label>
-      </form>
-      {page?.kind==='error' && <>
-        <p role="alert">{page.error}</p>
-        <button type="button" disabled={busy} onClick={()=>submit({kind:'list',trail})}>再試行</button>
-      </>}
-      {page?.kind==='list' && <div role="status">
-        {page.items.length ? (trail.length+1)+'ページ目・'+page.items.length+'件' : '該当するリンクはありません。'}
-      </div>}
-      {page?.kind==='list' && page.items.map(item => <section key={item.id} aria-label={item.title || item.site}>
-        <bdi>{item.title || item.site}</bdi>
-        {item.title && <small>{item.site}</small>}
-        <LinkActions url={item.shortUrl} />
-      </section>)}
-      {page && (trail.length>0 || next) && <div className="row pages" role="group" aria-label="ページ移動">
-        <button type="button" disabled={busy || !trail.length}
-          onClick={()=>submit({kind:'list',trail:trail.slice(0,-1)})}>前の10件</button>
-        <button type="button" disabled={busy || !next}
-          onClick={()=>next && submit({kind:'list',trail:[...trail,next]})}>次の10件</button>
-      </div>}
-    </>}
+    </> : connected && !busy && <LinkSearch search={search} update={setSearch} send={send} />}
     <div role="status" aria-live="polite">{busy?'処理中…':note}</div>
   </>;
 }

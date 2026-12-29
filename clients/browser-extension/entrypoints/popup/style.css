@@ -33,8 +33,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline:3px 
 .main { background:var(--accent); color:Canvas; border-color:var(--accent); font-weight:bold; }
 form > button { width:100%; margin:12px 0 0; }
 .warning,section { background:var(--surface); padding:10px; border-radius:10px; margin:12px 0; }
-section { display:grid; gap:6px; overflow-wrap:anywhere; }
+section { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; overflow-wrap:anywhere; }
 .url { color:var(--accent); font-weight:600; user-select:all; }
+.period { font-size:14px; }
+summary { cursor:pointer; min-height:44px; display:flex; align-items:center; gap:8px; }
+details, summary bdi { min-width:0; }
+summary bdi { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+summary small { flex:none; text-decoration:underline; }
+details[open] summary bdi { display:none; }
+summary:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
 .qr { width:190px; max-width:100%; aspect-ratio:1; margin:0 auto; scroll-margin-block:8px; }
 [role=status]:empty { display:none; }
 [role=status] { color:var(--accent); padding:6px 0; }

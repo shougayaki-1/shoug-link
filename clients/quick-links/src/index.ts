@@ -7,6 +7,7 @@ export { browserCode, challenge, authorizationUrl, type TokenStore, type Token }
 export { origin, type Profile } from './profile.js';
 
 import { failed, isDestination, notConfigured, slugPattern, uncertainCreate } from './input.js';
+import { primaryTerm } from './search.js';
 export { createProblem, createRequest, expiredCreate, failed, isDestination, notConfigured, uncertainCreate } from './input.js';
 
 const message = z.discriminatedUnion('kind', [
@@ -23,10 +24,17 @@ const message = z.discriminatedUnion('kind', [
     kind: z.literal('list'), q: z.string().max(256).regex(/^[^\u0000-\u001f\u007f]*$/).optional(),
     favorite: z.boolean().optional(), cursor: z.string().min(1).max(140).optional(),
   }),
+  z.strictObject({
+    kind: z.literal('primary'), shortUrl:z.string().max(326),
+    favorite:z.boolean().optional(), cursor:z.string().min(1).max(140).optional(),
+  }),
 ]);
 
 export type Action = z.input<typeof message>;
-export type Item = { shortUrl: string; title: string; site: string; id: string };
+export type Item = {
+  shortUrl:string; title:string; site:string; id:string; favorite:boolean;
+  startsAt?:number; expiresAt?:number; periodUnknown?:true;
+};
 export type Reply =
   | { kind: 'status'; connected: boolean; warning?: string }
   | { kind: 'created'; shortUrl: string }
@@ -87,16 +95,27 @@ export function quickLinks(p: Profile | null, store: TokenStore, authorize: () =
       }
       return {kind:'created', shortUrl:link.shortUrl};
     }
-    const page = await api.listLinks({
-      q:action.q?.trim() || undefined, favorite:action.favorite, limit:10, status:'active', cursor:action.cursor,
-    });
-    if (page.items.length > 10 || new Set(page.items.map(row => row.id)).size !== page.items.length ||
+    // The API only searches the slug, not the full public URL. Inspect one
+    // bounded page here, never forward unrelated candidates to either view.
+    const target = action.kind === 'primary' ? primaryTerm(action.shortUrl) : undefined;
+    if (action.kind === 'primary' && !target) return error('短縮URLを確認してください。');
+    const q = action.kind === 'list' ? action.q?.trim() || undefined : target?.slug;
+    const limit = target ? 200 : 10;
+    const page = await api.listLinks({q, favorite:action.favorite, limit, status:'active', cursor:action.cursor});
+    if (page.items.length > limit || new Set(page.items.map(row => row.id)).size !== page.items.length ||
+        new Set(page.items.map(row => row.shortUrl)).size !== page.items.length ||
         page.items.some(row => row.status !== 'active' || !matchesRevision(row) ||
+          row.startsAt && row.expiresAt && Date.parse(row.startsAt) >= Date.parse(row.expiresAt) ||
           action.favorite !== undefined && row.isFavorite !== action.favorite) ||
         page.nextCursor !== null && (!page.items.length || page.nextCursor.length > 140 ||
           !page.nextCursor || page.nextCursor === action.cursor)) return error(failed);
-    return {kind:'list', cursor:page.nextCursor, items:page.items.map(row => ({
+    const items = target ? page.items.filter(row => row.shortUrl === target.shortUrl) : page.items;
+    return {kind:'list', cursor:target && items.length ? null : page.nextCursor, items:items.map(row => ({
       title:row.title.slice(0,512), id:row.id, shortUrl:row.shortUrl, site:new URL(row.destinationUrl).host,
+      favorite:row.isFavorite === true,
+      ...((row.startsAt === undefined || row.expiresAt === undefined) && {periodUnknown:true as const}),
+      ...(row.startsAt && {startsAt:Date.parse(row.startsAt)}),
+      ...(row.expiresAt && {expiresAt:Date.parse(row.expiresAt)}),
     }))};
   }
   return (input: Action): Promise<Reply> => {
