@@ -1,8 +1,8 @@
-import type { KeyboardEvent } from 'react';
+import { useId, type KeyboardEvent } from 'react';
 import { Icon, IconButton } from '../../../ui/Icon.tsx';
 import { Panel } from '../../../ui/Panel.tsx';
 import { linkName, type ListItem } from './model.ts';
-import { PublicationStatus } from './PublicationStatus.tsx';
+import { PublicationNotice, PublicationStatus, usePublicationWarning } from './PublicationStatus.tsx';
 
 type Actions = {
   item: ListItem;
@@ -55,9 +55,9 @@ export function LinkRow({ item, copy, open, favorite, starring, focused, selecti
       <IconButton icon="star" filled={item.isFavorite} className="sl-star sl-desktop" aria-pressed={!!item.isFavorite}
         label={item.shortUrl + (item.isFavorite ? ' をお気に入りから解除' : ' をお気に入りに追加')}
         onClick={favorite} disabled={starring} />}
-    <IconButton icon="copy" label={item.shortUrl + ' をコピー'} onClick={copy} />
+    <IconButton icon="copy" label={item.shortUrl + ' をコピー'} aria-describedby={'status-' + item.id} onClick={copy} />
     <IconButton icon="more" label={item.shortUrl + ' の操作'} aria-haspopup="dialog"
-      onClick={event => menu(event.currentTarget)} />
+      aria-describedby={'status-' + item.id} onClick={event => menu(event.currentTarget)} />
   </li>;
 }
 
@@ -66,12 +66,15 @@ export function RowActions({ item, anchor, close, copy, qr, favorite, starring, 
 }) {
   const enabled = import.meta.env.VITE_WEB_API_ENABLED === 'true';
   const deleted = item.status === 'deleted';
+  const warning = usePublicationWarning(item);
+  const notice = useId();
   function run(action: () => void) { close(); action(); }
   return <Panel title={linkName(item)} subtitle={item.shortUrl} close={close} anchor={anchor}>
     <div className="sl-commands">
+      <PublicationNotice id={notice} warning={warning} />
       {deleted && enabled && <button type="button" onClick={() => run(restore)}><Icon name="restore" />復元</button>}
-      <button type="button" onClick={() => run(copy)}><Icon name="copy" />コピー</button>
-      {!deleted && <button type="button" onClick={() => run(qr)}><Icon name="qr" />QRコード</button>}
+      <button type="button" aria-describedby={warning ? notice : undefined} onClick={() => run(copy)}><Icon name="copy" />コピー</button>
+      {!deleted && <button type="button" aria-describedby={warning ? notice : undefined} onClick={() => run(qr)}><Icon name="qr" />QRコード</button>}
       {enabled && !deleted &&
         <button type="button" onClick={() => run(favorite)} disabled={starring}>
           <Icon name="star" filled={item.isFavorite} />{item.isFavorite ? 'お気に入りから解除' : 'お気に入りに追加'}

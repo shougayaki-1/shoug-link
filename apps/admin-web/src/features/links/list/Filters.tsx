@@ -4,6 +4,7 @@ import Checkbox from '@mui/material/Checkbox';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import { Icon, IconButton } from '../../../ui/Icon.tsx';
 import { Panel } from '../../../ui/Panel.tsx';
+import { availableClassification } from '../ClassificationEditor.tsx';
 import { ClassificationFilters, useCatalogCreation } from './ClassificationFilters.tsx';
 import { isStatus, sortFilter, type ListQuery } from './model.ts';
 import type { useClassificationChoices } from './useClassificationChoices.ts';
@@ -61,6 +62,8 @@ function FilterFields({ filters, apply, catalog, close, creation, managing }: Pr
   creation: ReturnType<typeof useCatalogCreation>; managing: boolean;
 }) {
   const [draft, setDraft] = useState(filters);
+  const selection = { folderId: draft.folderId, tagIds: draft.tagIds?.split(',') };
+  const valid = import.meta.env.VITE_WEB_API_ENABLED !== 'true' || availableClassification(catalog.choices, selection);
   return <Panel title={managing ? 'フォルダ・タグを管理' : '絞り込み'} close={close}>
     <div className="sl-filter-options">
       {!managing && <FormControlLabel label="お気に入りのみ"
@@ -71,7 +74,11 @@ function FilterFields({ filters, apply, catalog, close, creation, managing }: Pr
     </div>
     {!managing && <div className="sl-panel-actions">
       <Button onClick={close}>キャンセル</Button>
-      <Button variant="contained" onClick={() => { close(); apply(draft); }}>適用</Button>
+      <Button variant="contained" disabled={!valid} onClick={() => {
+        close();
+        // Keep the current history entry's status and sort if Back was used.
+        apply({ ...filters, favorite: draft.favorite, folderId: draft.folderId, tagIds: draft.tagIds });
+      }}>適用</Button>
     </div>}
   </Panel>;
 }

@@ -3,100 +3,179 @@ import SwiftUI
 
 struct ComposeView: View {
     let client: LinkClient
-    let copy: (URL) -> Void
+    @Bindable var form: CreationForm
     let sharing: Bool
-    private let sending: (Bool) -> Void
-    @State private var destination: String
-    @State private var slug = ""
-    @State private var result: ShortLink?
-    @State private var pending = CreationKeys()
-    @State private var error = ""
-    @State private var submitting = false
+    let copy: (URL) -> Void
+    var showRecent: (() -> Void)?
     @FocusState private var focused: Bool
-
-    init(client: LinkClient, initialURL: URL? = nil, sharing: Bool = false, copy: @escaping (URL) -> Void,
-         sending: @escaping (Bool) -> Void = { _ in }) {
-        self.client = client
-        self.sharing = sharing
-        self.copy = copy
-        self.sending = sending
-        _destination = State(initialValue: initialURL?.absoluteString ?? "")
-    }
+    @State private var choosingInput = false
+    @Environment(\.verticalSizeClass) private var verticalSize
 
     var body: some View {
         Form {
-            if let result {
-                ResultSections(item: result, sharing: sharing, copy: copy)
-                if !sharing {
+            if let result = form.result {
+                ResultSections(item: result, sharing: sharing, copy: copy, name: .sent(form.sentTitle))
+                if !sharing && !form.hasDraft {
                     Section {
-                        Button("別のURLを短縮") {
-                            self.result = nil
-                            destination = ""
-                            slug = ""
-                            error = ""
-                        }.accessibilityIdentifier("another")
+                        Button("別のURLを短縮") { form.another() }.accessibilityIdentifier("another")
+                    }
+                }
+            } else if let input = form.retryReview {
+                Section("再試行する内容") {
+                    CreationSummary(input: input)
+                    if !form.hasDraft {
+                        Button("入力を編集") { form.resumeDraft() }.accessibilityIdentifier("editRetry")
                     }
                 }
             } else {
                 Section {
-                    TextField("https://example.com/", text: $destination, axis: .vertical)
+                    TextField("https://example.com/", text: $form.destination, axis: .vertical)
                         .lineLimit(2...6).keyboardType(.URL).textInputAutocapitalization(.never)
                         .autocorrectionDisabled().focused($focused)
                         .accessibilityLabel("転送先URL").accessibilityIdentifier("destination")
-                        .disabled(submitting)
                 } header: {
                     Text(sharing ? "共有されたURL" : "転送先URL")
                 } footer: {
-                    Text("クエリやフラグメントに秘密情報が含まれていないか、送信前にご確認ください。")
+                    Text("送信前に、クエリやフラグメントに秘密情報がないか確認してください。")
                 }
-                Section("スラッグ（任意）") {
-                    TextField("空欄なら自動生成", text: $slug)
+                Section {
+                    TextField("名前（任意）", text: $form.title)
+                        .focused($focused).accessibilityLabel("名前").accessibilityIdentifier("linkName")
+                    TextField("スラッグ（空欄なら自動生成）", text: $form.slug)
                         .keyboardType(.asciiCapable).textInputAutocapitalization(.never)
                         .autocorrectionDisabled().focused($focused)
                         .accessibilityLabel("スラッグ").accessibilityIdentifier("slug")
-                        .disabled(submitting)
-                }
-                Section {
-                    Button {
-                        focused = false
-                        Task { await submit() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if submitting { ProgressView() }
-                            Label("短縮URLを作成", systemImage: "link.badge.plus")
-                            Spacer()
-                        }.padding(.vertical, 5)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("create")
-                    .disabled(submitting || destination.isEmpty)
-                    if !error.isEmpty {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                            .accessibilityIdentifier("createError")
+                } footer: {
+                    if !form.slug.isEmpty {
+                        Text("英数字で始まる64文字以内の英数字・ハイフン・下線を使えます。大文字は小文字になります。")
                     }
                 }
             }
+            if form.hasDraft {
+                Section {
+                    Button("書きかけの入力に戻る") { form.resumeDraft() }
+                        .accessibilityIdentifier("resumeDraft")
+                }
+            }
+            if form.hasUnconfirmed && !form.retrying {
+                Section {
+                    Label("前の作成結果が未確認です。", systemImage: "exclamationmark.triangle")
+                    if form.unconfirmedCount == 1 {
+                        Button("未確認の入力に戻す") {
+                            focused = false
+                            form.restoreUnconfirmed()
+                        }
+                        .accessibilityIdentifier("restoreDraft")
+                    }
+                    if let showRecent { recentButton(showRecent) }
+                }
+            }
         }
+        .contentMargins(.top, verticalSize == .compact ? 4 : nil, for: .scrollContent)
+        .disabled(form.sending)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(result == nil ? "リンクを短縮" : "作成しました")
+        .safeAreaInset(edge: .bottom) {
+            if form.result == nil { actions }
+        }
+        .navigationTitle(form.result != nil ? "作成しました" : form.retryReview == nil ? "リンクを短縮" : "再試行")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if form.unconfirmedCount > 1 {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("未確認 \(form.unconfirmedCount)件") {
+                        focused = false
+                        choosingInput = true
+                    }
+                    .accessibilityLabel("未確認の入力（\(form.unconfirmedCount)件）")
+                    .accessibilityIdentifier("chooseDraft")
+                }
+            }
+        }
+        .sheet(isPresented: $choosingInput) { inputPicker }
     }
 
-    private func submit() async {
-        guard !submitting else { return }
-        submitting = true
-        sending(true)
-        defer {
-            submitting = false
-            sending(false)
+    private var inputPicker: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(form.unconfirmedInputs, id: \.self) { input in
+                        Button {
+                            form.restoreUnconfirmed(input)
+                            choosingInput = false
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                CreationSummary(input: input)
+                                Text("この入力に戻す")
+                            }
+                            .multilineTextAlignment(.leading)
+                            .padding(.vertical, 4)
+                        }
+                        .accessibilityIdentifier("pendingInput")
+                    }
+                } header: {
+                    Text("初回の送信が新しい順です。選んだだけでは再送しません。")
+                }
+            }
+            .navigationTitle("未確認の入力")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル") { choosingInput = false }.accessibilityIdentifier("cancelDraft")
+                }
+            }
         }
-        error = ""
-        do {
-            let input = try CreateLink(destination: destination, slug: slug)
-            let link = try await client.create(input, key: pending.key(for: input))
-            pending.complete(input)
-            result = link
-        } catch { self.error = LinkError.message(error) }
+    }
+
+    private func recentButton(_ action: @escaping () -> Void) -> some View {
+        Button("最近のリンクを確認", action: action).accessibilityIdentifier("checkRecent")
+    }
+
+    private var actions: some View {
+        VStack(spacing: 8) {
+            if let error = form.error {
+                Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
+                    .font(.subheadline).accessibilityIdentifier("createError")
+            }
+            if form.retrying, let showRecent { recentButton(showRecent) }
+            Button {
+                focused = false
+                Task { await form.submit(using: client) }
+            } label: {
+                HStack {
+                    if form.sending { ProgressView() }
+                    Label(actionTitle, systemImage: form.retrying ? "arrow.clockwise" : "link.badge.plus")
+                }.frame(maxWidth: .infinity, minHeight: 34)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier(sharing ? "shareCreate" : "create")
+            .disabled(form.sending || form.error == .retryExpired ||
+                      (!form.hasDraft && form.destination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private var actionTitle: String {
+        if form.sending { return "作成中" }
+        if form.retrying { return "同じ内容で再試行" }
+        return form.hasUnconfirmed ? "別の内容で新規作成" : "短縮URLを作成"
+    }
+}
+
+private struct CreationSummary: View {
+    let input: CreateLink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: input.title.map { "名前　" + $0 } ?? "名前なし")
+                .font(.headline).accessibilityIdentifier("retryName")
+            Text("スラッグ　\(input.slug ?? "自動生成")").accessibilityIdentifier("retrySlug")
+            Text(verbatim: input.destinationUrl).font(.callout)
+                .accessibilityIdentifier("retryDestination")
+        }
+        .foregroundStyle(Color.primary)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -106,37 +185,81 @@ struct ResultSections: View {
         let image: UIImage
     }
 
+    enum Name { case saved, sent(String?) }
+
     let item: ShortLink
     let sharing: Bool
     let copy: (URL) -> Void
+    var name = Name.saved
     @State private var copied = false
     @State private var code: Code?
     @State private var generating = false
     @State private var error = ""
+    @Environment(\.verticalSizeClass) private var verticalSize
 
     var body: some View {
         Section("短縮URL") {
             Text(item.shortURL.absoluteString).font(.headline)
                 .textSelection(.enabled).accessibilityIdentifier("shortURL")
             Label(item.host, systemImage: "arrow.right.circle").foregroundStyle(.secondary)
-            Button {
-                copy(item.shortURL)
-                copied = true
-            } label: {
-                Label(copied ? "コピーしました" : "コピー", systemImage: copied ? "checkmark" : "doc.on.doc")
-            }.accessibilityIdentifier("copy")
+            if let period = item.period { PublicationLabel(period: period) }
+            if verticalSize == .compact {
+                HStack {
+                    copyButton.frame(maxWidth: .infinity)
+                    qrButton.frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderless)
+            } else {
+                copyButton
+                qrButton
+            }
+            if !error.isEmpty { Text(error) }
+            if case let .sent(title?) = name {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("送信した名前").font(.subheadline).foregroundStyle(.secondary)
+                    fullName(title)
+                }
+            }
             if !sharing {
                 ShareLink(item: item.shortURL) { Label("共有", systemImage: "square.and.arrow.up") }
                 Link("管理画面を開く", destination: PublicClient.origin)
             }
         }
-        Section {
-            Button {
-                Task { await renderQR() }
-            } label: { Label("QRコードを表示", systemImage: "qrcode") }
-                .disabled(generating).accessibilityIdentifier("showQR")
-            if !error.isEmpty { Text(error) }
+        if case .saved = name, !item.title.isEmpty {
+            Section("名前") { fullName(item.title) }
         }
+    }
+
+    private func fullName(_ title: String) -> some View {
+        Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled).accessibilityIdentifier("fullName")
+    }
+
+    private var copyButton: some View {
+        Button {
+            copy(item.shortURL)
+            copied = true
+        } label: {
+            Label(copied ? "コピーしました" : "コピー", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .frame(minHeight: verticalSize == .compact ? 44 : nil)
+        }
+        .accessibilityIdentifier("copy")
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
+    }
+
+    private var qrButton: some View {
+        Button {
+            Task { await renderQR() }
+        } label: {
+            Label("QRコードを表示", systemImage: "qrcode")
+                .frame(minHeight: verticalSize == .compact ? 44 : nil)
+        }
+        .disabled(generating)
+        .accessibilityIdentifier("showQR")
         .sheet(item: $code) { value in
             NavigationStack {
                 VStack(spacing: 12) {

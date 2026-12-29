@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import Alert from '@mui/material/Alert';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import Button from '@mui/material/Button';
@@ -8,26 +8,35 @@ import { IconButton } from '../../../ui/Icon.tsx';
 import { Panel } from '../../../ui/Panel.tsx';
 import { LinkCommand, type LinkAction } from '../LinkCommand.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
+import { findCreatedLink, type OpenCreated } from '../quick-create/created-detail.ts';
+import { useCreatedPublication, type CreatedPublication } from '../quick-create/useCreatedPublication.ts';
 import { useLinkMutation } from '../useLinkMutation.ts';
+import { confirmDiscardRetry } from '../retry-window.ts';
 import { BulkActions } from './BulkActions.tsx';
 import { FilterPanel, Filters, orders } from './Filters.tsx';
 import { LinkRow, RowActions } from './LinkRow.tsx';
 import { Navigation, viewName } from './Navigation.tsx';
 import { PageExport } from './PageExport.tsx';
+import { PrimarySearch, PrimarySearchEmpty } from './PrimarySearch.tsx';
 import { Search, type SearchDraft } from './Search.tsx';
-import { useClassificationChoices } from './useClassificationChoices.ts';
+import { ClassificationRevision, useClassificationChoices } from './useClassificationChoices.ts';
 import { useDetail } from './useDetail.tsx';
+import { useLinkCommands } from './useLinkCommands.tsx';
 import { useLinkFeedback } from './useLinkFeedback.tsx';
 import { useLinkPage } from './useLinkPage.ts';
 import { fromLocation, saveFilters, type ListItem, type ListLinks, type ListQuery } from './model.ts';
 
 type Props = ManagementProps & {
-  generation: number; listLinks: ListLinks; writeClipboard?: (text: string) => Promise<void>; create: ReactNode;
+  generation: number; listLinks: ListLinks; writeClipboard?: (text: string) => Promise<void>;
+  create: (openCreated: OpenCreated, canRead: boolean, publication: CreatedPublication) => ReactNode;
+  destination?: RefObject<HTMLInputElement | null>;
+  pageRefresh: number; onLinkChange: () => void;
 };
 
-export function LinkList({ generation, listLinks, writeClipboard, create, importLinks }: Props) {
-  const list = useLinkPage(listLinks, generation);
+export function LinkList({ generation, listLinks, writeClipboard, create, importLinks, destination, pageRefresh, onLinkChange }: Props) {
+  const list = useLinkPage(listLinks, generation, pageRefresh);
   const { filters, cursors, page, loading } = list;
+  const publication = useCreatedPublication(page?.items);
   const [selection, select] = useState<string[] | null>(null);
   const [batch, setBatch] = useState<ListItem[]>();
   const [panel, setPanel] = useState<'export' | 'filters' | 'folders' | 'manage'>();
@@ -41,24 +50,34 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const picker = panel === 'filters' || panel === 'manage';
   const folders = wide || !!filters.folderId || panel === 'folders' || picker;
   const catalog = useClassificationChoices(import.meta.env.VITE_WEB_API_ENABLED === 'true' && folders, picker);
+  const [classificationRevision, setClassificationRevision] = useState(0);
+  function refreshClassifications() {
+    catalog.invalidate();
+    setClassificationRevision(value => value + 1);
+  }
   const search = useRef<SearchDraft>(null);
+  const [editingSearch, setEditingSearch] = useState(false);
+  const [lookup, setLookup] = useState<AbortSignal>();
   const heading = useRef<HTMLHeadingElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const height = useRef(0);
   const restore = useRef<{ id: string; action: string } | null>(null);
-  const detail = useDetail(() => reset(fromLocation()));
+  const detail = useDetail(() => reset(fromLocation()),
+    editingSearch || selection || lookup ? undefined : page?.items);
   const current = detail.item;
   const chosen = page?.items.filter(item => selection?.includes(item.id)) ?? [];
   const editable = chosen.filter(item => item.status !== 'deleted');
   const filtered = !!(filters.q || filters.status || filters.favorite || filters.folderId || filters.tagIds || cursors.length);
   const closePanel = () => setPanel(undefined);
 
-  function reset(query: ListQuery) {
+  function reset(query: ListQuery, exact?: boolean) {
     search.current?.cancel();
     select(null);
     setMenu(undefined);
-    closePanel();
-    list.reset(query);
+    // Back can change the list beneath an open classification editor.
+    // Only the sheet itself may dismiss its draft or pending operation.
+    setPanel(value => value === 'filters' || value === 'manage' ? value : undefined);
+    list.reset(query, exact);
     results.current?.scrollTo(0, 0);
   }
 
@@ -72,7 +91,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   }
 
   function filter(query: ListQuery) {
-    apply({ ...query, q: search.current?.read() || undefined });
+    apply({ ...query, q: search.current?.read() || undefined }, false, () => search.current?.cancel());
   }
 
   function turnPage(next: string[]) {
@@ -87,14 +106,22 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   }
 
   function refresh(notice?: string, closeCurrent = true) {
+    onLinkChange();
     if (closeCurrent && current) {
-      restore.current = { id: current.id, action: '.sl-row-main' };
-      detail.close(false);
+      if (!detail.fromCreation) restore.current = { id: current.id, action: '.sl-row-main' };
+      detail.close(detail.fromCreation);
     }
     select(null);
     list.reload();
     if (notice) feedback.notify(notice);
   }
+
+  // A create refresh returns to page one and can evict the old detail. Don't
+  // navigate back while the user is already opening its replacement.
+  useLayoutEffect(() => {
+    if (!page || lookup || !current || detail.fromCreation || page.items.some(row => row.id===current.id)) return;
+    if (!detail.guard.current.dirty && !detail.guard.current.busy) detail.close(false);
+  }, [page,lookup]);
 
   useLayoutEffect(() => {
     if (loading) {
@@ -105,9 +132,6 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     if (page) {
       const ids = new Set(page.items.map(item => item.id));
       select(previous => previous && ids.size ? previous.filter(id => ids.has(id)) : null);
-      if (current && !ids.has(current.id) && !detail.guard.current.dirty && !detail.guard.current.busy) {
-        detail.close(false);
-      }
     }
     const target = restore.current;
     restore.current = null;
@@ -140,23 +164,24 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       setStarTarget(item);
       const result = await star.save(item, { kind: 'edit', patch: { isFavorite: !item.isFavorite } });
       if (!result || !('updated' in result)) return;
+      publication.committed(result.updated);
       setStarTarget(undefined);
       // The detail may have been opened *after* this request began.
-      if (same && removes) detail.close(false);
+      if (same && removes && !detail.fromCreation) detail.close(false);
       else detail.setItem(value => value?.id === item.id && value.etag === item.etag ? result.updated : value);
       if (!detail.modal && fromRow && !removes) {
         restore.current = { id: item.id, action: '.sl-star' };
       }
       if (removes) select(previous => previous?.filter(id => id !== item.id) ?? null);
-      list.reload();
+      list.reloadAfterFavorite();
       feedback.notify(item.isFavorite ? 'お気に入りから解除しました。' : 'お気に入りに追加しました。');
     };
-    if (same && removes) detail.guardLeave(submit);
+    if (same && removes && !detail.fromCreation) detail.guardLeave(submit);
     else void submit();
   }
 
   function reloadFavorite() {
-    if (starTarget?.id === current?.id && !detail.guard.current.dirty) detail.close(false);
+    if (starTarget?.id === current?.id && !detail.guard.current.dirty) detail.close(detail.fromCreation);
     star.reset();
     setStarTarget(undefined);
     list.reload();
@@ -164,13 +189,29 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
 
   function rowActions(item: ListItem) {
     return {
-      item, copy: () => feedback.copy(item.shortUrl), open: (target: HTMLElement) => {
+      item, copy: () => feedback.copy(item), open: (target: HTMLElement) => {
         search.current?.cancel();
         detail.open(item, target);
       },
       favorite: () => favorite(item), starring: star.busy || lockedId === item.id,
     };
   }
+
+  const openCreated: OpenCreated = async (receipt, target, signal) => {
+    if (detail.guard.current.busy) return '保存が終わってから、もう一度お試しください。';
+    search.current?.cancel();
+    setLookup(signal);
+    try {
+      const item = await findCreatedLink(receipt, listLinks, signal);
+      if (typeof item === 'string') return item;
+      if (!signal.aborted) {
+        publication.committed(item);
+        detail.open(item, target, 'created');
+      }
+    } finally {
+      setLookup(previous => previous === signal ? undefined : previous);
+    }
+  };
 
   function beginRelated(items: ListItem[], run: () => void) {
     if (current && items.some(item => item.id === current.id)) {
@@ -183,9 +224,16 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     setPanel(mode);
   };
   const scope = viewName(filters, catalog);
-  return <div className={'sl-shell' + (current ? ' has-detail' : '')}>
-    <Header inert={detail.modal} importLinks={importLinks}>
-      <Search ref={search} value={filters.q ?? ''} search={(value, replace, cancel) =>
+  const commands = useLinkCommands({
+    modal: detail.modal, navigate: apply, manage: () => classify('manage'), importLinks,
+    focusDetail: () => detail.pane.current?.focus({ preventScroll: true }),
+    search: () => search.current?.focus(),
+    create: destination && (() => destination.current?.focus()),
+  });
+  return <ClassificationRevision value={classificationRevision}>
+  <div className={'sl-shell' + (current ? ' has-detail' : '')}>
+    <Header inert={detail.modal} importLinks={importLinks} commands={commands.show}>
+      <Search ref={search} suspended={commands.open || detail.modal || !!panel || !!batch} value={filters.q ?? ''} onEditing={setEditingSearch} search={(value, replace, cancel) =>
         apply({ ...filters, q: value || undefined }, replace, cancel)} />
     </Header>
     <Navigation inert={detail.modal} filters={filters} catalog={catalog} change={apply}
@@ -195,10 +243,11 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
         <h1 ref={heading} tabIndex={-1} title={scope}>{scope}</h1>
         {!!page?.items.length && <>
           {!selection && <IconButton icon="select" label="複数選択" onClick={() => select([])} />}
-          <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" onClick={() => setPanel('export')} />
+          <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" disabled={editingSearch}
+            onClick={() => setPanel('export')} />
         </>}
       </div>
-      {create}
+      {create(openCreated, !!page, publication)}
       <section aria-label="リンク一覧" className={'sl-list' + (selection ? ' selecting' : '')}>
         {selection && page?.items.length ? <div className="sl-selection">
           <Checkbox checked={chosen.length === page.items.length} indeterminate={!!chosen.length && chosen.length < page.items.length}
@@ -209,10 +258,18 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
             <Button onClick={() => beginRelated(editable, () => setBatch(editable))} aria-haspopup="dialog">一括操作</Button>}
           <IconButton icon="close" label="選択解除" onClick={() => select(null)} />
         </div> : <Filters filters={filters} apply={filter} classify={() => classify('filters')} clear={() => apply({})} />}
+        {list.target && !selection && <PrimarySearch exact={list.exact} textAllowed={list.target.textAllowed} disabled={editingSearch}
+          change={() => search.current?.read() === filters.q && detail.guardLeave(() => {
+            detail.close(false);
+            reset(filters, !list.exact);
+          })} />}
         <div className="sl-results" ref={results} aria-busy={loading}>
           {list.failure ? <Alert severity="error" action={<Button color="inherit" onClick={list.reload}>再試行</Button>}>
             {list.failure}
           </Alert> : !page ? <div className="sl-empty" role="status" style={{ minHeight: height.current }}><span>読み込み中…</span></div>
+          : list.exact && !page.items.length ? <PrimarySearchEmpty checked={page.searchAfter?.checked} more={list.moreMatches}
+              disabled={editingSearch} deleted={filters.status === 'deleted'}
+              toggleTrash={() => apply({ ...filters, status:filters.status === 'deleted' ? undefined : 'deleted' })} />
           : !page.items.length ? <div className="sl-empty">
             <p role="status">{filtered ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}</p>
             {filtered && <Button onClick={() => apply({})}>すべてのリンクを表示</Button>}
@@ -232,28 +289,32 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     </main>
     {current && <>
       {detail.modal && <div className="sl-scrim" onClick={() => detail.guardLeave(() => detail.close())} />}
-      <aside className="sl-detail" ref={detail.pane} onKeyDown={detail.trapTab} tabIndex={-1} aria-labelledby="detail-heading"
+      <aside key={detail.editorKey} className="sl-detail" ref={detail.pane} onKeyDown={detail.trapTab} tabIndex={-1} aria-labelledby="detail-heading"
         role={detail.modal ? 'dialog' : 'region'} aria-modal={detail.modal || undefined}>
         <LinkEditor key={current.id} item={current} close={() => detail.guardLeave(() => detail.close())}
-          guard={detail.guard} copy={() => feedback.copy(current.shortUrl)} qr={() => feedback.qr(current.shortUrl)}
+          guard={detail.guard} copy={() => feedback.copy(current)} qr={() => feedback.qr(current)}
           starring={star.busy && starTarget?.id === current.id} favoriteBusy={star.busy || lockedId === current.id} lockFavorite={lockFavorite}
-          toggleFavorite={() => favorite(current)} command={setAction} complete={refresh} />
+          toggleFavorite={() => favorite(current)} command={setAction} complete={(notice, updated) => {
+            if (updated) publication.committed(updated);
+            refresh(notice);
+          }} />
       </aside>
     </>}
     {menu && <RowActions {...rowActions(menu.item)} anchor={menu.anchor} close={() => setMenu(undefined)}
-      qr={() => feedback.qr(menu.item.shortUrl)}
+      qr={() => feedback.qr(menu.item)}
       trash={() => beginRelated([menu.item], () => setAction({ item: menu.item, command: { kind: 'delete' } }))}
       restore={() => setAction({ item: menu.item, command: { kind: 'restore' } })} />}
-    {batch && <BulkActions items={batch} dismiss={changed => {
+    {batch && <BulkActions items={batch} onCommitted={publication.committed} dismiss={changed => {
       setBatch(undefined);
       if (changed) refresh(undefined, false);
     }} />}
-    {action && <LinkCommand action={action} close={() => setAction(undefined)} completed={notice => {
+    {action && <LinkCommand action={action} writeClipboard={writeClipboard} close={() => setAction(undefined)} completed={(notice, updated) => {
+      if (updated) publication.committed(updated);
       setAction(undefined);
       refresh(notice, action.item.id === current?.id);
     }} />}
     <FilterPanel mode={picker ? panel : undefined}
-      filters={filters} apply={filter} close={closePanel} catalog={catalog} />
+      filters={filters} apply={filter} close={closePanel} catalog={{ ...catalog, invalidate: refreshClassifications }} />
     {panel === 'folders' && <Panel title="フォルダ" close={closePanel}>
       <div className="sl-commands">
         {catalog.failed ? <button onClick={catalog.retry}>フォルダを再取得</button>
@@ -263,14 +324,24 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       </div>
     </Panel>}
     {panel === 'export' && page && <Panel title="エクスポート" close={closePanel}>
-      <PageExport items={chosen.length ? chosen : page.items} selected={!!chosen.length} />
+      <PageExport key={chosen.length ? 'selection' : 'page'} items={chosen.length ? chosen : page.items}
+        selected={!!chosen.length} multiple={!!page.nextCursor || cursors.length>0} filters={filters}
+        listLinks={listLinks} denied={() => {
+          closePanel();
+          list.reload();
+          feedback.notify('エクスポートを中止しました。ログイン状態と権限を確認してください。');
+        }} />
     </Panel>}
-    {star.failure && starTarget && <Panel title="お気に入り" close={reloadFavorite}>
+    {star.failure && starTarget && <Panel title="お気に入り" close={() => {
+      if (!star.failure?.uncertain || confirmDiscardRetry()) reloadFavorite();
+    }}>
       <p role="alert">{star.failure.message}</p>
       {star.failure.uncertain && <Button onClick={() => favorite(starTarget)}>同じ操作を再試行</Button>}
       <Button onClick={reloadFavorite}>一覧を再取得</Button>
     </Panel>}
+    {commands.dialog}
     {detail.confirmation}
     {feedback.feedback}
-  </div>;
+  </div>
+  </ClassificationRevision>;
 }

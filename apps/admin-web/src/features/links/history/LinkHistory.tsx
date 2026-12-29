@@ -1,4 +1,6 @@
 import { useClassificationChoices } from '../list/useClassificationChoices.ts';
+import { displayJapanTime } from '../editModel.ts';
+import { restoreCommand, type RestoreCommand } from './restore.ts';
 import {ruleText} from '../rules/labels.ts';
 import { useEffect, useId, useState } from 'react';
 import Box from '@mui/material/Box';
@@ -31,12 +33,13 @@ function display(field: VersionChange['field'], value: VersionChange['before'], 
   if (field === 'usageLimit' && value === null) return '無制限';
   if (typeof value === 'boolean') return value ? '登録済み' : '未登録';
   if (field === 'status') {
-    if (value === 'active') return '公開中';
+    if (value === 'active') return '公開設定';
     if (value === 'paused') return '一時停止';
     if (value === 'deleted') return '削除済み';
   }
-  if (value === null || value === undefined) return '未設定';
-  if (field==='startsAt'||field==='expiresAt') return date.format(new Date(value));
+  if (value === undefined) return '記録なし';
+  if (value === null) return '未設定';
+  if (field==='startsAt'||field==='expiresAt') return displayJapanTime(value) + '（日本時間）';
   return value === '' ? '空欄' : value;
 }
 
@@ -109,10 +112,11 @@ export function ConflictPreview({ linkId, revision }: { linkId: string; revision
   </Box>;
 }
 
-type RestorePreview = { current: number; onRestore: (version:number) => void };
+type RestorePreview = { current: number; shortUrl: string; onRestore: (command:RestoreCommand) => void };
 
 function Difference({ linkId, before, after, restore }: { linkId: string; before: number; after: number; restore?:RestorePreview }) {
-  const [canRestore, setCanRestore] = useState(false);
+  const [selected, setSelected] = useState<RestoreCommand>();
+  const shortUrl = restore?.shortUrl;
   const [changes, setChanges] = useState<VersionChange[]>();
   const [error, setError] = useState<string>();
   const [attempt, retry] = useState(0);
@@ -122,14 +126,14 @@ function Difference({ linkId, before, after, restore }: { linkId: string; before
       .then(([left, right]) => {
         if (!controller.signal.aborted) {
           setChanges(compareLinkVersions(left, right));
-          setCanRestore(left.snapshot.status !== 'deleted' && right.snapshot.status !== 'deleted');
+          setSelected(shortUrl ? restoreCommand(left, right, shortUrl) : undefined);
         }
       })
       .catch(reason => {
         if (!controller.signal.aborted) setError(errorText(reason));
       });
     return () => controller.abort();
-  }, [linkId, before, after, attempt]);
+  }, [linkId, before, after, attempt, shortUrl]);
   const classification=changes?.some(change=>change.field==='folderId'||change.field==='tagIds') ?? false;
   const {choices} = useClassificationChoices(classification);
 
@@ -145,8 +149,9 @@ function Difference({ linkId, before, after, restore }: { linkId: string; before
       <Typography variant="body2">パスワードは履歴に含まれず、復元しても現在の保護状態が引き継がれます。</Typography>}
     {changes.some(change => change.field === 'usageLimit') &&
       <Typography variant="body2">履歴を復元しても、現在の利用上限と使用済み回数は変わりません。</Typography>}
-    {restore && canRestore && after===restore.current && before<after && changes.some(change => change.field !== 'usageLimit') &&
-      <Button variant="outlined" onClick={()=>restore.onRestore(before)}>第{before}版に戻す</Button>}
+    {restore && after===restore.current && before<after && changes.some(change => change.field !== 'usageLimit') &&
+      (selected ? <Button variant="outlined" onClick={()=>restore.onRestore(selected)}>第{before}版に戻す</Button>
+        : <Typography variant="body2">削除済みの版や、短縮URL・公開設定を確認できない版には戻せません。</Typography>)}
     {classification && <Typography variant="body2">分類は現在の名称で表示します。名称を取得できない場合はIDを表示します。</Typography>}
     {changes.map(({ field, before: left, after: right }) => (
       <Box key={field} sx={{ borderTop: 1, borderColor: 'divider', pt: 1.5 }}>

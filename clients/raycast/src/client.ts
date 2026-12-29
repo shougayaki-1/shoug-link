@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { environment, OAuth } from '@raycast/api';
-import { authorizationUrl, challenge, quickLinks, type Profile, type TokenStore } from '@shoug-link/quick-links';
+import { authorizationUrl, challenge, raycastQuickLinks, type Profile, type TokenStore } from '@shoug-link/quick-links';
 import source from '../.generated/profile.json';
 
 const metadata = source as Profile | null;
@@ -54,7 +54,7 @@ function client(p: Profile) {
     throw new Error('invalid-proof');
   }
 
-  return quickLinks(p,store,authorize);
+  return raycastQuickLinks(p,store,authorize);
 }
 
 export const run = metadata && client(metadata);

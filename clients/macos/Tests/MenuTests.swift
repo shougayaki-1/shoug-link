@@ -64,10 +64,15 @@ private let metadata = [
 
 private actor OfflineTransport: HTTPTransport {
     private(set) var keys: [String] = []
+    private(set) var payloads: [Data] = []
     private(set) var calls = 0
     private let loseFirst: Bool
+    private let expected: [String:String]
 
-    init(loseFirst: Bool = false) { self.loseFirst = loseFirst }
+    init(loseFirst: Bool = false, expected: [String:String] = ["destinationUrl":destination]) {
+        self.loseFirst = loseFirst
+        self.expected = expected
+    }
 
     func send(_ request: URLRequest, limit: Int) async throws -> Reply {
         calls += 1
@@ -84,15 +89,19 @@ private actor OfflineTransport: HTTPTransport {
         #expect(url.host == PublicClient.origin.host)
         #expect(url.path == "/api/v1/links")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer oauth:demo")
-        let body = try JSONDecoder().decode([String:String].self, from: request.httpBody ?? Data())
-        #expect(body == ["destinationUrl":destination])
+        let payload = try #require(request.httpBody)
+        let body = try JSONDecoder().decode([String:String].self, from: payload)
+        #expect(body == expected)
+        payloads.append(payload)
         let key = try #require(request.value(forHTTPHeaderField: "Idempotency-Key"))
         #expect(UUID(uuidString: key) != nil)
         keys.append(key)
         if loseFirst && keys.count == 1 { throw LinkError.unavailable }
+        let slug = expected["slug"] ?? "demo01"
+        let target = try #require(expected["destinationUrl"])
         let json = """
-        {"id":"01940000-0000-7000-8000-000000000001","slug":"demo","status":"active","revision":1,
-         "shortUrl":"https://short.test/demo","destinationUrl":"\(destination)","createdAt":"2026-12-01T00:00:00.000Z"}
+        {"id":"01940000-0000-7000-8000-000000000001","slug":"\(slug)","status":"active","revision":1,
+         "shortUrl":"https://short.test/\(slug)","destinationUrl":"\(target)","createdAt":"2026-12-01T00:00:00.000Z"}
         """
         return Reply(status: 201, contentType: "application/json", data: Data(json.utf8),
                      etag: #""sl-01940000-0000-7000-8000-000000000001-v1""#)
@@ -150,11 +159,97 @@ private func reviewFor(_ transport: OfflineTransport) throws -> Review {
     #expect(!review.copied)
     review.copy { output.setString($0, forType: .string) }
     #expect(review.copied)
-    #expect(output.string(forType: .string) == "https://short.test/demo")
+    #expect(output.string(forType: .string) == "https://short.test/demo01")
     await review.signOut()
     #expect(review.connection == .signedOut)
     #expect(review.result == nil)
     #expect(await transport.calls == 4)
+}
+
+@MainActor
+@Test(arguments: [false, true])
+func aNewServiceRequestCannotReplaceAnUncopiedResult(copyFailed: Bool) async throws {
+    let transport = OfflineTransport()
+    let review = try reviewFor(transport)
+    let service = SelectionService(receive: review.accept)
+    #expect(try review.accept(CreateLink(destination: destination)))
+    await review.connect(open: syntheticLogin)
+    await review.create()
+    let previous = try #require(review.result)
+    if copyFailed {
+        review.copy { _ in false }
+        #expect(review.message.contains("コピーできません"))
+    }
+
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let next = try CreateLink(destination: "https://other.test/second?hidden#private")
+    #expect(board.setString(next.destinationUrl, forType: .URL))
+    var error: NSString?
+    service.shortenSelection(board, userData: nil, error: &error)
+    #expect(error != nil && !String(error ?? "").contains("hidden"))
+    #expect(review.message.contains("クリア") && !review.message.contains("hidden"))
+    #expect(review.result == previous && review.selection == nil && !review.copied)
+    await review.create()
+    #expect(await transport.keys.count == 1)
+
+    if copyFailed {
+        var written = ""
+        review.copy { written = $0; return true }
+        #expect(review.copied && written == previous.shortURL.absoluteString)
+    } else {
+        review.reset()
+    }
+    #expect(review.selection == nil)
+    error = nil
+    service.shortenSelection(board, userData: nil, error: &error)
+    #expect(error == nil && review.selection == next && review.form?.input == next)
+    #expect(review.message.isEmpty && !review.copied && review.result == nil)
+    #expect(board.string(forType: .URL) == next.destinationUrl)
+    #expect(await transport.keys.count == 1)
+}
+
+@MainActor
+@Test func reviewEditsOnlyTheLocalDraftAndRetriesTheReviewedBody() async throws {
+    let target = "https://source.test/shared"
+    let transport = OfflineTransport(loseFirst: true,
+        expected: ["destinationUrl":target, "title":"共有資料", "slug":"review-27"])
+    let review = try reviewFor(transport)
+    let service = SelectionService(receive: review.accept)
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    #expect(board.setString(destination, forType: .string))
+    var failure: NSString?
+    service.shortenSelection(board, userData: nil, error: &failure)
+    #expect(failure == nil)
+    await review.check()
+    await review.connect(open: syntheticLogin)
+    let form = try #require(review.form)
+    form.destination = target
+    form.title = "  共有資料  "
+    form.slug = "invalid slug"
+    await review.create()
+    #expect(form.error == .input && !review.uncertain)
+    #expect(await transport.keys.isEmpty)
+    form.slug = "Review-27"
+    service.shortenSelection(board, userData: nil, error: &failure)
+    #expect(failure != nil && form.destination == target)
+    await review.create()
+    #expect(review.uncertain && review.result == nil)
+    #expect(form.unconfirmed?.slug == "review-27" && form.unconfirmed?.title == "共有資料")
+    // A late edit notification must not change the payload while the panel shows a retry.
+    form.destination = "https://other.test/late"
+    form.title = "別の資料"
+    await review.create()
+    let keys = await transport.keys
+    let payloads = await transport.payloads
+    #expect(keys.count == 2 && Set(keys).count == 1)
+    #expect(payloads.count == 2 && Set(payloads).count == 1)
+    #expect(review.result?.shortURL.absoluteString == "https://short.test/review-27")
+    #expect(form.sentTitle == "共有資料" && review.result?.title == "")
+    #expect(board.string(forType: .string) == destination)
+    review.closed()
+    #expect(review.form == nil && review.result == nil)
 }
 
 @MainActor
@@ -191,9 +286,13 @@ private func reviewFor(_ transport: OfflineTransport) throws -> Review {
 @Test(arguments: [392, 600])
 func hiddenReviewWindow(width: Int) async throws {
     _ = NSApplication.shared
-    let transport = OfflineTransport()
+    let simulateLoss = width == 392
+    let title = "共有資料・会場案内"
+    let transport = OfflineTransport(loseFirst: simulateLoss,
+        expected: ["destinationUrl": destination, "title": title])
     let review = try reviewFor(transport)
     #expect(try review.accept(CreateLink(destination: destination)))
+    review.form?.title = title
     await review.check()
     let output = NSPasteboard.withUniqueName()
     defer { output.releaseGlobally() }
@@ -224,7 +323,7 @@ func hiddenReviewWindow(width: Int) async throws {
             try png.write(to: file, options: .withoutOverwriting)
             print("CAPTURE", width, label, file.path)
         }
-        // All three primary actions are anchored to the trailing edge of the bottom row.
+        // All primary actions are anchored to the trailing edge of the bottom row.
         let point = NSPoint(x: host.bounds.width - 52, y: 36)
         for (i, type) in [NSEvent.EventType.leftMouseDown, .leftMouseUp].enumerated() {
             let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
@@ -241,11 +340,23 @@ func hiddenReviewWindow(width: Int) async throws {
     }
     try await pressPrimary("connect") { review.connection == .connected }
     #expect(await transport.keys.isEmpty)
-    try await pressPrimary("create") { review.result != nil }
+    try await pressPrimary("create") { simulateLoss ? review.uncertain : review.result != nil }
+    if simulateLoss {
+        #expect(review.result == nil && output.string(forType: .string) == nil)
+        try await pressPrimary("retry") { review.result != nil }
+    }
+    #expect(review.form?.sentTitle == title)
+    let next = try CreateLink(destination: "https://other.test/next")
+    if simulateLoss {
+        #expect(!review.accept(next))
+        #expect(review.message.contains("クリア") && review.form?.sentTitle == title)
+    }
     try await pressPrimary("copy") { review.copied }
-    #expect(output.string(forType: .string) == "https://short.test/demo")
+    #expect(output.string(forType: .string) == "https://short.test/demo01")
+    #expect(review.accept(next) && review.form?.sentTitle == nil && review.message.isEmpty)
     #expect(window.alphaValue == 0 && !window.isKeyWindow)
-    #expect(await transport.keys.count == 1)
+    let keys = await transport.keys
+    #expect(keys.count == (simulateLoss ? 2 : 1) && Set(keys).count == 1)
 }
 
 @Test func serviceHasNoReturnTypeOrSharedKeychain() throws {

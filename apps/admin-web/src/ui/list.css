@@ -49,7 +49,8 @@
   color: var(--sl-primary);
   font-size: .875rem;
 }
-.sl-summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sl-summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: start; }
+.sl-summary bdi { display: block; overflow-wrap: anywhere; white-space: normal; }
 .sl-password { padding: 12px 0 4px; }
 .sl-password p, .sl-create #create-error { font-size: .875rem; margin: 6px 0; }
 .sl-create #create-error { grid-column: 1 / -1; color: var(--sl-error); margin-top: 0; }
@@ -65,16 +66,23 @@
   border-radius: 14px;
   font-size: .875rem;
 }
-.sl-created > [role=status] { display: flex; align-items: center; gap: 6px; flex: 1 0 100%; }
+.sl-created-heading { display: flex; align-items: center; justify-content: space-between; flex: 1 0 100%; }
+.sl-created-heading [role=status] { display: flex; align-items: center; gap: 6px; }
+.sl-created > [role=status] { flex-basis: 100%; }
+.sl-sent-title { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; }
+.sl-sent-title summary { min-height: 48px; padding-block: 12px; cursor: pointer; }
+details.sl-sent-title > bdi { display: block; max-height: 5.5em; overflow-y: auto; user-select: text; }
 .sl-created > input {
-  flex: 1 1 200px;
+  flex: 1 1 14rem;
   color: var(--sl-primary);
   height: 40px;
   outline-offset: 1px;
+  text-overflow: ellipsis;
 }
 .sl-created > input:focus-visible { outline: 2px solid var(--sl-primary); }
-.sl-created-actions { display: flex; align-items: center; gap: 8px; }
-.sl-created-actions .MuiButton-root { min-height: 48px; padding-inline: 15px; white-space: nowrap; }
+.sl-created-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sl-created-actions [role=alert] { margin: 0; flex: 1 0 100%; color: var(--sl-error); }
+.sl-created-actions .MuiButton-root { min-height: 48px; padding-inline: 12px; white-space: nowrap; }
 .sl-list { display: flex; flex-direction: column; min-height: 150px; flex: 1; }
 .sl-filters, .sl-selection { min-height: 64px; }
 .sl-filters { gap: 10px; flex-wrap: wrap; padding-block: 10px; }
@@ -232,7 +240,7 @@
   .sl-row-name { font-size: .975rem; }
   .sl-row-main > span[dir] { font-size: .845rem; }
   .sl-created-actions { gap: 4px; }
-  .sl-created-actions .MuiButton-root { padding-inline: 10px; }
+  .sl-created-actions .MuiButton-root { padding-inline: 8px; }
   .sl-created { padding: 10px 8px; }
   .sl-pager { gap: 2px; }
   .sl-selection { position: sticky; top: var(--sl-top); background: var(--sl-paper); z-index: 2; }
@@ -242,9 +250,12 @@
   .sl-list:not(.selecting) .sl-mark input { display: none; }
   .sl-list:not(.selecting) .sl-row-main { margin-left: -44px; padding-left: 50px; }
 }
+@media (max-width: 414px) {
+  .sl-created-actions, .sl-created-actions .MuiButton-root { flex: auto; }
+  .sl-created-actions .MuiButton-startIcon { display: none; }
+}
 @media (max-width: 369px) {
   .sl-work { --gutter: 12px; }
-  .sl-created-actions .MuiButton-startIcon { display: none; }
   .sl-create-line .MuiButton-root { min-width: 90px; padding-inline: 9px; }
   .sl-url-field { padding-inline: 12px 0; gap: 0; }
   .sl-create-line.retry { grid-template-columns: 1fr; }

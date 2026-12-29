@@ -2,34 +2,62 @@ import { useImperativeHandle, useLayoutEffect, type Ref, useRef, useState } from
 import { Icon, IconButton } from '../../../ui/Icon.tsx';
 import { validSearch } from './model.ts';
 
-export type SearchDraft = { cancel: () => void; read: () => string };
+export type SearchDraft = { cancel: () => void; read: () => string; focus: () => void };
 type Props = {
   ref: Ref<SearchDraft>;
+  suspended: boolean;
   value: string;
+  onEditing: (editing:boolean) => void;
   search: (value: string, replace: boolean, cancel: () => void) => void;
 };
 
-export function Search({ value, search, ref }: Props) {
+export function Search({ value, search, ref, suspended, onEditing }: Props) {
   const [draft, setDraft] = useState(value);
   const input = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const lastSearchEntry = useRef<string | null>(null);
-  const timer = useRef<number | undefined>(undefined);
+  const [pending, setPending] = useState<string>();
   const invalid = !validSearch(draft);
 
   const latest = useRef(search);
   useLayoutEffect(() => { latest.current = search; });
   useImperativeHandle(ref, () => ({
-    cancel: () => { window.clearTimeout(timer.current); setDraft(value); },
+    focus: () => {
+      if (composing.current) return;
+      input.current?.focus();
+      input.current?.select();
+    },
+    cancel: () => { setPending(undefined); setDraft(value); },
     read: () => !composing.current && !invalid ? draft.trim() : value,
   }));
   useLayoutEffect(() => {
     setDraft(value);
-    return () => window.clearTimeout(timer.current);
+    setPending(undefined);
   }, [value]);
+  useLayoutEffect(() => {
+    onEditing(composing.current || invalid || draft.trim() !== value);
+  }, [draft, value, invalid, onEditing]);
+  useLayoutEffect(() => {
+    if (suspended || pending === undefined) return;
+    // Other controls own their dialogs (settings, creation options, etc.).
+    // Never open a discard prompt over them. Resume after the last one closes.
+    const dialogOpen = () => document.querySelector('.MuiModal-root:not(.MuiModal-hidden), dialog[open]');
+    let observer: MutationObserver | undefined;
+    const run = () => {
+      if (!dialogOpen()) return submit(pending);
+      observer = new MutationObserver(() => {
+        if (dialogOpen()) return;
+        observer?.disconnect();
+        timer = window.setTimeout(run, 240);
+      });
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'open'] });
+    };
+    let timer = window.setTimeout(run, 240);
+    return () => { window.clearTimeout(timer); observer?.disconnect(); };
+  }, [pending, suspended, value]);
 
   function submit(text: string) {
-    window.clearTimeout(timer.current);
+    setPending(undefined);
     if (composing.current || !validSearch(text) || text.trim() === value) return;
     // Only coalesce edits into an entry this focus session actually wrote.
     // A private URL search may leave history unchanged, and Back can move
@@ -40,9 +68,8 @@ export function Search({ value, search, ref }: Props) {
   }
 
   function update(text: string) {
-    window.clearTimeout(timer.current);
     setDraft(text);
-    if (!composing.current && validSearch(text)) timer.current = window.setTimeout(() => submit(text), 240);
+    setPending(!composing.current && validSearch(text) ? text : undefined);
   }
 
   return <form aria-label="リンクの検索" className="sl-search" onSubmit={event => {
@@ -54,8 +81,13 @@ export function Search({ value, search, ref }: Props) {
       value={draft} aria-invalid={invalid} autoComplete="off" spellCheck={false}
       onFocus={() => { lastSearchEntry.current = null; }}
       onChange={event => update(event.target.value)}
-      onCompositionStart={() => { composing.current = true; window.clearTimeout(timer.current); }}
-      onCompositionEnd={event => { composing.current = false; update(event.currentTarget.value); }}
+      onCompositionStart={() => { composing.current = true; setPending(undefined); onEditing(true); }}
+      onCompositionEnd={event => {
+        composing.current = false;
+        const text = event.currentTarget.value;
+        onEditing(!validSearch(text) || text.trim() !== value);
+        update(text);
+      }}
       onKeyDown={event => {
         if (event.key === 'Enter' && (event.nativeEvent.isComposing || composing.current)) event.preventDefault();
       }} />
@@ -64,6 +96,6 @@ export function Search({ value, search, ref }: Props) {
       setDraft('');
       submit('');
     }} />}
-    {invalid && <span role="alert">制御文字を除き256文字以内で入力してください。</span>}
+    {invalid && <span role="alert">通常検索は256文字以内、主URLは326文字までです。制御文字は使えません。</span>}
   </form>;
 }

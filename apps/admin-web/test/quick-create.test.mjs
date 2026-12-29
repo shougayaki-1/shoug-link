@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canRetryCreate, parseDestination, parseShortUrl, requestIntent } from '../src/features/links/quick-create/model.ts';
+import { withinRetryWindow } from '../src/features/links/retry-window.ts';
 
 test('create retries stop before Core expires the receipt and reject a clock rollback', () => {
   const start = 1_800_000_000_000;
@@ -9,6 +10,16 @@ test('create retries stop before Core expires the receipt and reject a clock rol
   assert.equal(canRetryCreate(start, start + 82_800_000), false);
   assert.equal(canRetryCreate(start, start + 86_400_001), false);
   assert.equal(canRetryCreate(start, start - 1), false);
+});
+
+test('neither clock can extend the mutation window when the other stalls or moves back', () => {
+  const first = { epoch:1_800_000_000_000, elapsed:231.75 };
+  const limit = 23 * 3600_000;
+  for (const clock of ['epoch','elapsed']) {
+    const at = delta => ({...first, [clock]:first[clock] + delta});
+    assert.ok(withinRetryWindow(first, at(limit - 1)));
+    for (const age of [-1, limit, limit + 1, NaN]) assert.equal(withinRetryWindow(first, at(age)), false);
+  }
 });
 
 test('the pasted destination keeps its exact query and fragment after trimming', () => {
@@ -52,8 +63,8 @@ test('one-use choice belongs to the pending intent, including after a lost respo
   const nextKey = () => String(++keys);
   const url = 'https://target.test/same';
   const normal = requestIntent(url, null, nextKey);
-  const once = requestIntent(url, normal, nextKey, true);
+  const once = requestIntent(url, normal, nextKey, { oneUse: true });
   assert.deepEqual(once, { destinationUrl: url, idempotencyKey: '2', oneUse: true });
-  assert.equal(requestIntent(url, once, nextKey, true), once);
+  assert.equal(requestIntent(url, once, nextKey, { oneUse: true }), once);
   assert.deepEqual(requestIntent(url, once, nextKey), { destinationUrl: url, idempotencyKey: '3' });
 });

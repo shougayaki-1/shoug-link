@@ -22,7 +22,7 @@ export default defineBackground(() => {
   });
   browser.contextMenus.onClicked.addListener((info, tab) => {
     if (info.menuItemId !== 'shorten' || tab?.id === undefined) return;
-    draft.set(tab.id, info.linkUrl ?? info.selectionText);
+    draft.set(tab.id, info.pageUrl ?? tab.url, info.linkUrl ?? info.selectionText);
     // If the browser declines to open the popup, the action remains available manually.
     void browser.action.openPopup({windowId:tab.windowId}).catch(() => {});
   });

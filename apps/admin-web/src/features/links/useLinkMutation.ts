@@ -1,31 +1,21 @@
 import { useRef, useState } from 'react';
-import { detailedLink, link, type DetailedLinkBody, type UpdateLink } from '@shoug-link/admin-contract/links';
+import { link, type UpdateLink } from '@shoug-link/admin-contract/links';
 import type { ListItem } from './list/model.ts';
 import { rulesRestricted, webMutation } from './quick-create/internal.ts';
-import { parseDestination, parseShortUrl } from './quick-create/model.ts';
+import { readLinkReceipt } from './link-receipt.ts';
+import type { RestoreCommand } from './history/restore.ts';
+import { parseShortUrl } from './quick-create/model.ts';
+import { retryTime, withinRetryWindow, type RetryTime } from './retry-window.ts';
 
-export type Command = { kind: 'delete' | 'restore' | 'duplicate' } | { kind: 'version'; version: number };
+export type Command = { kind: 'delete' | 'restore' } | { kind: 'duplicate' } | RestoreCommand;
 type Change = Command | { kind: 'edit'; patch: UpdateLink };
 type Receipt = { updated: ListItem } | { duplicate: string };
 type Failure = { message: string; stale?: boolean; conflict?: boolean; uncertain?: boolean };
 
-// Never promote a revision to the next edit base until the receipt matches
-// the submitted fields. In particular, an immediate star change may coexist
-// with an unsaved form for the same link.
-function confirmsPatch(before: ListItem, result: DetailedLinkBody, patch: UpdateLink) {
-  if (result.status !== (patch.status ?? before.status)) return false;
-  for (const key of ['title', 'description', 'startsAt', 'expiresAt', 'isFavorite', 'folderId'] as const) {
-    if (patch[key] !== undefined && result[key] !== patch[key]) return false;
-  }
-  if (patch.destinationUrl && result.destinationUrl !== new URL(patch.destinationUrl).href) return false;
-  return !patch.tagIds || (result.tagIds?.length === patch.tagIds.length &&
-    patch.tagIds.every(id => result.tagIds?.includes(id)));
-}
-
 export function useLinkMutation() {
   const [failure, setFailure] = useState<Failure>();
   const [busy, setBusy] = useState(false);
-  const pending = useRef<{ key: string; intent: string } | null>(null);
+  const pending = useRef<{ key: string; intent: string; startedAt: RetryTime } | null>(null);
   const sending = useRef(false);
 
   async function save(item: ListItem, change: Change): Promise<Receipt | undefined> {
@@ -35,11 +25,15 @@ export function useLinkMutation() {
       setFailure({ message: '直前の変更結果が不明です。一覧を再取得して確認してください。', stale: true });
       return;
     }
+    if (pending.current && !withinRetryWindow(pending.current.startedAt)) {
+      setFailure({ message: '再試行できる時間を過ぎました。一覧を再取得して変更結果を確認してください。', stale: true });
+      return;
+    }
     sending.current = true;
     setBusy(true);
     setFailure(undefined);
     try {
-      pending.current ??= { key: crypto.randomUUID(), intent };
+      pending.current ??= { key: crypto.randomUUID(), intent, startedAt: retryTime() };
       const op = change.kind;
       const suffix = op === 'version' ? '/versions/' + change.version + '/restore'
         : op === 'duplicate' || op === 'restore' ? '/' + op : '';
@@ -77,27 +71,23 @@ export function useLinkMutation() {
         setFailure({ message: '指定した設定を適用できません。転送先、ドメイン、分類を確認してください。' });
         return;
       }
-      if (response.headers.get('content-type')?.split(';')[0] !== 'application/json') throw Error();
-      if (op === 'duplicate') {
-        if (response.status !== 201) throw Error();
+      if (change.kind === 'duplicate') {
+        if (response.status !== 201 || response.headers.get('content-type')?.split(';')[0] !== 'application/json') throw Error();
         const result = link.parse(await response.json());
         if (result.id === item.id || result.revision !== 1 || result.status !== 'active' ||
+            response.headers.get('etag') !== '"sl-' + result.id + '-v1"' ||
+            result.usageLimit || result.passwordProtected || result.folderId != null || result.tagIds?.length ||
+            !/^[a-z0-9]{6}$/.test(result.slug) ||
             !parseShortUrl(result.shortUrl) || result.shortUrl === item.shortUrl ||
+            new URL(result.shortUrl).origin !== new URL(item.shortUrl).origin ||
             new URL(result.shortUrl).pathname !== '/' + result.slug ||
             result.destinationUrl !== item.destinationUrl) throw Error();
         pending.current = null;
         return { duplicate: result.shortUrl };
       }
-      if (response.status !== 200) throw Error();
-      const result = detailedLink.parse(await response.json());
-      const etag = response.headers.get('etag');
-      if (result.id !== item.id || result.revision !== item.revision + 1 || etag !== '"sl-' + item.id + '-v' + result.revision + '"' ||
-          result.shortUrl !== item.shortUrl || !parseDestination(result.destinationUrl) ||
-          new URL(result.shortUrl).pathname !== '/' + result.slug ||
-          (op === 'delete') !== (result.status === 'deleted') ||
-          (patch && !confirmsPatch(item, result, patch))) throw Error();
+      const updated = await readLinkReceipt(item, response, change);
       pending.current = null;
-      return { updated: { ...result, etag } };
+      return { updated };
     } catch {
       setFailure({ message: '変更結果を確認できません。同じ内容で再試行するか、一覧を再取得してください。', uncertain: true });
     } finally {

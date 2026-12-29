@@ -1,5 +1,6 @@
 import { button, pane, openLink, closeLink, openTool, rowCommand, toggleFavorite, startImport, manage as openManagement } from './ui.mjs';
 import { exerciseAliases } from './alias-flow.mjs';
+import { exerciseCreateOptions } from './create-options-flow.mjs';
 import { ruleFlow } from './rule-flow.mjs';
 import { searchFlow } from './search-flow.mjs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -86,7 +87,9 @@ test('isolated web build → signed session → SQLite → public redirect', asy
           body:chunks.length || streamEmptyPost ? Buffer.concat(chunks) : undefined});
         const response = await app.fetch(request, env, ctx);
         const url = new URL(request.url);
-        if (url.pathname.startsWith('/internal/api/')) statuses.push(response.status);
+        if (url.pathname.startsWith('/internal/api/')) {
+          statuses.push([req.method, url.pathname.slice('/internal/api/'.length), response.status]);
+        }
         if (url.pathname === '/') documents.push(response.status);
         if (width===320 && !lostSlug && req.method==='POST' &&
             url.pathname==='/internal/api/links' && response.status===201) {
@@ -158,15 +161,27 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const destination = 'https://destination.test/article?keep=1#part';
     await page.getByRole('textbox',{name:'リンク先URL'}).fill(destination);
     await page.getByRole('button',{name:'短縮する'}).click();
-    if (width===320) {
-      await page.getByRole('button',{name:'同じ操作を再試行'}).click();
-      assert.ok(lostSlug);
-    }
-    await page.getByText(/短縮URLを作成しました|確認できません|ログインが必要/).first().waitFor();
     const row = page.getByRole('listitem').filter({hasText:'short.test/'});
+    const read = ['GET','links',200];
+    const createAttempt = [['GET','csrf',200],['POST','links',201],read];
+    if (width===320) {
+      // A lost response must expose the saved row even before a retry.
+      await row.waitFor();
+      assert.ok(lostSlug);
+      assert.ok((await row.innerText()).includes('short.test/'+lostSlug));
+      assert.equal(await page.getByRole('textbox',{name:'短縮URL',exact:true}).count(),0);
+      assert.deepEqual(statuses,[read,...createAttempt]);
+      await page.getByRole('button',{name:'同じ操作を再試行'}).click();
+    }
+    await page.getByText(/短縮URLを作成しました/).first().waitFor();
     await row.waitFor();
     // Only the permanent desktop navigation reads folders on initial load.
-    assert.deepEqual(statuses,width===320 ? [200,200,201,200,201,200] : [200,200,200,201,200]);
+    if (width===320) {
+      assert.deepEqual(statuses,[read,...createAttempt,...createAttempt]);
+    } else {
+      assert.deepEqual(statuses.slice(0,2).sort(),[['GET','folders',200],read]);
+      assert.deepEqual(statuses.slice(2),createAttempt);
+    }
     const short = await page.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue();
     assert.match(short,/^https:\/\/short\.test\/[a-z0-9]{6}$/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM links').get().n,1);
@@ -186,6 +201,13 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await page.getByText(/短縮URLとの一致を確認/).waitFor();
     assert.ok(await page.getByRole('button',{name:'PNGで保存'}).isEnabled());
     await button(page.getByRole('dialog',{name:'QRコード'}),'閉じる').click();
+    const openCreated = button(page, '詳細を開く');
+    await openCreated.click();
+    await pane(page).getByText(short, {exact:true}).waitFor();
+    assert.equal(await pane(page).getByRole('textbox',{name:'リンク先URL'}).inputValue(),destination);
+    await closeLink(page);
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '詳細を開く');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM links').get().n,1);
     for (const method of ['GET','HEAD']) {
       const response = await redirect.fetch(new Request(short+'?drop=1',{method}),{CORE_DB:binding});
       assert.equal(response.status,302);
@@ -205,6 +227,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await editor.getByRole('combobox',{name:'公開設定'}).selectOption('paused');
     await save();
     await row.getByText('試験用',{exact:true}).waitFor();
+    const creation = page.getByRole('region',{name:'リンクを短縮'});
+    await creation.getByText(/停止中のため転送されません/).waitFor();
     for (const method of ['GET','HEAD']) {
       const stopped = await redirect.fetch(new Request(short,{method}),{CORE_DB:binding});
       assert.equal(stopped.status,410);
@@ -244,8 +268,17 @@ test('isolated web build → signed session → SQLite → public redirect', asy
       await row.waitFor({state:'detached'});
     };
     await confirm('ごみ箱に移動');
+    await creation.getByText('作成したリンクはごみ箱にあります。').waitFor();
+    for (const action of ['URLをコピー','QRコードを表示','詳細を開く']) {
+      assert.equal(await button(creation,action).count(),0);
+    }
+    assert.equal(await creation.getByRole('textbox',{name:'短縮URL',exact:true}).count(),0);
+    assert.ok(await button(creation,'別のリンクを作る').isEnabled());
     await button(page.getByRole('navigation',{name:'メイン'}),'ごみ箱').click();
     await confirm('復元');
+    await creation.getByText(/停止中のため転送されません/).waitFor();
+    assert.equal(await creation.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue(),short);
+    assert.ok(await button(creation,'URLをコピー').isEnabled());
     await page.getByText('条件に合うリンクがありません。').waitFor();
     assert.deepEqual({...db.prepare('SELECT status,revision FROM links').get()},{status:'paused',revision:5});
     await page.getByRole('combobox',{name:'状態'}).selectOption('paused');
@@ -487,6 +520,55 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     assert.equal(db.prepare('SELECT status FROM links WHERE id=?').get(id).status,'active');
     assert.equal(db.prepare('SELECT status FROM links WHERE id<>?').get(id).status,'paused');
     assert.equal(db.prepare('SELECT revision FROM links WHERE id<>?').get(id).revision,firstRevision);
+    // Change only expiry across a paused and a published link. The first
+    // response is lost after commit. Replaying it must not add a revision.
+    const statusFilter = page.getByRole('combobox',{name:'状態'});
+    assert.equal(await statusFilter.inputValue(),'active');
+    await original.waitFor();
+    assert.equal(await row.count(),1);
+    await statusFilter.selectOption('');
+    await row.nth(1).waitFor();
+    const expiry = async () => {
+      await selectAll();
+      await batch();
+      await button(dialog,'公開期限を変更（2件）').click();
+    };
+    const beforeExpiry = [currentRevision(), otherRevision()];
+    await expiry();
+    const commitEnd = button(dialog,'期限を変更する');
+    assert.ok(await commitEnd.isDisabled());
+    const ends = dialog.getByLabel('終了日時（日本時間）');
+    await ends.fill('2099-01-02T00:30');
+    await dialog.getByText('変更対象 2 / 2 件').waitFor();
+    assert.equal(await dialog.getByText(/→ 2099-01-02 00:30/).count(),2);
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+    losePatchResponse = true;
+    await commitEnd.click();
+    await dialog.getByText(/結果未確認/).waitFor();
+    assert.ok(await ends.isDisabled());
+    assert.equal(db.prepare('SELECT count(*) n FROM links WHERE expires_at=?').get(Date.parse('2099-01-01T15:30:00Z')).n,1);
+    await button(dialog,'未確認・未実行分を再試行').click();
+    await dialog.getByText('期限変更済み 2 / 2 件').waitFor();
+    assert.deepEqual([currentRevision(), otherRevision()], beforeExpiry.map(r => r + 1));
+    assert.equal(db.prepare('SELECT count(*) n FROM links WHERE expires_at=?').get(Date.parse('2099-01-01T15:30:00Z')).n,2);
+    assert.equal(db.prepare("SELECT count(*) n FROM links WHERE status='paused'").get().n,1);
+    await refresh();
+    await selectAll();
+    await batch();
+    await button(dialog,'停止中のリンクを再開（1件）').click();
+    await dialog.getByText(/2099-01-02 00:30/).waitFor();
+    await button(dialog,'再開する').click();
+    await dialog.getByText('再開済み 1 / 1 件').waitFor();
+    assert.deepEqual([currentRevision(), otherRevision()], [beforeExpiry[0]+1, beforeExpiry[1]+2]);
+    assert.equal(db.prepare("SELECT count(*) n FROM links WHERE status='active' AND expires_at IS NOT NULL").get().n,2);
+    await refresh();
+    await expiry();
+    await dialog.getByLabel('終了日時の扱い').selectOption('clearExpiry');
+    await button(dialog,'期限を解除する').click();
+    await dialog.getByText('期限変更済み 2 / 2 件').waitFor();
+    assert.equal(db.prepare("SELECT count(*) n FROM links WHERE status='active' AND expires_at IS NULL").get().n,2);
+    assert.equal(tagCount(),1);
+    await refresh();
     await startImport(page);
     await page.getByLabel('登録するURL').fill('https://one.test\nhttps://ONE.test/\ninvalid\nhttps://two.test/');
     await page.getByText('登録内容を確認',{exact:true}).click();
@@ -501,17 +583,25 @@ test('isolated web build → signed session → SQLite → public redirect', asy
       await page.getByRole('button',{name:'結果を閉じる'}).click();
 
       const destination='https://'+format+'.test/item?q=1#part';
-      const input=format==='csv'?'destinationUrl,status\r\n'+destination+',active\r\nhttps://skip.test/,paused':
-        JSON.stringify([{destinationUrl:destination},{destinationUrl:'https://skip.test/',expiresAt:'2020-01-01T00:00:00.000Z'}]);
+      const title='資料 '+format;
+      const input=format==='csv'?'destinationUrl,status,title\r\n'+destination+',active,'+title+
+        '\r\nhttps://skip.test/,paused,停止\r\nhttps://ONE.test,active,既存':
+        JSON.stringify([{destinationUrl:destination,title},{destinationUrl:'https://skip.test/',expiresAt:'2020-01-01T00:00:00.000Z'},
+          {destinationUrl:'https://one.test/',title:'既存'}]);
       await page.getByLabel(/ファイルを開く/).setInputFiles({
         name:'synthetic.'+format,mimeType:'text/plain',buffer:Buffer.from(input),
       });
       await page.waitForFunction(()=>document.querySelector('input[type=file]')?.disabled===false);
       assert.equal(await page.getByLabel('入力形式').inputValue(),format);
+      await page.getByRole('checkbox',{name:'名前（title）も取り込む'}).check();
       await page.getByText('登録内容を確認',{exact:true}).click();
+      await button(page,'登録済みの転送先を確認').click();
+      await page.getByText(/照合完了・登録済みの1件を除外/).waitFor();
       await page.getByRole('button',{name:'1件を公開登録'}).click();
       await page.getByText(/処理が完了しました/).waitFor();
       assert.equal(db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(destination).n,1);
+      assert.equal(db.prepare('SELECT title FROM links WHERE destination_url=?').get(destination).title,title);
+      assert.equal(db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get('https://one.test/').n,1);
     }
     assert.equal(count(),prior+4);
     // The sort persistence check reloaded without classification filters.
@@ -585,6 +675,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     await original.waitFor({state:'detached'});
     assert.equal(db.prepare('SELECT status FROM links WHERE id=?').get(id).status,'deleted');
     assert.equal(db.prepare('SELECT count(*) n FROM public_urls WHERE link_id=?').get(id).n,1);
+    await exerciseCreateOptions({page,db,origin:web.origin,width});
     await exerciseAliases({page,db,patch,binding,width,loseReply:()=>{losePatchResponse=true;}});
     await ruleFlow({page,web,post,db,binding,patch,loseSave:()=>{loseRuleResponse=true;}});
     // Use the signed document and asset entry for every optional page,
@@ -628,6 +719,8 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const importedCount=()=>db.prepare('SELECT count(*) n FROM links WHERE destination_url=?').get(imported).n;
     assert.equal(importedCount(),1);
     await button(dialog, '閉じる').click();
+    const importedSlug=db.prepare('SELECT normalized_slug FROM public_urls JOIN links ON links.id=public_urls.link_id WHERE is_primary=1 AND destination_url=?').get(imported).normalized_slug;
+    await page.getByRole('listitem').filter({hasText:'short.test/'+importedSlug}).waitFor();
     // A successful single create must not clear the pending import.
     await page.getByRole('textbox',{name:'リンク先URL'}).fill('https://single.test/ok');
     await button(page, '作成オプション').click();

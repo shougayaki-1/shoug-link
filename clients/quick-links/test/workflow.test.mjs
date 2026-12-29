@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { authorizationUrl, browserCode, createRequest, isDestination, notConfigured, quickLinks } from '../dist/index.js';
+import { authorizationUrl, browserCode, createProblem, createRequest, isDestination, notConfigured, quickLinks, raycastQuickLinks } from '../dist/index.js';
 import { profile, origin, raycastRedirect } from '../dist/profile.js';
+import { period, periodLabel, primaryTerm, readPage, watchPeriods } from '../dist/input.js';
 
 const issuer = 'https://synthetic.cloudflareaccess.com';
 const browser = {
@@ -15,7 +16,8 @@ const redirect = browser.redirectUri;
 const id = '01940000-0000-7000-8000-000000000001';
 const link = { id, shortUrl:'https://short.test/demo', slug:'demo', destinationUrl:'https://site.test/article?hidden=private',
   createdAt:'2026-12-01T00:00:00.000Z', revision:1, status:'active' };
-const item = {...link, title:'Sample', description:'sensitive',etag:'"1"',isFavorite:true};
+const etag = '"sl-'+id+'-v1"';
+const item = {...link, title:'Sample', description:'sensitive',etag,isFavorite:true};
 const proof = {code:'sample.code',verifier:'A'.repeat(43)};
 const challenge = verifier => createHash('sha256').update(verifier).digest('base64url');
 const grant = { access_token:'oauth:sample-access', refresh_token:'sample-refresh', token_type:'bearer', expires_in:900 };
@@ -24,6 +26,82 @@ const storage = value => ({
   value, async load(){ return this.value; }, async save(next){ this.value=next; }, async clear(){ this.value=null; },
 });
 const create = createRequest().begin(link.destinationUrl,link.slug);
+
+test('only the separate Raycast action can request a week, pinned to the click at the JST boundary',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2024-02-29T14:59:59.999Z')});
+  const requests=[];
+  const store=storage(session());
+  const target={id,shortUrl:item.shortUrl};
+  const signal=new AbortController().signal;
+  const send=async req=>{
+    requests.push(req);
+    const url=new URL(req.url);
+    const from=Date.parse(url.searchParams.get('from'));
+    const days=[
+      ['complete',false,0,0],['missing',null,null,null],['partial',true,12,0],['unrecorded',null,null,null],
+      ['partial',false,null,null],['complete',true,null,null],['complete',false,8,5],
+    ];
+    return Response.json({timeZone:'Asia/Tokyo',link:{id,slug:item.slug},hourly:null,dimension:null,
+      daily:days.map(([status,sampled,clicks,botClicks],i)=>({date:new Date(from+i*86400000).toISOString().slice(0,10),
+        status,sampled,clicks,botClicks,uniqueEstimate:null}))});
+  };
+  const browserRun=quickLinks(metadata,store,()=>assert.fail(),send);
+  const raycast=profile('raycast',JSON.stringify({...browser,redirectUri:raycastRedirect}));
+  const run=raycastQuickLinks(raycast,store,()=>assert.fail(),send);
+  assert.equal(browserRun.report,undefined);
+  for (const execute of [browserRun,run]) {
+    for (const action of [{kind:'analytics',...target},{kind:'report',...target},{kind:'list',analytics:true}])
+      assert.equal((await execute(action)).kind,'error');
+  }
+  for (const configuration of [null,metadata])
+    assert.deepEqual(await raycastQuickLinks(configuration,store,()=>assert.fail(),send).report(target,signal),
+      {kind:'error',error:notConfigured});
+  for (const shortUrl of [target.shortUrl+'?private',target.shortUrl.toUpperCase(),target.shortUrl+'#fragment'])
+    assert.equal((await run.report({id,shortUrl},signal)).kind,'error');
+  assert.equal(requests.length,0);
+  const first=run.report(target,signal);
+  const closed=new AbortController();
+  const discarded=run.report(target,closed.signal);
+  closed.abort();
+  t.mock.timers.tick(1);
+  const second=run.report(target,signal);
+  assert.equal((await discarded).kind,'error');
+  const a=await first,b=await second;
+  assert.deepEqual([a.from,a.through,b.from,b.through],['2024-02-22','2024-02-28','2024-02-23','2024-02-29']);
+  assert.deepEqual(a.daily.map(row=>row.clicks),[0,null,12,null,null,null,8]);
+  assert.deepEqual(requests.map(req=>[req.method,req.url,req.headers.get('Authorization')]),[a,b].map(row=>
+    ['GET',origin+'/api/v1/links/'+id+'/analytics?from='+row.from+'&through='+row.through,'Bearer old']));
+
+  const controller=new AbortController();
+  const popped=raycastQuickLinks(raycast,store,()=>assert.fail(),async req=>{
+    controller.abort();
+    return send(req);
+  });
+  assert.equal((await popped.report(target,controller.signal)).kind,'error');
+  assert.equal(requests.at(-1).signal.aborted,true);
+  const signingOut=raycastQuickLinks(raycast,store,()=>assert.fail(),async req=>{
+    await store.clear();
+    return send(req);
+  });
+  const afterLogout=await signingOut.report(target,signal);
+  assert.equal(afterLogout.kind,'error');
+  assert.match(afterLogout.error,/認証/);
+  assert.equal(store.value,null);
+});
+
+test('Raycast reports explain refusals without echoing private responses',async ()=>{
+  const p=profile('raycast',JSON.stringify({...browser,redirectUri:raycastRedirect}));
+  const signal=new AbortController().signal;
+  const store=storage({...session(),refreshToken:undefined});
+  const statusCases=[[401,/認証/],[403,/閲覧権限/],[404,/選び直して/],[503,/設定/],[429,/しばらく/]];
+  for (const [status,reason] of statusCases) {
+    const run=raycastQuickLinks(p,store,()=>assert.fail(),async()=>new Response('private',{status}));
+    const reply=await run.report(item,signal);
+    assert.equal(reply.kind,'error');
+    assert.match(reply.error,reason);
+    assert.doesNotMatch(JSON.stringify(reply),/private|old|daily/);
+  }
+});
 
 test('build profiles pin issuer, redirect type and staging resource, default is offline',async ()=>{
   assert.equal(profile('browser'),null);
@@ -141,7 +219,7 @@ test('a rotated token is reused on the queued operation and the original write k
       assert.deepEqual(body,{destinationUrl:link.destinationUrl,slug:link.slug});
       calls.push([auth,req.headers.get('idempotency-key')]);
       if(auth==='Bearer old') return new Response('sensitive',{status:401});
-      return Response.json(link,{status:201,headers:{ETag:'"1"'}});
+      return Response.json(link,{status:201,headers:{ETag:etag}});
     }
     calls.push(['read',auth]);
     assert.deepEqual(Object.fromEntries(url.searchParams),{status:'active',favorite:'true',q:'例',limit:'10'});
@@ -149,7 +227,7 @@ test('a rotated token is reused on the queued operation and the original write k
   });
   const [created,list]=await Promise.all([run(create),run({kind:'list',favorite:true,q:'例'})]);
   assert.deepEqual(created,{kind:'created',shortUrl:link.shortUrl});
-  assert.deepEqual(list,{kind:'list',items:[{title:'Sample',site:'site.test',id,shortUrl:link.shortUrl}],cursor:'next'});
+  assert.deepEqual(list,{kind:'list',items:[{title:'Sample',site:'site.test',id,shortUrl:link.shortUrl,favorite:true,periodUnknown:true}],cursor:'next'});
   assert.deepEqual(calls,[['Bearer old',create.key],'refresh',['Bearer oauth:sample-access',create.key],['read','Bearer oauth:sample-access']]);
   assert.equal(store.value.refreshToken,grant.refresh_token);
   assert.doesNotMatch(JSON.stringify([created,list]),/private|sensitive|sample-access/);
@@ -177,13 +255,13 @@ test('rejects hostile inputs, arbitrary operations and bad list responses withou
     count++;
     return Response.json({items:[{...item,status:'deleted'}],nextCursor:'next'});
   });
-  for(const value of [null,'file:///tmp/foo','chrome://settings','data:text/plain,hello','https://a:b@private.test',
+  for(const value of [null,'file:///tmp/foo','chrome://settings','data:text/plain,hello','https://a:b@private.test','https://@site.test/',
     'https:relative','https://a.test/path\nsecret','https://a.test/space here','https://a.test/'+ 'x'.repeat(4096)]) {
     assert.equal(isDestination(value),false);
     assert.equal((await run({...create,destinationUrl:value})).kind,'error');
   }
   for(const action of [{kind:'open',url:'https://example.test'},{kind:'delete',id},
-    {...create,slug:'bad slug'},{...create,clientId:'unknown'},{kind:'list',q:'a'.repeat(257)}]) {
+    {...create,slug:'bad slug'},{...create,title:'a'.repeat(513)},{...create,clientId:'unknown'},{kind:'list',q:'a'.repeat(257)}]) {
     assert.equal((await run(action)).kind,'error');
   }
   assert.equal(count,0);
@@ -198,6 +276,177 @@ test('rejects hostile inputs, arbitrary operations and bad list responses withou
   assert.equal(intent.begin(link.destinationUrl,'').key,first.key);
   intent.complete(first);
   assert.notEqual(intent.begin(link.destinationUrl,'').key,first.key);
+});
+
+test('create verifies the destination, slug, state and initial settings before offering a short URL',async()=>{
+  const form=createRequest();
+  const action=form.begin('https://SITE.test:443',' Demo ',' 資料 ');
+  const receipt={...link,destinationUrl:'https://site.test/',folderId:null,tagIds:[]};
+  const accept=(body,tag=etag)=>Response.json(body,{status:201,headers:{ETag:tag}});
+  const send=reply=>quickLinks(metadata,storage(session()),async()=>assert.fail(),reply);
+  const api=send(async req=>{
+    assert.deepEqual(await req.json(),{destinationUrl:'https://SITE.test:443',slug:'Demo',title:'資料'});
+    return accept(receipt);
+  });
+  assert.deepEqual(await api(action),{kind:'created',shortUrl:link.shortUrl});
+  for (const tag of [etag.replace('-v1','-v2'),etag.replace('0001-v1','0002-v1')]) {
+    assert.equal((await send(()=>accept(receipt,tag))(action)).uncertain,true);
+  }
+  for (const change of [
+    {destinationUrl:'https://other.test/'},{slug:'other',shortUrl:'https://short.test/other'},
+    {status:'paused'},{status:'deleted'},{revision:2},{folderId:id},{tagIds:[id]},
+  ]) {
+    const reply=await send(()=>accept({...receipt,...change}))(action);
+    assert.equal(reply.kind,'error');
+    assert.equal(reply.uncertain,true);
+    assert.doesNotMatch(JSON.stringify(reply),/https:|shortUrl|other/);
+  }
+  const auto=form.begin('https://site.test/','');
+  assert.equal((await send(()=>accept(receipt))(auto)).uncertain,true);
+  assert.deepEqual(await send(()=>accept({...receipt,slug:'a123bc',shortUrl:'https://short.test/a123bc'}))(auto),
+    {kind:'created',shortUrl:'https://short.test/a123bc'});
+});
+
+test('retry matches Core normalization, keeps the exact first body and never restarts the retry clock',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const form=createRequest();
+  const first=form.begin('https://SITE.test:443','Demo','資料');
+  form.reject(first,{kind:'error',error:'missing',uncertain:true});
+  assert.equal(form.retry('https://site.test/','demo',' 資料 ').uncertain,true);
+  assert.equal(form.retry('https://site.test/','demo','別の名前'),undefined);
+  assert.equal(form.reject(first,{kind:'error',error:'rejected'}).uncertain,true);
+  assert.deepEqual(form.begin('https://site.test/','demo',' 資料 '),first);
+  assert.notEqual(form.begin('https://site.test/','demo','別の名前').key,first.key);
+  assert.notEqual(form.begin('https://site.test/?q=1','demo','資料').key,first.key);
+  const hour=60*60*1000;
+  t.mock.timers.tick(22*hour);
+  assert.deepEqual(form.begin('https://site.test/','demo','資料'),first);
+  t.mock.timers.tick(hour);
+  assert.equal(form.begin('https://site.test/','demo','資料'),null);
+  t.mock.timers.setTime(1000001);
+  assert.equal(form.retry('https://site.test/','demo','資料').expired,true);
+  assert.equal(form.begin('https://site.test/','demo','資料'),null);
+  t.mock.timers.setTime(999999);
+  assert.equal(form.retry('https://site.test/','demo','別の名前').expired,true);
+  t.mock.timers.setTime(1000002);
+  assert.equal(form.begin('https://site.test/','Demo','別の名前'),null);
+  assert.equal(form.begin('https://site.test/','demo','資料'),null);
+  assert.equal(createProblem('https://site.test/','a'.repeat(64),'あ'.repeat(512)),'');
+  assert.match(createProblem('https://site.test/','a'.repeat(65),''),/64/);
+  assert.match(createProblem('https://site.test/','','あ'.repeat(513)),/512/);
+});
+
+test('only a first structured refusal releases the key and retry deadline',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const args = [link.destinationUrl,'Demo','案内'];
+  const form = createRequest();
+  const problem = {status:409,type:'about:blank',title:'Conflict',detail:'private',code:'slug_taken',requestId:'test'};
+  const headers = {'Content-Type':'application/problem+json'};
+  const send = reply => quickLinks(metadata,storage(session()),async()=>assert.fail(),reply);
+  const refused = send(()=>Response.json(problem,{status:409,headers}));
+  const first = form.begin(...args);
+  assert.equal(form.reject(first,await refused(first)).rejected,true);
+  assert.deepEqual(form.options(),[]);
+  t.mock.timers.tick(23*3600000);
+  const second = form.begin(...args);
+  assert.notEqual(second.key,first.key);
+  for (const response of [
+    ()=>new Response('private',{status:409}),
+    ()=>Response.json({...problem,status:422},{status:409,headers}),
+    ()=>Response.json({...problem,status:408},{status:408,headers}),
+    ()=>Response.json({...problem,status:503},{status:503,headers}),
+  ]) {
+    const pending = createRequest();
+    const intent = pending.begin(...args);
+    const failure = pending.reject(intent,await send(response)(intent));
+    assert.equal(failure.uncertain,true);
+    assert.doesNotMatch(failure.error,/private/);
+    assert.equal(pending.reject(intent,await refused(intent)).uncertain,true);
+    assert.deepEqual(pending.begin(...args),intent);
+  }
+  assert.equal(form.reject(second,{kind:'error',error:'unknown'}).uncertain,true);
+  form.reject(first,await refused(first));
+  assert.deepEqual(form.begin(...args),second);
+});
+
+test('resume selects only unresolved forms, keeps exact drafts and never revives a late or expired selection',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const form=createRequest();
+  const url=link.destinationUrl;
+  const a=form.begin(url,'Demo','会場入口');
+  const b=form.begin(url,'Visitor','来場者用');
+  assert.deepEqual(form.options(),[]);
+  for(const intent of [a,b]) form.reject(intent,{kind:'error',error:'unknown',uncertain:true});
+  const draft={url:'https://site.test/other?hidden',slug:'bad slug',title:' 書きかけ '};
+  const [first,second]=form.options(draft);
+  assert.match(first.label,/Demo.*会場入口.*site.test/);
+  assert.match(second.label,/Visitor.*来場者用.*site.test/);
+  assert.doesNotMatch(JSON.stringify(form.options()),/article|private|hidden|[0-9a-f]{8}-/);
+  const restored=form.restore(first.id,draft);
+  assert.deepEqual(restored,{url,slug:'Demo',title:'会場入口'});
+  assert.deepEqual(form.begin(url,'demo','会場入口'),a);
+  const other=form.restore(second.id,restored);
+  assert.deepEqual(other,{url,slug:'Visitor',title:'来場者用'});
+  const [,saved]=form.options(other);
+  assert.match(saved.label,/下書き.*書きかけ/);
+  const draft2={...draft,title:'別の下書き'};
+  assert.deepEqual(form.restore(saved.id,draft2),draft);
+  assert.equal(form.restore(saved.id),undefined);
+  assert.deepEqual(form.restore(form.options().at(-1).id),draft2);
+  form.complete(a);
+  assert.equal(form.restore(first.id,draft),undefined);
+  t.mock.timers.tick(23*3600000);
+  assert.match(form.options()[0].label,/再試行期限切れ/);
+  t.mock.timers.setTime(1000001);
+  assert.deepEqual(form.restore(second.id),other);
+  assert.equal(form.begin(url,'Visitor','来場者用'),null);
+  assert.equal(form.retry(url,'Visitor','来場者用').expired,true);
+  assert.equal(form.options().length,1);
+});
+
+test('elapsed time closes retries even if the wall clock still shows less than one hour',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  let elapsed = 120;
+  t.mock.method(performance,'now',()=>elapsed);
+  const form = createRequest();
+  const args = ['https://site.test/book', 'Demo', '資料'];
+  const first = form.begin(...args);
+  form.reject(first,{kind:'error',error:'unknown',uncertain:true});
+  elapsed += 23 * 60 * 60 * 1000 - 1;
+  assert.deepEqual(form.begin(...args),first);
+  elapsed++;
+  assert.equal(form.retry(...args).expired,true);
+  assert.equal(form.begin(...args),null);
+  elapsed = 121;
+  assert.equal(form.begin(...args),null);
+});
+
+test('an omitted period differs from explicit null settings on an active row',async()=>{
+  for (const [fields,expected] of [[{},'公開期間を確認できません'],[{startsAt:null},'公開期間を確認できません'],
+    [{expiresAt:null,startsAt:null},''],[{expiresAt:'2025-01-01T00:00:00.000Z'},'期限切れ']]) {
+    const run = quickLinks(metadata,storage(session()),async()=>assert.fail(),()=>
+      Response.json({items:[{...item,...fields}],nextCursor:null}));
+    const list = await run({kind:'list'});
+    assert.equal(list.kind,'list');
+    assert.equal(periodLabel(list.items[0],Date.parse('2026-12-29T00:00:00Z')),expected);
+  }
+});
+
+test('uncertain writes and failed searches give separate advice without diagnostics or stale results',async()=>{
+  const send=fn=>quickLinks(metadata,storage(session()),async()=>assert.fail(),fn);
+  for(const fail of [()=>{throw Error('private');},()=>new Response('private',{status:503}),()=>Response.json({bad:'private'})]) {
+    const run=send(fail);
+    const created=await run(create);
+    assert.equal(created.uncertain,true);
+    const read=await run({kind:'list'});
+    assert.match(read.error,/一覧/);
+    assert.doesNotMatch(read.error,/作成/);
+    assert.doesNotMatch(JSON.stringify([created,read]),/private/);
+  }
+  for(const items of [[{...item,isFavorite:false}],[{...item,isFavorite:undefined}],[{...item,etag:'"other"'}],[item,item]]) {
+    const result=await send(()=>Response.json({items,nextCursor:null}))({kind:'list',favorite:true});
+    assert.equal(result.kind,'error');
+  }
 });
 
 test('a second command signing out during delayed refresh never resurrects the session',async()=>{
@@ -222,4 +471,95 @@ test('a second command signing out during delayed refresh never resurrects the s
   assert.equal((await pending).kind,'error');
   assert.deepEqual(await first({kind:'status'}),{kind:'status',connected:false});
   assert.deepEqual(calls,['/token','/revoke','/revoke']);
+});
+
+test('search refuses a cursor cycle across pages and never sends an overlong query',async()=>{
+  const query={query:'資料',favorites:true,trail:['second','third']};
+  const load=async action=>{
+    assert.deepEqual(action,{kind:'list',q:'資料',favorite:true,cursor:'third'});
+    return {kind:'list',items:[item],cursor:'second'};
+  };
+  assert.equal((await readPage(load,query)).kind,'error');
+  assert.equal((await readPage(()=>assert.fail(),{...query,query:'長'.repeat(257)})).kind,'error');
+});
+
+test('primary lookup sends just the slug, verifies the domain and keeps a bounded, retryable cursor',async()=>{
+  const otherId = id.slice(0,-1)+'2';
+  const other = {...item,id:otherId,etag:'"sl-'+otherId+'-v1"',shortUrl:'https://other.test/demo'};
+  const dates = {startsAt:'2026-01-01T00:00:00.000Z',expiresAt:'2026-12-01T00:00:00.000Z'};
+  const calls = [];
+  const run = quickLinks(metadata,storage(session()),async()=>assert.fail(),req=>{
+    const query = Object.fromEntries(new URL(req.url).searchParams);
+    calls.push(query);
+    if (query.q === item.shortUrl) return Response.json({items:[],nextCursor:null});
+    if (!query.cursor) return Response.json({items:[other],nextCursor:'two'});
+    if (calls.length===3) return new Response('private',{status:503});
+    return Response.json({items:[other,{...item,...dates}],nextCursor:'unused'});
+  });
+  const filters = {query:item.shortUrl,favorites:true,trail:[]};
+  assert.deepEqual(await readPage(run,filters),{kind:'list',items:[],cursor:null});
+  const exact = {...filters,primary:true};
+  assert.deepEqual(await readPage(run,exact),{kind:'list',items:[],cursor:'two'});
+  const next = {...exact,trail:['two']};
+  assert.equal((await readPage(run,next)).kind,'error');
+  assert.deepEqual(await readPage(run,next),{kind:'list',cursor:null,items:[{
+    id,title:item.title,shortUrl:item.shortUrl,site:'site.test',favorite:true,
+    startsAt:Date.parse(dates.startsAt),expiresAt:Date.parse(dates.expiresAt),
+  }]});
+  const lookup = {q:'demo',limit:'200',status:'active',favorite:'true'};
+  assert.deepEqual(calls,[{...lookup,q:item.shortUrl,limit:'10'},lookup,
+    {...lookup,cursor:'two'},{...lookup,cursor:'two'}]);
+  for (const shortUrl of [item.shortUrl+'?private',item.shortUrl+'#extra',item.shortUrl+'/x',
+    'https://a@short.test/demo','https://short.test:443/demo','https://short.test/Key',
+    'https://Key.test/demo','https://short.test/%64emo']) {
+    assert.equal(primaryTerm(shortUrl),undefined);
+    assert.equal((await run({kind:'primary',shortUrl})).kind,'error');
+    assert.equal((await readPage(()=>assert.fail(),{...exact,query:shortUrl})).kind,'error');
+  }
+  const pasted = 'HTTPS://Short.Test/DEMO';
+  assert.deepEqual(primaryTerm(pasted),{shortUrl:item.shortUrl,slug:'demo'});
+  const actions=[];
+  const send=async action=>{actions.push(action);return {kind:'list',items:[],cursor:null};};
+  for (const primary of [false,true]) await readPage(send,{...filters,query:pasted,primary});
+  assert.deepEqual(actions,[
+    {kind:'list',q:pasted,favorite:true,cursor:undefined},
+    {kind:'primary',shortUrl:item.shortUrl,favorite:true,cursor:undefined},
+  ]);
+  for (const shortUrl of [pasted,'https://short.test/DEMO']) {
+    assert.equal((await run({kind:'primary',shortUrl})).kind,'error');
+  }
+  assert.equal(calls.length,4);
+  const repeated = await readPage(async()=>({kind:'list',cursor:'two',items:[]}),{...exact,trail:['two','three']});
+  assert.equal(repeated.kind,'error');
+});
+
+test('search rejects paused, deleted, duplicate and invalid-period rows even on an exact hit',async()=>{
+  const otherId = id.slice(0,-1)+'2';
+  const at = '2026-12-01T00:00:00.000Z';
+  for (const items of [[{...item,status:'paused'}],[{...item,status:'deleted'}],
+    [item,{...item,id:otherId,etag:'"sl-'+otherId+'-v1"'}],[{...item,startsAt:at,expiresAt:at}]]) {
+    const run = quickLinks(metadata,storage(session()),async()=>assert.fail(),()=>
+      Response.json({items,nextCursor:null}));
+    for (const request of [{kind:'list'},{kind:'primary',shortUrl:item.shortUrl}])
+      assert.equal((await run(request)).kind,'error');
+  }
+});
+
+test('period begins inclusively and ends exclusively, including an open view and cleanup',t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+  const scheduled = {startsAt:1002,expiresAt:2000};
+  const states = [];
+  const stop = watchPeriods([scheduled,{startsAt:3000}],()=>states.push(period(scheduled)));
+  assert.equal(period(scheduled),'scheduled');
+  assert.match(periodLabel(scheduled),/開始前/);
+  t.mock.timers.tick(2);
+  assert.deepEqual(states,['current']);
+  t.mock.timers.tick(997);
+  assert.equal(period(scheduled),'current');
+  t.mock.timers.tick(1);
+  assert.deepEqual(states,['current','expired']);
+  assert.equal(periodLabel(scheduled),'期限切れ');
+  stop();
+  t.mock.timers.tick(1000);
+  assert.equal(states.length,2);
 });

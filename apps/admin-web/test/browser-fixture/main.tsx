@@ -1,4 +1,4 @@
-import { listFixture, listLinks } from './list.tsx';
+import { listFixture, listLinks, receipt } from './list.tsx';
 import { internalCreate } from '../../src/features/links/quick-create/internal.ts';
 import { createRoot } from 'react-dom/client';
 import { AdminApp } from '../../src/AdminApp.tsx';
@@ -10,7 +10,6 @@ const fixture: FixtureState = { calls: [], clipboard: null };
 Object.defineProperty(window, 'quickCreateFixture', { value: fixture });
 
 const scenario = new URLSearchParams(location.search).get('scenario');
-const shortUrl = 'https://short.test/test-id';
 
 async function createLink(input: CreateInput): Promise<CreateOutcome> {
   if (scenario === 'web') return internalCreate(input);
@@ -21,16 +20,22 @@ async function createLink(input: CreateInput): Promise<CreateOutcome> {
   if (scenario === 'interleaved') {
     if (fixture.calls.length === 1) return { kind: 'unknown' };
     if (fixture.calls.length === 2) return { kind: 'rejected', reason: 'invalid' };
+    // A distinct operation in the same import creates a different reservation.
+    if (input.idempotencyKey !== fixture.calls[0]?.idempotencyKey) {
+      const id = '019c181a-0000-7000-8000-000000000083';
+      const another = { id, revision:1, etag:'"sl-'+id+'-v1"', slug:'abc083', shortUrl:'https://short.test/abc083' };
+      return { kind:'created', ...another };
+    }
   }
   if (scenario === 'malformed' && fixture.calls.length === 1) {
-    return { kind: 'created', shortUrl: 'https://short.test/test-id?secret=synthetic' };
+    return { kind: 'created', ...receipt, shortUrl: receipt.shortUrl + '?secret=synthetic' };
   }
   if (scenario === 'unknown-then-auth') {
     if (fixture.calls.length === 1) return { kind: 'unknown' };
     if (fixture.calls.length === 2) return { kind: 'rejected', reason: 'auth' };
   }
   if (scenario === 'forbidden') return { kind: 'rejected', reason: 'forbidden' };
-  return { kind: 'created', shortUrl };
+  return { kind: 'created', ...receipt };
 }
 
 async function writeClipboard(text: string) {

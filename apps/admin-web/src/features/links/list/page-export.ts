@@ -1,10 +1,17 @@
-import type { ListItem } from './model.ts';
+import type { ListItem, ListLinks, ListQuery } from './model.ts';
+import { scanPages, ScanError } from './scan-pages.ts';
 
 export type PageExportFormat = 'csv' | 'json';
+export type ExportScope = 'current-page' | 'selection' | 'matching';
+const filenames = {
+  'current-page':'shoug-link-page', selection:'shoug-link-selection', matching:'shoug-link-matching',
+};
 
 // Deliberately project only user-facing settings, not ETags, IDs, cursor,
 // audit information or future fields that might contain protected metadata.
-function exportRow(item: ListItem) {
+export type ExportItem = Pick<ListItem,'title'|'description'|'shortUrl'|'destinationUrl'|'status'|'startsAt'|'expiresAt'> &
+  { isFavorite?: boolean | null };
+function exportRow(item: ExportItem) {
   return {
     title: item.title,
     description: item.description,
@@ -31,13 +38,30 @@ function cell(value: string | boolean | null) {
   return '"' + (risky ? "'" : '') + text.replaceAll('"', '""') + '"';
 }
 
-export function serializePageExport(items: readonly ListItem[], format: PageExportFormat, selected = false) {
-  const filename = selected ? 'shoug-link-selection' : 'shoug-link-page';
+export async function readMatchingLinks(
+  list: ListLinks, filters: ListQuery, signal: AbortSignal, progress: (count: number) => void,
+) {
+  const rows: ExportItem[] = [];
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  await scanPages(list, filters, signal, (page, count) => {
+    // Bound how much projected data a mobile browser holds before serializing.
+    const projected = page.map(exportRow);
+    bytes += encoder.encode(JSON.stringify(projected)).byteLength;
+    if (bytes > 16 * 1024 * 1024) throw new ScanError('書き出すデータが16 MiBを超えました。条件を絞ってください。');
+    rows.push(...projected);
+    progress(count);
+  });
+  return rows;
+}
+
+export function serializePageExport(items: readonly ExportItem[], format: PageExportFormat, scope: ExportScope = 'current-page') {
+  const filename = filenames[scope];
   const rows = items.map(exportRow);
   if (format === 'json') return {
     filename: filename+'.json',
     mimeType: 'application/json;charset=utf-8',
-    text: JSON.stringify({ schemaVersion: 1, scope: selected ? 'selection' : 'current-page', items: rows }, null, 2) + '\n',
+    text: JSON.stringify({ schemaVersion: 1, scope, items: rows }, null, 2) + '\n',
   };
   return {
     filename: filename+'.csv',
@@ -47,9 +71,9 @@ export function serializePageExport(items: readonly ListItem[], format: PageExpo
   };
 }
 
-export function downloadPageExport(items: readonly ListItem[], format: PageExportFormat, selected = false) {
+export function downloadPageExport(items: readonly ExportItem[], format: PageExportFormat, scope: ExportScope) {
   if (!items.length) return;
-  const file = serializePageExport(items, format, selected);
+  const file = serializePageExport(items, format, scope);
   const url = URL.createObjectURL(new Blob([file.text], { type: file.mimeType }));
   const link = document.createElement('a');
   link.href = url;

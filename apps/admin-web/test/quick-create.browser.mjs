@@ -44,7 +44,7 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
   }
 
   const destination = 'https://target.test/article?keep=1#fragment';
-  const shortUrl = 'https://short.test/test-id';
+  const shortUrl = 'https://short.test/abc123';
 
   for (const [name, profile] of [
     ['desktop', { viewport: { width: 1280, height: 900 } }],
@@ -278,7 +278,10 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
       assert.deepEqual(request.postDataJSON(), {destinationUrl:destination});
       keys.push(request.headers()['idempotency-key']);
       if (keys.length === 1) return route.fulfill({status:401,body:'Session expired'});
-      return route.fulfill({status:201,json:{shortUrl,slug:'test-id',revision:1,status:'active',destinationUrl:destination}});
+      const id = '019c181a-0000-7000-8000-000000000099';
+      return route.fulfill({status:201,headers:{etag:'"sl-'+id+'-v1"'},json:{
+        id,shortUrl,slug:'abc123',revision:1,status:'active',destinationUrl:destination,createdAt:'2026-01-01T00:00:00.000Z',
+      }});
     });
     await page.getByRole('textbox', { name: 'リンク先URL' }).fill(destination);
     const submit = page.getByRole('button', { name: '短縮する', exact:true });
@@ -403,6 +406,56 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     assert.deepEqual(calls[0], calls[2]);
   });
 
+  await t.test('a parked draft is cleared if typed again and a recovered expired intent never submits', async sub => {
+    const page = await pageFor(sub, {}, 'unknown');
+    const input = page.getByRole('textbox', { name:'リンク先URL' });
+    const other = 'https://target.test/draft';
+    const start = Date.now();
+    await page.clock.setFixedTime(start);
+    await input.fill(destination);
+    await input.press('Enter');
+    await button(page, '同じ操作を再試行').waitFor();
+    const choose = button(page, '未確認の入力（1件）');
+    await input.fill(other);
+    await choose.click();
+    await button(page, '入力に戻す').click();
+    await button(page, '書きかけの入力を確認').waitFor();
+    await input.fill(other);
+    await input.press('Enter');
+    await button(page, 'URLをコピー').waitFor();
+    await choose.click();
+    assert.equal(await page.getByRole('combobox', { name:'入力を選択' }).count(), 0);
+    await page.clock.setFixedTime(start + 23 * 3600_000);
+    await button(page, '入力に戻す').click();
+    await page.getByText(/再試行期限を過ぎました/).waitFor();
+    assert.equal(await input.inputValue(), destination);
+    await input.press('Enter');
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 2);
+  });
+
+  await t.test('monotonic expiry blocks an uncertain creation even when the wall clock stands still', async sub => {
+    const page = await pageFor(sub, { viewport: { width: 320, height: 800 } }, 'unknown');
+    const input = page.getByRole('textbox', { name: 'リンク先URL' });
+    const elapsed = value => page.evaluate(value => {
+      Object.defineProperty(performance, 'now', { configurable:true, value:() => value });
+    }, value);
+    await page.clock.setFixedTime(Date.now());
+    await elapsed(250);
+    await input.fill(destination);
+    await input.press('Enter');
+    const retry = page.getByRole('button', { name:'同じ操作を再試行' });
+    await retry.waitFor();
+    await elapsed(250 + 23 * 3600_000);
+    await retry.click();
+    await page.getByText(/再試行期限を過ぎました/).waitFor();
+    await elapsed(250);
+    await input.fill('https://target.test/other');
+    await input.fill(destination);
+    await input.press('Enter');
+    assert.ok(await page.getByRole('button', { name:'再試行期限切れ' }).isDisabled());
+    assert.equal(await page.evaluate(() => window.quickCreateFixture.calls.length), 1);
+  });
+
   await t.test('a denied retry cannot extend the first attempt window or allocate a new key on re-entry', async sub => {
     const page = await pageFor(sub, { viewport: { width: 320, height: 800 } }, 'unknown-then-auth');
     const input = page.getByRole('textbox', { name: 'リンク先URL' });
@@ -484,10 +537,11 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     const scripts = readdirSync(assetRoot).filter(name => name.endsWith('.js'));
     assert.ok(scripts.length > 0);
     for (const script of scripts) {
-      assert.doesNotMatch(readFileSync(new URL(script, assetRoot), 'utf8'), /quickCreateFixture|short\.test\/test-id|合成テスト専用/);
+      assert.doesNotMatch(readFileSync(new URL(script, assetRoot), 'utf8'), /quickCreateFixture|short\.test\/(?:test-id|abc123)|合成テスト専用/);
     }
     const built = await preview({ root, preview: { host: '127.0.0.1', port: 0, strictPort: true } });
-    sub.after(() => new Promise((resolve, reject) => built.httpServer.close(error => error ? reject(error) : resolve())));
+    // Vite also closes unfinished sockets that can outlive the preview page.
+    sub.after(() => built.close());
     const addr = built.httpServer.address();
     assert.equal(addr.address, '127.0.0.1');
     const page = await pageFor(sub, {}, '', '/', 'http://127.0.0.1:' + addr.port);

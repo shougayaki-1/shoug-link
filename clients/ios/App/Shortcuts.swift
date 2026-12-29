@@ -41,11 +41,15 @@ struct CreateShortLink: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     @Parameter(title: "転送先URL") var destination: URL
     @Parameter(title: "スラッグ") var slug: String?
+    @Parameter(title: "名前") var linkName: String?
 
     func perform() async throws -> some IntentResult & ReturnsValue<SavedLink> {
-        let input = try CreateLink(destination: destination.absoluteString, slug: slug ?? "")
+        let input = try CreateLink(destination: destination.absoluteString, slug: slug ?? "", title: linkName ?? "")
         let client = try AppServices.connected()
-        try await requestConfirmation(actionName: .create, dialog: "このURLを短縮しますか？ \(input.destinationUrl)")
+        var summary = input.destinationUrl
+        if let title = input.title { summary += "\n名前：\(title)" }
+        if let slug = input.slug { summary += "\nスラッグ：\(slug)" }
+        try await requestConfirmation(actionName: .create, dialog: "このURLを短縮しますか？ \(summary)")
         return .result(value: SavedLink(try await client.create(input, key: UUID())))
     }
 }
@@ -54,8 +58,13 @@ struct FindLinks: AppIntent {
     static let title: LocalizedStringResource = "短縮リンクを検索"
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     @Parameter(title: "検索語") var search: String?
+    @Parameter(title: "お気に入りのみ", default: false) var favorites: Bool
+    @Parameter(title: "主URLの完全一致", default: false) var matchShortURL: Bool
+
     func perform() async throws -> some IntentResult & ReturnsValue<[SavedLink]> {
-        .result(value: try await LinkQuery().entities(matching: search ?? ""))
+        let links = try await LinkSearch.shortcutResults(query: search, favorites: favorites,
+                                                         matchShortURL: matchShortURL, using: AppServices.connected())
+        return .result(value: links.map(SavedLink.init))
     }
 }
 

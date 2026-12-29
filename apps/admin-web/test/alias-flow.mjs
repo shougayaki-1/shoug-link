@@ -54,6 +54,15 @@ export async function exerciseAliases({page,db,binding,width,patch,loseReply}) {
   await serve(short,302);
   await serve(alias,302);
   await fits();
+  const qr=existing.getByRole('button',{name:'QRコード',exact:true});
+  await qr.click();
+  await dialog.getByText(/短縮URLとの一致を確認/).waitFor();
+  await dialog.getByText(alias,{exact:true}).filter({visible:true}).waitFor();
+  assert.equal(await dialog.getByRole('button',{name:'PNGで保存'}).isEnabled(),true);
+  await page.keyboard.press('Escape');
+  await qr.waitFor();
+  assert.ok(await qr.evaluate(element=>element===document.activeElement));
+  assert.equal(current(),record.revision+1);
   // Simulate unavailable clipboard access without touching the host clipboard.
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true}));
   await select('コピー');
@@ -69,6 +78,7 @@ export async function exerciseAliases({page,db,binding,width,patch,loseReply}) {
   const paused=current();
   await click('同じ操作を再試行');
   await existing.getByText('別名は停止中').waitFor();
+  assert.ok(await qr.isDisabled());
   assert.equal(current(),paused);
   await serve(short,302);
   await select('再開');
@@ -89,6 +99,7 @@ export async function exerciseAliases({page,db,binding,width,patch,loseReply}) {
   await dialog.getByText(/未反映の操作/).waitFor();
   await existing.waitFor();
   assert.equal(await existing.getByRole('button',{name:'削除'}).isDisabled(),true);
+  assert.ok(await qr.isDisabled());
   assert.equal(current(),prior+1);
   await fits();
   await click('一覧を再取得');

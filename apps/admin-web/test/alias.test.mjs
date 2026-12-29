@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {changeAlias,loadAliases} from '../src/features/links/aliases/requests.ts';
+import {changeAlias,confirmAliasQr,eligibleAlias,loadAliases} from '../src/features/links/aliases/requests.ts';
 import {webMutation} from '../src/features/links/quick-create/internal.ts';
 
 const id='00000000-0000-7000-8000-000000000001';
@@ -12,6 +12,23 @@ const tag=revision=>'"sl-'+id+'-v'+revision+'"';
 const path='/internal/api/links/'+id+'/aliases';
 const signal=()=>AbortSignal.timeout(2000);
 
+test('only a distinct, active reservation on one matching verified domain can be used for an alias QR',()=>{
+  const primary = 'https://short.test/main';
+  const state = {domains:[domain], aliases:[alias]};
+  assert.equal(eligibleAlias(state, alias, primary), true);
+  assert.equal(eligibleAlias(state, alias, alias.shortUrl), false);
+  const second = {id:other, hostname:'second.test', isDefault:false};
+  const sameSlug = {...alias, id, domainId:other, shortUrl:'https://second.test/qr'};
+  const both = {domains:[domain, second], aliases:[alias, sameSlug]};
+  assert.equal(eligibleAlias(both, sameSlug, primary), true);
+  for (const invalid of [
+    {domains:[]}, {domains:[second]}, {domains:[domain,{...domain,id:other}]},
+    {aliases:[]}, {aliases:[{...alias,enabled:false}]}, {aliases:[{...alias,deletedAt:alias.createdAt}]},
+    {aliases:[{...alias,id}]}, {aliases:[alias,{...alias,id}]}, {aliases:[alias,{...sameSlug,id:other}]},
+    {aliases:[{...alias,domainId:other}]},
+  ]) assert.equal(eligibleAlias({...state,...invalid},alias,primary), false);
+});
+
 test('alias writes require the correct fixed path and method before requesting CSRF',async t=>{
   const blocked=t.mock.method(globalThis,'fetch',()=>{throw Error('unexpected request');});
   for (const [route,method] of [[path,'DELETE'],[path,'PATCH'],[path+'/'+other,'POST'],
@@ -19,6 +36,33 @@ test('alias writes require the correct fixed path and method before requesting C
     await assert.rejects(webMutation(route,method,'key'),/Invalid route/);
   }
   assert.equal(blocked.mock.callCount(),0);
+});
+
+test('alias QR checks the same parent revision and verifies usage only when enabled',async t=>{
+  const current = {domains:[domain], aliases:[alias], revision:1, etag:tag(1)};
+  let revision = 1, usageReads = 0, denied = false;
+  const usage = {linkId:id, revision, usageLimit:null, usedCount:1};
+  t.mock.method(globalThis,'fetch',async (url, options)=>{
+    assert.equal(options.cache,'no-store');
+    assert.equal(options.mode,'same-origin');
+    if (url === '/internal/api/domains?limit=200') return Response.json({items:[domain],nextCursor:null});
+    if (url === path+'?limit=200') return Response.json({linkId:id,revision,items:[alias],nextCursor:null},
+      {headers:{ETag:tag(revision)}});
+    assert.equal(url,'/internal/api/links/'+id+'/usage-limit');
+    usageReads++;
+    return denied ? new Response(null,{status:403}) : Response.json(usage,{headers:{ETag:tag(1)}});
+  });
+  const verify = enabled=>confirmAliasQr(id,'https://short.test/main',current,alias,enabled,signal());
+  await verify(false);
+  assert.equal(usageReads,0);
+  await verify(true);
+  assert.equal(usageReads,1);
+  usage.linkId = other;
+  await assert.rejects(verify(true),{ reason:'stale' });
+  denied = true;
+  await assert.rejects(verify(true),{ reason:'denied' });
+  revision++;
+  await assert.rejects(verify(false),{ reason:'stale' });
 });
 
 test('load all verified domain pages and reject an incomplete or mismatched alias list',async t=>{

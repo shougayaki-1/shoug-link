@@ -157,6 +157,17 @@ export function isPublicShortUrl(value:{slug:string;shortUrl:string}) {
   const host=new URL(value.shortUrl).hostname;
   return publicHostname.safeParse(host).success && value.shortUrl==='https://'+host+'/'+value.slug;
 }
+
+// Match pasted addresses like a redirect GET. Only fold ASCII input. Keep
+// isPublicShortUrl strict for API responses and do not normalize extra paths.
+export function primaryUrlForLookup(input:string) {
+  if (input.length > 326 || /[^\x21-\x7e]/.test(input)) return;
+  const shortUrl = input.toLowerCase();
+  if (!shortUrl.startsWith('https://')) return;
+  const slug = shortUrl.slice(shortUrl.lastIndexOf('/') + 1);
+  if (isPublicShortUrl({shortUrl,slug})) return {shortUrl,slug};
+}
+
 export const publicDomain = z.strictObject({id:linkId,hostname:publicHostname,isDefault:z.boolean()});
 export const domainPage = z.strictObject({items:publicDomain.array().max(200),nextCursor:pageQuery.shape.cursor.unwrap().nullable()});
 export const createAliasInput = z.strictObject({domainId:linkId,slug:createInput.shape.slug.unwrap()});
