@@ -71,6 +71,8 @@ test('local HTTPS analytics through a signed session, isolated D1s and desktop/m
     await page.clock.setFixedTime(new Date(date(0) + 'T12:00:00+09:00'));
     page.setDefaultTimeout(7000);
     const button=name=>page.getByRole('button',{name,exact:true});
+    const summary=page.getByRole('region',{name:'選択期間の転送数（推定）',exact:true});
+    const priorSummary=page.getByRole('region',{name:'前の同期間の転送数（推定）',exact:true});
     const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const first=calls.length;
     await page.goto(web.origin);
@@ -99,7 +101,7 @@ test('local HTTPS analytics through a signed session, isolated D1s and desktop/m
     await fits();
     api=enabled;
     await button('再試行').click();
-    await page.getByText('8 件',{exact:true}).waitFor();
+    await summary.getByText('8 件',{exact:true}).waitFor();
     await page.getByText('欠測',{exact:true}).waitFor();
     await page.getByText('集計済み・サンプリング',{exact:true}).waitFor();
     await fits();
@@ -108,7 +110,7 @@ test('local HTTPS analytics through a signed session, isolated D1s and desktop/m
     await page.getByLabel('前の同期間と比較').check();
     await button('分析を更新').click();
     await page.getByText('site.test',{exact:true}).waitFor();
-    await page.getByText('件数不明',{exact:true}).waitFor();
+    await priorSummary.getByText('件数不明',{exact:true}).waitFor();
     const heatmap=page.getByRole('table',{name:'日付と時間ごとの推定転送数'});
     assert.equal(await heatmap.locator('tbody tr').count(),24);
     assert.equal(await heatmap.locator('tbody tr').first().locator('td').first().textContent(),'7');
@@ -137,7 +139,7 @@ test('local HTTPS analytics through a signed session, isolated D1s and desktop/m
     assert.equal(calls.slice(start).length,2);
     assert.ok(calls.slice(start).every(path=>path.includes('dimension=referrer') && !path.includes('hourly')));
     assert.equal(await heatmap.locator('tbody tr').count(),24);
-    await page.getByText('件数不明',{exact:true}).waitFor();
+    await priorSummary.getByText('件数不明',{exact:true}).waitFor();
     await fits();
     await button('比較対象を変更').click();
     await button('比較を終了').click();
@@ -149,7 +151,7 @@ test('local HTTPS analytics through a signed session, isolated D1s and desktop/m
     await page.getByText('対象リンク　/paper',{exact:true}).waitFor();
     await page.getByText('https://short.test/paper',{exact:true}).waitFor();
     assert.ok(page.url().includes('/links/'+one+'/analytics?'));
-    await page.getByText('6 件',{exact:true}).waitFor();
+    await summary.getByText('6 件',{exact:true}).waitFor();
     await fits();
     await page.getByRole('link',{name:'すべてのリンクの分析へ'}).click();
     await page.getByLabel('リンク検索').fill('slides');
@@ -162,7 +164,7 @@ test('local HTTPS analytics through a signed session, isolated D1s and desktop/m
     await button('分析を更新').click();
     await page.getByText(/時間別に表示できるのは/).waitFor();
     await page.reload();
-    await page.getByText('2 件',{exact:true}).waitFor();
+    await summary.getByText('2 件',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('開始日').inputValue(),date(-7));
     await fits();
     await context.close();

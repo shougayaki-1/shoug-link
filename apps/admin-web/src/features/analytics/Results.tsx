@@ -29,13 +29,14 @@ export const table={
 };
 
 function Summary({data,previous=false}:{data:AnalyticsReport;previous?:boolean}) {
+  const heading=useId();
   const {daily}=data;
   const {clicks,botClicks,incomplete,sampled}=summarize(daily);
   const unknown=daily.filter(day=>day.sampled===null).length;
   const observed=daily.filter(day=>day.clicks!==null).length;
-  return <section className="sl-report-summary">
+  return <section className="sl-report-summary" aria-labelledby={heading}>
     <div>
-      <h2>{previous ? '前の同期間' : '選択期間'}の転送数（推定）</h2>
+      <h2 id={heading}>{previous ? '前の同期間' : '選択期間'}の転送数（推定）</h2>
       <span>{daily[0]!.date} 〜 {daily.at(-1)!.date}</span>
     </div>
     <strong>{clicks === null ? '件数不明' : number(clicks) + ' 件'}</strong>
