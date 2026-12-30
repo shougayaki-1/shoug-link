@@ -14,6 +14,7 @@ import { useLinkMutation } from '../useLinkMutation.ts';
 import { confirmDiscardRetry } from '../retry-window.ts';
 import { BulkActions } from './BulkActions.tsx';
 import { FilterPanel, Filters, orders } from './Filters.tsx';
+import { EmptyLinkList } from './EmptyLinkList.tsx';
 import { LinkRow, RowActions } from './LinkRow.tsx';
 import { Navigation, viewName } from './Navigation.tsx';
 import { PageExport } from './PageExport.tsx';
@@ -67,7 +68,6 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const current = detail.item;
   const chosen = page?.items.filter(item => selection?.includes(item.id)) ?? [];
   const editable = chosen.filter(item => item.status !== 'deleted');
-  const filtered = !!(filters.q || filters.status || filters.favorite || filters.folderId || filters.tagIds || cursors.length);
   const closePanel = () => setPanel(undefined);
 
   function reset(query: ListQuery, exact?: boolean) {
@@ -270,10 +270,10 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
           : list.exact && !page.items.length ? <PrimarySearchEmpty checked={page.searchAfter?.checked} more={list.moreMatches}
               disabled={editingSearch} deleted={filters.status === 'deleted'}
               toggleTrash={() => apply({ ...filters, status:filters.status === 'deleted' ? undefined : 'deleted' })} />
-          : !page.items.length ? <div className="sl-empty">
-            <p role="status">{filtered ? '条件に合うリンクがありません。' : 'まだリンクがありません。'}</p>
-            {filtered && <Button onClick={() => apply({})}>すべてのリンクを表示</Button>}
-          </div> : <ul>
+          : !page.items.length ? <EmptyLinkList filters={filters} hasEarlier={cursors.length > 0} hasLater={!!page.nextCursor}
+              apply={query => { heading.current?.focus({ preventScroll: true }); apply(query); }}
+              first={() => turnPage([])} focusCreate={destination && (() => destination.current?.focus())} />
+          : <ul>
             {page.items.map(item => <LinkRow key={item.id} {...rowActions(item)}
               focused={current?.id === item.id} selecting={selection !== null} checked={!!selection?.includes(item.id)}
               toggle={() => select(ids => ids?.includes(item.id) ? ids.filter(id => id !== item.id) : [...(ids ?? []), item.id])}
