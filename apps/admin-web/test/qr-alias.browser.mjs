@@ -135,6 +135,49 @@ const noOverflow = panel=>panel.evaluate(el=>[el,...el.querySelectorAll('.MuiDia
   .every(node=>node.scrollWidth<=node.clientWidth));
 const description = control=>control.evaluate(el=>document.getElementById(el.getAttribute('aria-describedby'))?.textContent);
 
+for (const width of [320,1280]) test('filter aliases locally by host and setting at '+width,async t=>{
+  const {page,row,state,alias}=await openList(t,width,{});
+  const other={...alias,id:id(4),domainId:id(5),shortUrl:'https://other.test/poster',enabled:false};
+  const unavailable={...alias,id:id(6),domainId:id(7),shortUrl:'https://old.test/poster'};
+  state.domains.push({id:id(5),hostname:'other.test',isDefault:false});
+  state.aliases.push(other,unavailable);
+  await openTool(page,row,primary+' の別名URLを管理');
+  const dialog=page.getByRole('dialog',{name:'別名URLの管理'});
+  const filter=dialog.getByRole('combobox',{name:'表示する別名'});
+  const query=dialog.getByRole('textbox',{name:'別名URLを絞り込む'});
+  const group=item=>dialog.getByRole('group',{name:item.shortUrl,exact:true});
+  await group(alias).waitFor();
+  await dialog.getByText(/使用回数は、このリンク単位で共有/).waitFor();
+  assert.ok(await group(other).isVisible());
+  assert.ok(await group(unavailable).isVisible());
+  const read=state.read;
+  const lists=state.lists;
+  await query.fill('POSTER');
+  await dialog.getByText('3件中 3件を表示').waitFor();
+  await query.fill('other.test');
+  await dialog.getByText('3件中 1件を表示').waitFor();
+  assert.equal(await group(alias).count(),0);
+  assert.ok(await group(other).isVisible());
+  await filter.selectOption('enabled');
+  await dialog.getByText('条件に合う別名はありません。').waitFor();
+  await button(dialog,'絞り込みを解除').click();
+  assert.equal(await query.inputValue(),'');
+  await filter.selectOption('paused');
+  assert.ok(await group(other).isVisible());
+  assert.equal(await group(unavailable).count(),0);
+  await filter.selectOption('domain-unavailable');
+  assert.ok(await group(unavailable).isVisible());
+  assert.equal(await group(other).count(),0);
+  await button(dialog,'絞り込みを解除').click();
+  assert.ok(await group(alias).isVisible());
+  assert.ok(await group(other).isVisible());
+  assert.ok(await group(unavailable).isVisible());
+  assert.equal(state.read,read);
+  assert.equal(state.lists,lists);
+  assert.deepEqual(await page.evaluate(()=>[location.pathname,window.copies,sessionStorage.length]),['/',[],0]);
+  assert.equal(await noOverflow(dialog),true);
+});
+
 for (const width of [320,1280]) test('primary QR stays printable as publication starts and ends at '+width,async t=>{
   const {page,row,state} = await openList(t,width,scheduled,{height:640});
   const dialog = page.getByRole('dialog',{ name:'QRコード', exact:true });

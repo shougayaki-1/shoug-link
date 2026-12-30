@@ -198,6 +198,7 @@ struct ResultSections: View {
     private struct Code: Identifiable {
         let id = UUID()
         let image: UIImage
+        let url: URL
     }
 
     enum Name { case saved, sent(String?) }
@@ -207,6 +208,7 @@ struct ResultSections: View {
     let copy: (URL) -> Void
     var name = Name.saved
     @State private var copied = false
+    @State private var qrCopied = false
     @State private var code: Code?
     @State private var generating = false
     @State private var error = ""
@@ -216,7 +218,13 @@ struct ResultSections: View {
         Section("短縮URL") {
             Text(item.shortURL.absoluteString).font(.headline)
                 .textSelection(.enabled).accessibilityIdentifier("shortURL")
-            Label(item.host, systemImage: "arrow.right.circle").foregroundStyle(.secondary)
+            Label {
+                Text("転送先のホスト：\(item.host)")
+            } icon: {
+                Image(systemName: "arrow.right.circle")
+            }
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("destinationHost")
             if let period = item.period { PublicationLabel(period: period) }
             if verticalSize == .compact {
                 HStack {
@@ -277,14 +285,36 @@ struct ResultSections: View {
         .accessibilityIdentifier("showQR")
         .sheet(item: $code) { value in
             NavigationStack {
-                VStack(spacing: 12) {
-                    Image(uiImage: value.image).interpolation(.none).resizable().scaledToFit()
-                        .frame(maxWidth: 360, maxHeight: 360)
-                        .accessibilityLabel("短縮URLのQRコード").accessibilityIdentifier("qr")
-                    Text(item.shortURL.absoluteString).font(.headline).lineLimit(2)
-                        .multilineTextAlignment(.center)
+                ScrollView {
+                    VStack(spacing: 12) {
+                        Image(uiImage: value.image).interpolation(.none).resizable().scaledToFit()
+                            .frame(maxWidth: verticalSize == .compact ? 180 : 360,
+                                   maxHeight: verticalSize == .compact ? 160 : 360)
+                            .accessibilityLabel("短縮URLのQRコード").accessibilityIdentifier("qr")
+                        Text(value.url.absoluteString).font(.callout.monospaced())
+                            .multilineTextAlignment(.center)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("qrShortURL")
+                        Button {
+                            copy(value.url)
+                            qrCopied = true
+                        } label: {
+                            Label(qrCopied ? "コピーしました" : "短縮URLをコピー",
+                                  systemImage: qrCopied ? "checkmark" : "doc.on.doc")
+                                .frame(minHeight: 44)
+                        }
+                        .accessibilityIdentifier("copyQR")
+                        .buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding()
                 }
-                .padding()
+                .task(id: qrCopied) {
+                    guard qrCopied else { return }
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { qrCopied = false }
+                }
                 .navigationTitle("QRコード")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -299,13 +329,14 @@ struct ResultSections: View {
     private func renderQR() async {
         guard !generating else { return }
         error = ""
+        qrCopied = false
         generating = true
         defer { generating = false }
         let link = item
         do {
             let data = try await Task.detached(priority: .userInitiated) { try QRCode.png(for: link) }.value
             guard let decoded = UIImage(data: data) else { throw LinkError.qr }
-            code = Code(image: decoded)
+            code = Code(image: decoded, url: link.shortURL)
         } catch { self.error = LinkError.message(error) }
     }
 }

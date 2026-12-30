@@ -54,6 +54,9 @@ final class FlowTests: XCTestCase {
         tap(app.buttons["showQR"])
         XCTAssertTrue(app.images["qr"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.frame.contains(app.images["qr"].frame))
+        XCTAssertEqual(app.staticTexts["qrShortURL"].label, "https://short.test/demo01")
+        tap(app.buttons["copyQR"])
+        XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/demo01")
         capture("Created link and QR", in: app)
         tap(app.buttons["closeQR"])
         tab("検索", in: app)
@@ -73,7 +76,11 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "https://source.test/shared")
         capture("Share review", in: app)
         tap(app.buttons["shareCreate"])
-        tap(app.buttons["copy"])
+        tap(app.buttons["showQR"])
+        XCTAssertTrue(app.images["qr"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["qrShortURL"].label, "https://short.test/demo02")
+        tap(app.buttons["copyQR"])
+        tap(app.buttons["closeQR"])
         tap(app.buttons["finishShare"])
         XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/demo02")
         tab("接続", in: app)
@@ -460,6 +467,18 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.segmentedControls["searchMode"].exists)
         tap(row)
         XCTAssertTrue(app.staticTexts["shortURL"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["shortURL"].label, address)
+        XCTAssertFalse(app.staticTexts["clipboard"].exists)
+        tap(app.buttons["showQR"])
+        XCTAssertTrue(app.images["qr"].waitForExistence(timeout: 10))
+        let full = app.staticTexts["qrShortURL"]
+        XCTAssertTrue(full.waitForExistence(timeout: 10))
+        XCTAssertEqual(full.label, address)
+        let copy = app.buttons["copyQR"]
+        if !copy.isHittable { app.swipeUp() }
+        tap(copy)
+        XCTAssertEqual(app.staticTexts["clipboard"].label, address)
+        tap(app.buttons["closeQR"])
         XCTAssertEqual(app.staticTexts["shortURL"].label, address)
     }
 

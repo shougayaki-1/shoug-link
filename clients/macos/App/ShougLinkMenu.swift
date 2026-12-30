@@ -7,6 +7,7 @@ struct ShougLinkMenu: App {
 
     var body: some Scene {
         MenuBarExtra("shoug-link", systemImage: "link.circle") {
+            Button("URL を短縮…") { delegate.show(manualEntry: true) }
             Button("共有と接続を確認…") { delegate.show() }
             Divider()
             Button("shoug-link を終了") { NSApp.terminate(nil) }
@@ -40,7 +41,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if review.configured { NSApp.servicesProvider = service }
     }
 
-    func show() {
+    func show(manualEntry: Bool = false) {
+        if manualEntry { review.beginManualEntry() }
         if panel == nil {
             let root = ReviewView(review: review, browser: { [weak self] url in
                 guard let self, let panel = self.panel, panel.isVisible else { throw LinkError.callback }

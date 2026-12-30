@@ -6,8 +6,13 @@ struct ReviewView: View {
     let browser: @MainActor @Sendable (URL) async throws -> URL
     let write: (String) -> Bool
     @State private var discard: Exit?
+    @FocusState private var destinationFocused: Bool
 
     private enum Exit { case reset, signOut }
+
+    private func enterURL() {
+        if review.beginManualEntry() { destinationFocused = true }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -68,7 +73,10 @@ struct ReviewView: View {
             Text(verbatim: result.shortURL.absoluteString).font(.title3.bold())
                 .textSelection(.enabled).accessibilityIdentifier("shortURL")
             Label(result.host, systemImage: "arrow.right.circle").foregroundStyle(.secondary)
-        } else if let selection = review.selection, let form = review.form {
+            if review.copied {
+                Button("次の URL を入力") { enterURL() }.accessibilityIdentifier("nextURL")
+            }
+        } else if let form = review.form {
             if let pending = form.unconfirmed {
                 Text("再試行する内容").font(.headline)
                 Text(verbatim: pending.destinationUrl)
@@ -78,7 +86,7 @@ struct ReviewView: View {
                 if let title = pending.title { Text("名前　\(title)") }
                 if let slug = pending.slug { Text("スラッグ　\(slug)") }
             } else {
-                editor(form, original: selection)
+                editor(form, original: review.selection)
             }
             if let error = form.error {
                 let message = error == .uncertain
@@ -88,8 +96,9 @@ struct ReviewView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else {
-            Label("ほかのアプリで URL を選択", systemImage: "text.cursor").font(.headline)
-            Text("「サービス」から「shoug-link で URL を短縮」を選ぶと、ここで送信内容を確認できます。")
+            Label("短縮する URL を確認", systemImage: "text.cursor").font(.headline)
+            Button("URL を入力") { enterURL() }.accessibilityIdentifier("manualEntry")
+            Text("ほかのアプリで URL を選択し、「サービス」から開くこともできます。").foregroundStyle(.secondary)
             Text("選択したテキストは置き換えません。").foregroundStyle(.secondary)
         }
         if review.connection == .expired {
@@ -97,7 +106,7 @@ struct ReviewView: View {
         }
     }
 
-    private func editor(_ form: CreationForm, original: CreateLink) -> some View {
+    private func editor(_ form: CreationForm, original: CreateLink?) -> some View {
         @Bindable var form = form
         return VStack(alignment: .leading, spacing: 8) {
             Text("転送先 URL").font(.headline)
@@ -105,7 +114,9 @@ struct ReviewView: View {
                 .font(.system(.body, design: .monospaced)).lineLimit(2...6)
                 .autocorrectionDisabled()
                 .accessibilityLabel("転送先 URL").accessibilityIdentifier("selection")
-            DestinationEditControls(form: form, original: original.destinationUrl)
+                .focused($destinationFocused)
+                .onAppear { if original == nil && form.destination.isEmpty { destinationFocused = true } }
+            DestinationEditControls(form: form, original: original?.destinationUrl)
             if !form.destinationEdits.isEmpty {
                 Text("「?」「#」以降に秘密情報がないか確認してください。外すと転送先が変わることがあります。")
                     .foregroundStyle(.secondary)
@@ -114,7 +125,7 @@ struct ReviewView: View {
                 .accessibilityLabel("名前").accessibilityIdentifier("linkName")
             TextField("スラッグ（空欄なら自動生成）", text: $form.slug)
                 .autocorrectionDisabled().accessibilityLabel("スラッグ").accessibilityIdentifier("slug")
-            if let issue = form.inputIssue {
+            if !form.destination.isEmpty, let issue = form.inputIssue {
                 Label(issue.localizedDescription, systemImage: "exclamationmark.circle")
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("inputCorrection")
             }
@@ -128,14 +139,14 @@ struct ReviewView: View {
                 Button("ログアウト") { requestExit(.signOut) }.accessibilityIdentifier("disconnect")
             }
             Spacer()
-            if review.result != nil || review.selection != nil {
+            if review.form != nil {
                 Button("クリア") { requestExit(.reset) }.accessibilityIdentifier("clear")
             }
             if review.result != nil {
                 Button(review.copied ? "コピーしました" : "短縮 URL をコピー") { review.copy(using: write) }
                     .buttonStyle(.borderedProminent).accessibilityIdentifier("copy")
             } else if review.connection == .connected {
-                if review.selection != nil {
+                if review.form != nil {
                     Button(review.uncertain ? "同じ内容で再試行" : "短縮 URL を作成") {
                         Task { await review.create() }
                     }.buttonStyle(.borderedProminent).accessibilityIdentifier("create")

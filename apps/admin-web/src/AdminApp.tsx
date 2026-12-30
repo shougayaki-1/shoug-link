@@ -69,7 +69,7 @@ function Links({ createLink: issue, listLinks, writeClipboard }: Props) {
     {listLinks ? <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard}
       destination={createLink && !review ? destination : undefined} create={create} importLinks={importLinks}
       pageRefresh={pageRefresh} onLinkChange={invalidateMatch} /> : <>
-      <Header importLinks={importLinks} />
+      <Header importLinks={importLinks} creation={!!createLink && !review} />
       <Container component="main" maxWidth="md" className="sl-standalone"><h1>リンクを短縮</h1>{create()}</Container>
     </>}
     {issue && !review && importing !== undefined && <TextImport open={importing} close={() => setImporting(false)}

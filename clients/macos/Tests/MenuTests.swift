@@ -266,9 +266,64 @@ func aNewServiceRequestCannotReplaceAnUncopiedResult(copyFailed: Bool) async thr
     let review = Review(client: nil)
     let link = try CreateLink(destination: destination)
     #expect(!review.accept(link))
+    #expect(!review.beginManualEntry())
+    #expect(review.form == nil)
     await review.connect(open: syntheticLogin)
     #expect(review.connection == nil)
     #expect(review.selection == nil)
+}
+
+@MainActor
+@Test func manualEntryPreservesTypedDraftAndDoesNotSendOnOpen() async throws {
+    let transport = OfflineTransport()
+    let review = try reviewFor(transport)
+    #expect(review.beginManualEntry())
+    let original = try #require(review.form)
+    #expect(original.destination == "" && review.selection == nil)
+    #expect(review.beginManualEntry() && review.form === original)
+    original.destination = destination
+    original.title = "合成資料"
+    let other = try CreateLink(destination: "https://other.test/new")
+    #expect(!review.beginManualEntry())
+    #expect(!review.accept(other))
+    #expect(review.form === original && original.destination == destination && original.title == "合成資料")
+    await review.create()
+    #expect(await transport.calls == 0)
+    review.reset()
+    #expect(review.form == nil)
+    #expect(review.beginManualEntry())
+    #expect(review.accept(other))
+    #expect(review.selection == other && review.form?.input == other)
+}
+
+@MainActor
+@Test func manualEntryKeepsUnconfirmedAndUncopiedResultUntilAnExplicitNextEntry() async throws {
+    let transport = OfflineTransport(loseFirst: true)
+    let review = try reviewFor(transport)
+    #expect(review.beginManualEntry())
+    let form = try #require(review.form)
+    await review.check()
+    await review.connect(open: syntheticLogin)
+    await review.create()
+    #expect(await transport.keys.isEmpty)
+    form.destination = destination
+    await review.create()
+    #expect(review.uncertain && review.selection == nil)
+    #expect(!review.beginManualEntry())
+    #expect(!(try review.accept(CreateLink(destination: destination))))
+    #expect(review.form === form && form.destination == destination)
+    await review.create()
+    let result = try #require(review.result)
+    #expect(!review.beginManualEntry())
+    review.copy { _ in false }
+    #expect(!review.beginManualEntry() && review.result == result)
+    var written = ""
+    review.copy { written = $0; return true }
+    #expect(review.copied && written == result.shortURL.absoluteString)
+    #expect(review.beginManualEntry())
+    #expect(review.result == nil && review.form?.destination == "" && review.selection == nil)
+    let keys = await transport.keys
+    #expect(keys.count == 2 && Set(keys).count == 1)
 }
 
 @MainActor
@@ -292,15 +347,20 @@ func aNewServiceRequestCannotReplaceAnUncopiedResult(copyFailed: Bool) async thr
 // Route synthetic events directly to a transparent, nonactivating test panel.
 // This never posts system events, activates an app or grants Accessibility access.
 @MainActor
-@Test(arguments: [392, 600])
-func hiddenReviewWindow(width: Int) async throws {
+@Test(arguments: [392, 600], [false, true])
+func hiddenReviewWindow(width: Int, manual: Bool) async throws {
     _ = NSApplication.shared
     let simulateLoss = width == 392
     let title = "共有資料・会場案内"
     let transport = OfflineTransport(loseFirst: simulateLoss,
         expected: ["destinationUrl": destination, "title": title])
     let review = try reviewFor(transport)
-    #expect(try review.accept(CreateLink(destination: destination)))
+    if manual {
+        #expect(review.beginManualEntry())
+        review.form?.destination = destination
+    } else {
+        #expect(try review.accept(CreateLink(destination: destination)))
+    }
     review.form?.title = title
     await review.check()
     let output = NSPasteboard.withUniqueName()

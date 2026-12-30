@@ -4,6 +4,7 @@ import { period, periodLabel, primaryTerm, readPage, watchPeriods, type SearchRe
 import type { Item } from '@shoug-link/quick-links';
 import { Access, type Execute } from './access';
 import { LinkReport } from './report';
+import { recentQuery, resetSearchTitle, type Query } from './searchNavigation';
 
 function Inspect({item,copy}: {item:Item;copy:()=>Promise<void>}) {
   const [,repaint] = useState(0);
@@ -20,10 +21,8 @@ function Inspect({item,copy}: {item:Item;copy:()=>Promise<void>}) {
   </Form>;
 }
 
-type Query = { query:string; trail:string[]; primary:boolean };
-
 export function Search({execute,favorites}: {execute:Execute;favorites:boolean}) {
-  const [search,setSearch] = useState<Query>({query:'',trail:[],primary:false});
+  const [search,setSearch] = useState<Query>(recentQuery);
   const current = useRef(search);
   const selected = useCallback(()=>current.current===search,[search]);
   const [snapshot,setSnapshot] = useState<{search:Query;execute:Execute;favorites:boolean;page:SearchResult}>();
@@ -72,6 +71,10 @@ export function Search({execute,favorites}: {execute:Execute;favorites:boolean})
 
   const change = switchable && <Action title={primary?'通常検索に戻る':'短縮URLで探す'} onAction={()=>move([],!primary)} />;
   const refresh = <Action title={page?.kind==='error'?'再試行':'一覧を更新'} onAction={()=>move(trail)} />;
+  // Reset the ordinary search and its page cursor, but keep the Favorites command's own scope.
+  const resetTitle = resetSearchTitle(search,favorites);
+  const reset = resetTitle && <Action title={resetTitle}
+    onAction={()=>{ if(current.current===search) go(recentQuery()); }} />;
   const pages = primary ? trail.length > 0 && <Action title="最初から探す" onAction={()=>move([])} /> : <>
     {next && <Action title="次の10件" onAction={()=>move([...trail,next])} />}
     {trail.length > 0 && <Action title="前の10件" onAction={()=>move(trail.slice(0,-1))} />}
@@ -94,6 +97,7 @@ export function Search({execute,favorites}: {execute:Execute;favorites:boolean})
         {change}
         {page.kind!=='error' && refresh}
         {pages}
+        {reset}
       </ActionPanel>} />}
     {items.map(item=>{
       const state = period(item);
@@ -111,6 +115,7 @@ export function Search({execute,favorites}: {execute:Execute;favorites:boolean})
           {change}
           {pages}
           {refresh}
+          {reset}
           {/* Preserve both default shortcuts, even when Copy is unavailable. */}
           <Action.Push title="前日までの7日間の分析"
             target={<LinkReport item={item} read={execute.report} selected={selected} />} />

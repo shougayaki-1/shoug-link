@@ -197,17 +197,30 @@ test('real Chromium MV3 popup, synthetic host adapters, no network or OS clipboa
   await worker.evaluate(url=>globalThis.choose(url),selected);
   await page.reload();
   assert.equal(await page.getByLabel('選択したリンクのURL').inputValue(),selected);
+  const hostReview=page.locator('#destination-host');
+  await page.getByLabel('選択したリンクのURL').fill('https://review.test:8443/private-name?q=private#anchor');
+  assert.equal(await hostReview.textContent(),'転送先のホスト：review.test:8443');
+  assert.equal((await trace()).length,2);
   const overlong=selected+'?q='+'x'.repeat(4096);
-  await page.getByLabel('選択したリンクのURL').fill(overlong);
+  await page.getByLabel('リンクのURL').fill(overlong);
   assert.equal(await page.getByLabel('リンクのURL').inputValue(),overlong);
+  assert.equal(await hostReview.count(),0);
+  assert.equal(await page.locator('#url').getAttribute('aria-invalid'),'true');
+  assert.match(await page.locator('#url').getAttribute('aria-describedby'),/error-url/);
   assert.ok(await button('短縮URLを作成').isDisabled());
   await page.getByLabel('リンクのURL').fill(selected);
   await page.getByLabel('スラッグ').fill('bad slug');
   await page.getByLabel('スラッグ').press('Enter');
+  assert.equal(await page.locator('#slug').getAttribute('aria-describedby'),'error-slug');
+  assert.match(await page.locator('#error-slug').textContent(),/64文字以内/);
   assert.ok(await button('短縮URLを作成').isDisabled());
   await page.getByLabel('スラッグ').fill('a'.repeat(65));
   assert.ok(await button('短縮URLを作成').isDisabled());
   assert.equal((await trace()).length,2);
+  await page.getByLabel('スラッグ').fill('');
+  await page.getByLabel('名前').fill('あ'.repeat(513));
+  assert.equal(await page.locator('#title').getAttribute('aria-describedby'),'error-title');
+  assert.equal(await button('短縮URLを作成').isDisabled(),true);
   await page.getByLabel('名前').fill(' 資料 ');
   await page.getByLabel('スラッグ').fill('demo');
   // Chromium applies a smaller default body font to extension pages.
@@ -228,6 +241,8 @@ test('real Chromium MV3 popup, synthetic host adapters, no network or OS clipboa
   await page.getByLabel('スラッグ').fill('Demo');
   await button('同じ内容で再試行').click();
   await page.getByText(shortUrl).waitFor();
+  assert.equal(await page.getByText('転送先のホスト：chosen.test').count(),1);
+  assert.equal(await page.evaluate(()=>globalThis.copied),undefined);
   assert.equal(await button('短縮URLを作成').count(),0);
   assert.deepEqual((await trace()).filter(([method])=>method==='POST'),
     Array(3).fill(['POST',{destinationUrl:selected,slug:'demo',title:'資料'},true]));

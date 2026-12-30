@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { displayJapanTime } from './editModel.ts';
+import { periodBoundaryText } from './publicationPresentation.ts';
 import { publicationAt, type Publication } from './list/publication-period.ts';
 
 export const periodLabels = {
@@ -35,8 +35,8 @@ export function PublicationPreview({ item, changed }: { item: Publication; chang
     {state === 'scheduled' && '。開始までは転送しません。'}
     {state === 'expired' && '。期限を延ばすか解除するまで転送しません。'}
     {limits && <><br />上限到達時は転送しません。</>}
-    {(item.startsAt || item.expiresAt) && <><br />日本時間{'　'}
-      {item.startsAt ? displayJapanTime(item.startsAt) : '開始指定なし'} 〜 {item.expiresAt ? displayJapanTime(item.expiresAt) : '期限なし'}
+    {(item.startsAt || item.expiresAt || changed || item.startsAt === undefined || item.expiresAt === undefined) && <><br />日本時間（JST / UTC+9）{'　'}
+      {periodBoundaryText(item.startsAt, 'start')} 〜 {periodBoundaryText(item.expiresAt, 'end')}
     </>}
   </p>;
 }

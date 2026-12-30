@@ -548,6 +548,12 @@ test('isolated desktop and iPhone-size quick-create journeys', async t => {
     await page.getByText('管理APIは未接続です。', { exact: false }).waitFor();
     assert.equal(await page.getByRole('textbox', { name: 'リンク先URL' }).isDisabled(), true);
     assert.equal(await page.getByRole('button', { name: '短縮する', exact: true }).isDisabled(), true);
+    await button(page,'設定').click();
+    await button(page.getByRole('dialog',{name:'設定'}),'使い方').click();
+    const guide=page.getByRole('dialog',{name:'使い方'});
+    await guide.getByText('この画面では短縮や検索を利用できません。').waitFor();
+    assert.equal(await guide.locator('summary').count(),0);
+    await button(guide,'閉じる').click();
     assert.equal(await page.evaluate(() => 'quickCreateFixture' in window), false);
     assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 0);
     const manifest = page.locator('link[rel="manifest"]');

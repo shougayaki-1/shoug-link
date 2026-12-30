@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {japanDate,invalidPeriod,readFilters,preceding,query,series,summarize,
+import {japanDate,invalidPeriod,readFilters,preceding,query,series,summarize,pairedSeries,periodBreakdown,
   loadAnalytics,loadShortUrl,searchLinks} from '../src/features/analytics/model.ts';
 
 test('Japan date boundaries, leap year comparison, retention and URL filters',()=>{
@@ -47,6 +47,41 @@ test('rollups preserve unknown totals and quality, weeks start Monday and use on
   assert.match(weekly[1].quality,/サンプリング/);
   assert.deepEqual(series(rows,'month').map(r=>r.clicks),[0,3]);
   assert.deepEqual(series(rows,'year').map(r=>r.clicks),[3]);
+});
+
+test('prior-period groups follow current elapsed-day spans across month and ISO-week boundaries',()=>{
+  const days=(start,values)=>values.map((n,i)=>({
+    date:new Date(Date.parse(start)+i*86400000).toISOString().slice(0,10),
+    status:n===null?'missing':'complete',clicks:n,botClicks:n===null?null:0,sampled:false,uniqueEstimate:null,
+  }));
+  // May 31 is a Sunday. Independently grouping the preceding five days
+  // into weeks or months would produce one row, versus two in the current period.
+  const current=days('2026-05-31',[0,1,2,3,4]);
+  const prior=days('2026-05-26',[null,4,3,2,1]);
+  for (const group of ['month','week']) {
+    const rows=pairedSeries(current,prior,group);
+    assert.deepEqual(rows.map(r=>[r.start,r.end,r.current.clicks,r.previous.clicks,r.previous.observed]),[
+      [1,1,0,null,0],[2,5,10,10,4],
+    ]);
+    assert.equal(rows[1].current.label,'2026-06-01 〜 2026-06-04');
+    assert.equal(rows[1].previous.label,'2026-05-27 〜 2026-05-30');
+  }
+  assert.equal(pairedSeries(current,prior,'day').length,5);
+  const year=pairedSeries(current,prior,'year')[0];
+  assert.equal(year.previous.days,5);
+  assert.equal(year.previous.observed,4);
+  assert.match(year.previous.quality,/未完了 1日/);
+  assert.deepEqual(pairedSeries(current,prior.slice(1),'day'),[]);
+});
+
+test('period dimensions align by key without turning missing top entries into zero',()=>{
+  const now=[{value:'desktop',clicks:12},{value:'mobile',clicks:0}];
+  const prior=[{value:'tablet',clicks:0},{value:'desktop',clicks:8}];
+  assert.deepEqual(periodBreakdown(now,prior),[
+    {value:'desktop',current:12,previous:8},{value:'mobile',current:0,previous:null},
+    {value:'tablet',current:null,previous:0},
+  ]);
+  assert.deepEqual(periodBreakdown([],[]),[]);
 });
 
 test('a repeated category cannot overwrite a previous row in a two-link comparison',async t=>{

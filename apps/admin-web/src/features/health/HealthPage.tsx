@@ -6,6 +6,7 @@ import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import type { HealthStatus, HealthSummary } from '@shoug-link/admin-contract/health';
 import { HealthProblem, labels, loadHealth, requestHealth } from './model.ts';
+import { resultExplanation } from './presentation.ts';
 
 type View=Awaited<ReturnType<typeof loadHealth>>;
 const time=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'medium'});
@@ -14,14 +15,17 @@ const rowStyle={minWidth:0,pt:1.75,borderTop:1,borderColor:'divider',gap:0.5};
 const flow={display:'flex',flexWrap:'wrap',alignItems:'center',gap:1};
 
 function Result({status,code,at}:{status:HealthStatus;code:number|null;at:string|null}) {
-  return <Box sx={flow}>
-    <Typography sx={{fontWeight:550,fontSize:14,color:status==='broken'?'error.main':'text.primary'}}>
-      {labels[status]}{code===null?'':' · HTTP '+code}
-    </Typography>
-    {at && <Typography component="time" dateTime={at} color="text.secondary" variant="body2">
-      {time.format(new Date(at))} JST
-    </Typography>}
-  </Box>;
+  return <Stack spacing={0.5} sx={{minWidth:0}}>
+    <Box sx={flow}>
+      <Typography sx={{fontWeight:550,fontSize:'0.875rem',color:status==='broken'?'error.main':'text.primary'}}>
+        {labels[status]}{code===null?'':' · HTTP '+code}
+      </Typography>
+      {at && <Typography component="time" dateTime={at} color="text.secondary" variant="body2">
+        {time.format(new Date(at))} JST
+      </Typography>}
+    </Box>
+    <Typography variant="body2" color="text.secondary">{resultExplanation(status,code)}</Typography>
+  </Stack>;
 }
 
 function Summary({item}:{item:HealthSummary}) {
@@ -30,7 +34,12 @@ function Summary({item}:{item:HealthSummary}) {
       {item.domain}/{item.slug}
     </Typography>
     <Result status={item.status} code={item.statusCode} at={item.checkedAt} />
-    {item.pending && <Typography color="text.secondary">確認待ち</Typography>}
+    {item.pending && <Box>
+      <Typography color="text.secondary">確認待ち</Typography>
+      <Typography variant="body2" color="text.secondary">
+        {item.status==='unchecked'?'まだ結果は届いていません。':'上の状態は前回の確認結果です。'}
+      </Typography>
+    </Box>}
     {item.consecutiveFailures>0 && <Typography variant="body2">404 または 410 が連続 {item.consecutiveFailures} 回</Typography>}
   </Stack>;
 }
@@ -46,10 +55,10 @@ function List({selected,page}:Extract<View,{view:'list'}>) {
         aria-current={selected===value?'page':undefined} variant={selected===value?'contained':'outlined'}>{label}</Button>)}
     </Box>
     {!page.items.length && <Typography role="status">該当するリンクはありません。</Typography>}
-    {page.items.map(item=><Stack key={item.linkId} component="article" direction="row"
-      sx={{...rowStyle,justifyContent:'space-between',alignItems:'center'}}>
+    {page.items.map(item=><Stack key={item.linkId} component="article" direction={{xs:'column',sm:'row'}}
+      sx={{...rowStyle,justifyContent:'space-between',alignItems:{xs:'stretch',sm:'center'}}}>
       <Summary item={item} />
-      <Button href={'/links/'+item.linkId+'/health'} sx={{flexShrink:0}}
+      <Button href={'/links/'+item.linkId+'/health'} sx={{flexShrink:0,minHeight:44,alignSelf:{xs:'flex-start',sm:'center'}}}
         aria-label={item.domain+'/'+item.slug+' の確認履歴'}>確認履歴</Button>
     </Stack>)}
     {page.nextCursor && <Button href={'/health?'+new URLSearchParams({
@@ -102,13 +111,13 @@ export default function HealthPage() {
       {detail && <Button href="/health">状態一覧へ</Button>}
     </Box>
     <Typography variant="body2" color="text.secondary">
-      既定の転送先を確認します。403 や認証画面は判断保留とし、確認結果で公開を自動停止することはありません。
+      既定の転送先を確認した記録です。短縮URLの公開状態とは別で、確認結果で公開を自動停止することはありません。
     </Typography>
     {ack && <Typography role="status">{ack}</Typography>}
     {error ? <Box sx={flow}><Typography role="alert">{error}</Typography><Button onClick={reload}>再試行</Button></Box>
       : !view ? <Typography role="status">確認結果を読み込んでいます。</Typography>
       : view.view==='list' ? <List {...view} /> : <>
-        <Stack sx={rowStyle}>
+        <Stack component="section" aria-label="現在表示されている確認結果" sx={rowStyle}>
           <Summary item={view.current} />
           <Box sx={flow}>
             {view.current.canCheck && <Button variant="contained" onClick={()=>manual(view.current)}
@@ -116,15 +125,18 @@ export default function HealthPage() {
             <Button onClick={reload} disabled={sending}>表示を更新</Button>
           </Box>
         </Stack>
-        <Typography component="h2" variant="h6">過去 90 日の記録</Typography>
-        {!view.page.items.length && <Typography>まだ確認記録はありません。</Typography>}
-        {view.page.items.map(item=><Stack key={item.id} component="article" sx={rowStyle}>
-          <Result status={item.result} code={item.statusCode} at={item.checkedAt} />
-          <Typography variant="body2" color="text.secondary">設定の版 {item.revision} · 試行 {item.attempt} 回目</Typography>
-        </Stack>)}
-        {view.page.nextCursor && <Button href={'/links/'+view.current.linkId+'/health?'+new URLSearchParams({
-          cursor:view.page.nextCursor,
-        })}>以前の記録</Button>}
+        <Box component="section" aria-labelledby="health-history-heading">
+          <Typography component="h2" variant="h6" id="health-history-heading">過去 90 日の記録</Typography>
+          <Typography variant="body2" color="text.secondary">試行ごとの結果です。以前の設定の版も含まれます。</Typography>
+          {!view.page.items.length && <Typography>まだ確認記録はありません。</Typography>}
+          {view.page.items.map(item=><Stack key={item.id} component="article" sx={{...rowStyle,mt:1.5}}>
+            <Result status={item.result} code={item.statusCode} at={item.checkedAt} />
+            <Typography variant="body2" color="text.secondary">設定の版 {item.revision} · 試行 {item.attempt} 回目</Typography>
+          </Stack>)}
+          {view.page.nextCursor && <Button href={'/links/'+view.current.linkId+'/health?'+new URLSearchParams({
+            cursor:view.page.nextCursor,
+          })}>以前の記録</Button>}
+        </Box>
       </>}
   </Container>;
 }

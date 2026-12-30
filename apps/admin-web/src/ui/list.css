@@ -208,6 +208,10 @@ details.sl-sent-title > bdi { display: block; max-height: 5.5em; overflow-y: aut
 }
 .sl-empty { padding: 48px 10px; text-align: center; color: var(--sl-secondary); }
 .sl-empty > span { position: sticky; top: 16px; }
+.sl-empty-guided p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.sl-empty-guided .sl-empty-guidance { font-size: .875rem; }
+.sl-empty-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 12px; }
+.sl-empty-actions .MuiButton-root { min-height: 48px; max-width: 100%; white-space: normal; }
 .sl-pager { justify-content: center; gap: 12px; margin-top: 8px; }
 .sl-pager span { color: var(--sl-secondary); font-size: .8125rem; }
 @media (min-width: 1100px) {
