@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {changeAlias,confirmAliasQr,eligibleAlias,loadAliases} from '../src/features/links/aliases/requests.ts';
 import {webMutation} from '../src/features/links/quick-create/internal.ts';
+import {matchingAliases} from '../src/features/links/aliases/alias-display.ts';
 
 const id='00000000-0000-7000-8000-000000000001';
 const other='00000000-0000-7000-8000-000000000002';
@@ -11,6 +12,21 @@ const alias={id:other,domainId:id,shortUrl:'https://short.test/qr',slug:'qr',
 const tag=revision=>'"sl-'+id+'-v'+revision+'"';
 const path='/internal/api/links/'+id+'/aliases';
 const signal=()=>AbortSignal.timeout(2000);
+
+test('display filters use the snapshot without modifying it and distinguish domains from individual settings',()=>{
+  const secondDomain={...domain,id:other,hostname:'other.test'};
+  const paused={...alias,id:'paused',domainId:other,shortUrl:'https://other.test/qr',enabled:false};
+  const unavailable={...alias,id:'unavailable',domainId:'old-domain',shortUrl:'https://old.test/qr'};
+  const many=Object.freeze([Object.freeze(alias),Object.freeze(paused),Object.freeze(unavailable)]);
+  const domains=[domain,secondDomain];
+  assert.deepEqual(matchingAliases(many,domains,' QR  ','all'),many);
+  assert.deepEqual(matchingAliases(many,domains,'OTHER.TEST','paused'),[paused]);
+  assert.deepEqual(matchingAliases(many,domains,'qr','enabled'),[alias,unavailable]);
+  assert.deepEqual(matchingAliases(many,domains,'','domain-unavailable'),[unavailable]);
+  assert.deepEqual(matchingAliases(many,domains,'other.test','enabled'),[]);
+  assert.deepEqual(matchingAliases(many,domains,'','all'),many);
+  assert.deepEqual(many.map(item=>item.enabled),[true,false,true]);
+});
 
 test('only a distinct, active reservation on one matching verified domain can be used for an alias QR',()=>{
   const primary = 'https://short.test/main';
