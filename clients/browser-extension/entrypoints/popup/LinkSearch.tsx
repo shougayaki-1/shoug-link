@@ -45,7 +45,10 @@ export function LinkSearch({search,update,send}:{
       {canonical && !long && <button type="button" disabled={loading} onClick={()=>run(!primary)}>
         {primary?'通常検索に戻る':'短縮URLで探す'}
       </button>}
+      {(query !== '' || favorites || trail.length > 0 || primary) &&
+        <button type="button" onClick={()=>update({...recent})}>条件を解除して最近のリンクへ</button>}
     </form>
+    {!submitted && <p role="status">検索すると現在の条件の結果を表示します。</p>}
     {loading && <div className="row">
       <div role="status">{primary?'主URLを照合中…':'検索中…'}</div>
       <button type="button" onClick={()=>update({...search,submitted:false})}>中止</button>
@@ -59,6 +62,7 @@ export function LinkSearch({search,update,send}:{
       <div role="status">{primary
         ? page.items.length ? '主URLの完全一致 ・ 1件' : next ? '未確認の候補があります。' : 'この条件で一致する主URLはありません。'
         : page.items.length ? (trail.length+1)+'ページ目・'+page.items.length+'件' : '該当するリンクはありません。'}</div>
+      {!query && !primary && <p>{favorites ? 'お気に入りのリンク' : '最近のリンク'}</p>}
       {page.items.map(item=><section key={item.id} aria-label={item.shortUrl}>
         <LinkActions url={item.shortUrl} item={item} />
       </section>)}
