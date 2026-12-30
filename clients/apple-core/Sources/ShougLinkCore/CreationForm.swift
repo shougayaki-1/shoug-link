@@ -52,7 +52,8 @@ struct CreationKeys {
 @MainActor
 @Observable
 public final class CreationForm {
-    public var destination: String { didSet { error = nil } }
+    public var destination: String { didSet { error = nil; destinationBeforeEdit = nil } }
+    private var destinationBeforeEdit: String?
     public var slug: String { didSet { error = nil } }
     public var title: String { didSet { error = nil } }
     public private(set) var sending = false
@@ -75,6 +76,43 @@ public final class CreationForm {
     public var input: CreateLink? {
         retryReview ?? (try? CreateLink(destination: destination, slug: slug, title: title))
     }
+    /// Local form feedback only. The normal submission path still checks the original CreateLink contract.
+    public var inputIssue: CreationInputIssue? {
+        guard retryReview == nil, result == nil else { return nil }
+        do {
+            _ = try CreationInputIssue.validated(destination: destination, slug: slug, title: title)
+            return nil
+        } catch { return error }
+    }
+
+    public var destinationEdits: [DestinationEdit] {
+        guard !sending, retryReview == nil, result == nil else { return [] }
+        return DestinationSuffix(destination)?.edits ?? []
+    }
+
+    public var canUndoDestinationEdit: Bool {
+        !sending && retryReview == nil && result == nil && destinationBeforeEdit != nil
+    }
+
+    public func canRestoreSharedDestination(_ original: String) -> Bool {
+        !sending && retryReview == nil && result == nil && !destination.utf8.elementsEqual(original.utf8)
+            && !(canUndoDestinationEdit && destinationBeforeEdit?.utf8.elementsEqual(original.utf8) == true)
+    }
+
+    /// Explicit editing only: no link reads, publication, clipboard access or changes to stored attempts.
+    public func editDestination(_ edit: DestinationEdit) {
+        guard !sending, retryReview == nil, result == nil,
+              let parts = DestinationSuffix(destination), parts.edits.contains(edit) else { return }
+        let original = destinationBeforeEdit ?? destination
+        destination = parts.removing(edit)
+        destinationBeforeEdit = original
+    }
+
+    public func undoDestinationEdit() {
+        guard canUndoDestinationEdit, let original = destinationBeforeEdit else { return }
+        destination = original
+    }
+
     public var unconfirmedInputs: [CreateLink] { sending ? [] : pending.newestFirst }
     public var unconfirmed: CreateLink? { unconfirmedInputs.first }
     public var unconfirmedCount: Int { sending ? 0 : pending.count }
@@ -116,6 +154,7 @@ public final class CreationForm {
     public func submit(using client: LinkClient) async {
         guard !sending, result == nil else { return }
         guard let input else { error = .input; return }
+        if review == nil { destinationBeforeEdit = nil }
         let previous = pending.contains(input)
         sending = true
         error = nil

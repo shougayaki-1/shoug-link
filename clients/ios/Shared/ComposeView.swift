@@ -6,6 +6,7 @@ struct ComposeView: View {
     @Bindable var form: CreationForm
     let sharing: Bool
     let copy: (URL) -> Void
+    var originalDestination: String?
     var showRecent: (() -> Void)?
     @FocusState private var focused: Bool
     @State private var choosingInput = false
@@ -33,10 +34,17 @@ struct ComposeView: View {
                         .lineLimit(2...6).keyboardType(.URL).textInputAutocapitalization(.never)
                         .autocorrectionDisabled().focused($focused)
                         .accessibilityLabel("転送先URL").accessibilityIdentifier("destination")
+                    DestinationEditControls(form: form, original: originalDestination)
                 } header: {
                     Text(sharing ? "共有されたURL" : "転送先URL")
                 } footer: {
-                    Text("送信前に、クエリやフラグメントに秘密情報がないか確認してください。")
+                    if form.inputIssue == .destination {
+                        issueText(.destination)
+                    } else if form.inputIssue == .destinationMissing && (!form.title.isEmpty || !form.slug.isEmpty) {
+                        issueText(.destinationMissing)
+                    } else if !form.destinationEdits.isEmpty {
+                        Text("「?」「#」以降に秘密情報がないか確認してください。外すと転送先が変わることがあります。")
+                    }
                 }
                 Section {
                     TextField("名前（任意）", text: $form.title)
@@ -46,7 +54,9 @@ struct ComposeView: View {
                         .autocorrectionDisabled().focused($focused)
                         .accessibilityLabel("スラッグ").accessibilityIdentifier("slug")
                 } footer: {
-                    if !form.slug.isEmpty {
+                    if let issue = form.inputIssue, issue == .name || issue == .slug {
+                        issueText(issue)
+                    } else if !form.slug.isEmpty {
                         Text("英数字で始まる64文字以内の英数字・ハイフン・下線を使えます。大文字は小文字になります。")
                     }
                 }
@@ -92,6 +102,11 @@ struct ComposeView: View {
             }
         }
         .sheet(isPresented: $choosingInput) { inputPicker }
+    }
+
+    private func issueText(_ issue: CreationInputIssue) -> some View {
+        Label(issue.localizedDescription, systemImage: "exclamationmark.circle")
+            .accessibilityIdentifier("inputCorrection")
     }
 
     private var inputPicker: some View {
@@ -149,7 +164,7 @@ struct ComposeView: View {
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier(sharing ? "shareCreate" : "create")
             .disabled(form.sending || form.error == .retryExpired ||
-                      (!form.hasDraft && form.destination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                      form.inputIssue != nil)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)

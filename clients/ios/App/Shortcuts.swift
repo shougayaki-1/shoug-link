@@ -36,15 +36,35 @@ struct LinkQuery: EntityStringQuery {
     func suggestedEntities() async throws -> [SavedLink] { [] }
 }
 
+enum ShortcutDestinationParts: String, AppEnum {
+    case keep, withoutQuery, withoutFragment, withoutBoth
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "転送先URLの調整"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .keep: "そのまま", .withoutQuery: "パラメータ（?）を外す",
+        .withoutFragment: "ページ内の位置（#）を外す", .withoutBoth: "両方を外す"
+    ]
+    var edit: DestinationEdit? {
+        switch self {
+        case .keep: nil
+        case .withoutQuery: .removeQuery
+        case .withoutFragment: .removeFragment
+        case .withoutBoth: .removeBoth
+        }
+    }
+}
+
 struct CreateShortLink: AppIntent {
     static let title: LocalizedStringResource = "短縮URLを作成"
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     @Parameter(title: "転送先URL") var destination: URL
     @Parameter(title: "スラッグ") var slug: String?
     @Parameter(title: "名前") var linkName: String?
+    @Parameter(title: "転送先URLの調整", default: .keep) var destinationParts: ShortcutDestinationParts
 
     func perform() async throws -> some IntentResult & ReturnsValue<SavedLink> {
-        let input = try CreateLink(destination: destination.absoluteString, slug: slug ?? "", title: linkName ?? "")
+        let input = try CreationInputIssue.validated(destination: destination.absoluteString,
+                                                    slug: slug ?? "", title: linkName ?? "")
+            .editingDestination(destinationParts.edit)
         let client = try AppServices.connected()
         var summary = input.destinationUrl
         if let title = input.title { summary += "\n名前：\(title)" }

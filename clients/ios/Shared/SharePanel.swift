@@ -7,6 +7,7 @@ struct SharePanel: View {
     let copy: (URL) -> Void
     let finish: () -> Void
     @State private var form: CreationForm?
+    @State private var originalDestination: String?
     @State private var message = ""
     @State private var confirmClose = false
 
@@ -16,7 +17,8 @@ struct SharePanel: View {
                 if !message.isEmpty {
                     ContentUnavailableView("短縮できません", systemImage: "lock.shield", description: Text(message))
                 } else if let form, let client {
-                    ComposeView(client: client, form: form, sharing: true, copy: copy)
+                    ComposeView(client: client, form: form, sharing: true, copy: copy,
+                                originalDestination: originalDestination)
                 } else {
                     ProgressView("共有されたリンクを確認中")
                 }
@@ -48,6 +50,7 @@ struct SharePanel: View {
                 message = "HTTP または HTTPS のリンクを1件共有してください。"
                 return
             }
+            originalDestination = input.destinationUrl
             form = CreationForm(input)
         }
     }
