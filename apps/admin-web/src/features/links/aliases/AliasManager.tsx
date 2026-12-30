@@ -243,8 +243,8 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
                     color:'text.primary',bgcolor:'background.paper',font:'inherit'}}>
                   <option value="all">すべて</option>
                   <option value="enabled">設定が有効</option>
-                  <option value="paused">停止中</option>
-                  <option value="domain-unavailable">ドメイン利用不可</option>
+                  <option value="paused">別名が停止中</option>
+                  <option value="domain-unavailable">利用不可のドメイン</option>
                 </Box>
               </Box>
               {(query || filter!=='all') && <Stack direction="row" sx={{alignItems:'center',gap:1,flexWrap:'wrap'}}>
