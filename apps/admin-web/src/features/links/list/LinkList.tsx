@@ -232,7 +232,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   });
   return <ClassificationRevision value={classificationRevision}>
   <div className={'sl-shell' + (current ? ' has-detail' : '')}>
-    <Header inert={detail.modal} importLinks={importLinks} commands={commands.show}>
+    <Header inert={detail.modal} importLinks={importLinks} commands={commands.show} creation={!!destination}>
       <Search ref={search} suspended={commands.open || detail.modal || !!panel || !!batch} value={filters.q ?? ''} onEditing={setEditingSearch} search={(value, replace, cancel) =>
         apply({ ...filters, q: value || undefined }, replace, cancel)} />
     </Header>

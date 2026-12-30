@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useColorScheme } from '@mui/material/styles';
 import { Icon, IconButton } from './Icon.tsx';
 import { Panel } from './Panel.tsx';
+import { DailyHelp } from './DailyHelp.tsx';
 
 export type ManagementProps = {
   importLinks?: () => void;
@@ -38,12 +39,13 @@ function Appearance() {
   </label>;
 }
 
-export function Header({ children, importLinks, management, inert, commands }: ManagementProps & {
-  children?: ReactNode; management?: boolean; inert?: boolean;
+export function Header({ children, importLinks, management, inert, commands, creation }: ManagementProps & {
+  children?: ReactNode; management?: boolean; inert?: boolean; creation?: boolean;
   commands?: () => void;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const close = () => setAnchor(null);
+  const [help,setHelp] = useState(false);
+  const close = () => { setHelp(false); setAnchor(null); };
   return <header className={'sl-header' + (children ? ' with-search' : '')} inert={inert}>
     <div className="sl-brand"><Icon name="link" size={36} />Shoug Link</div>
     {children}
@@ -56,13 +58,21 @@ export function Header({ children, importLinks, management, inert, commands }: M
       <IconButton icon="settings" label="設定" aria-haspopup="dialog" aria-expanded={!!anchor}
         onClick={event => setAnchor(event.currentTarget)} />
     </div>
-    {anchor && <Panel title="設定" close={close} anchor={anchor}>
-      <Appearance />
+    {anchor && <Panel title={help ? '使い方' : '設定'} close={close} anchor={anchor}>
       <div className="sl-commands">
-        {commands && <button type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k"
-          onClick={() => { close(); commands(); }}><Icon name="keyboard" />操作メニュー・キー設定</button>}
-        <ManagementLinks importLinks={importLinks && (() => { close(); importLinks(); })} />
+        <button type="button" onClick={() => setHelp(value => !value)}>
+          <Icon name={help ? 'back' : 'help'} />{help ? '設定に戻る' : '使い方'}
+        </button>
       </div>
+      {help ? <DailyHelp listing={!!commands} creation={!!creation} importing={!!importLinks} management={!!management} />
+        : <>
+          <Appearance />
+          <div className="sl-commands">
+            {commands && <button type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k"
+              onClick={() => { close(); commands(); }}><Icon name="keyboard" />操作メニュー・キー設定</button>}
+            <ManagementLinks importLinks={importLinks && (() => { close(); importLinks(); })} />
+          </div>
+        </>}
     </Panel>}
   </header>;
 }

@@ -2,6 +2,10 @@
 
 Self-hosted, single-owner link management on Cloudflare Workers and D1. Public source code, private management and data.
 
+日常の使い方は管理画面の「設定」→「使い方」から確認できます。
+利用できる操作に合わせて表示され、リンク作成、検索、QR、入出力、キー操作
+などの手順を開けます。未接続の画面でも利用できる説明だけを表示します。
+
 ## Development
 
 Use Node 24 LTS (24.12.0 or newer in the 24.x series) and the exact pnpm

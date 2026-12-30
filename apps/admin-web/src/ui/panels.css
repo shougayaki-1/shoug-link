@@ -48,6 +48,12 @@
   text-align: left;
 }
 .sl-commands hr { border: 0; border-top: 1px solid var(--sl-line); margin: 6px; }
+.sl-daily-help details { border-top: 1px solid var(--sl-line); }
+.sl-daily-help summary { cursor: pointer; min-height: 48px; padding-block: 12px; font-weight: 550; }
+.sl-daily-help p { margin: 0 0 12px; line-height: 1.55; font-size: .9375rem; }
+.sl-daily-help dl { margin: 0 0 12px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; }
+.sl-daily-help dd { margin: 0; }
+.sl-daily-help kbd { white-space: nowrap; }
 .sl-appearance { display: flex; gap: 10px; align-items: center; padding-bottom: 6px; }
 .sl-appearance select, .sl-filter-options select, .sl-import select {
   min-width: 0;
