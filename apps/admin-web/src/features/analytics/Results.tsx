@@ -6,6 +6,7 @@ import Paper from '@mui/material/Paper';
 import Typography from '@mui/material/Typography';
 import { labels, series, summarize, type Grouping } from './model.ts';
 import { ReportUrl, type UrlCheck } from './ReportUrl.tsx';
+import { Heatmap } from './HourTable.tsx';
 
 export const controls={
   '& label':{display:'flex',gap:1,alignItems:'center',minHeight:44,fontSize:14},
@@ -105,32 +106,6 @@ function Breakdown({data}:{data:AnalyticsReport}) {
   </Paper>;
 }
 
-function Heatmap({data}:{data:AnalyticsReport}) {
-  const {daily,hourly}=data;
-  if (!hourly) return null;
-  const peak=Math.max(1,...hourly.map(row=>row.clicks??0));
-  return <Paper component="section" elevation={0} sx={panel}>
-    <Typography component="h2" variant="h6">時間帯別の転送数（JST）</Typography>
-    <Typography variant="body2">横にスクロールできます。記録の状態は日別の表で確認できます。</Typography>
-    <Box tabIndex={0} role="region" aria-label="時間帯別の表" sx={{overflow:'auto',maxHeight:440}}>
-      <Box component="table" aria-label="日付と時間ごとの推定転送数"
-        sx={{...table,whiteSpace:'nowrap','& th':{position:'sticky',left:0,bgcolor:'background.paper'},
-          '& thead th':{top:0,zIndex:1},'& thead th:first-of-type':{zIndex:2}}}>
-        <thead><tr><th scope="col">時刻</th>{daily.map(row=><th key={row.date} scope="col">
-          {row.date.slice(5)}（{'日月火水木金土'[new Date(row.date).getUTCDay()]}）
-        </th>)}</tr></thead>
-        <tbody>{Array.from({length:24},(_,h)=><tr key={h}>
-          <th scope="row">{h}時</th>
-          {daily.map((row,i)=>{
-            const n=hourly[24*i+h]!.clicks;
-            return <td key={row.date} style={{background:n ? 'rgba(85, 120, 229, '+(0.08+0.2*n/peak)+')' : undefined}}>{number(n)}</td>;
-          })}
-        </tr>)}</tbody>
-      </Box>
-    </Box>
-  </Paper>;
-}
-
 type ReportProps={data:AnalyticsReport;prior?:AnalyticsReport;lookup:UrlCheck};
 type ResultProps=ReportProps & {comparing:boolean};
 type ExportProps={pair:readonly [AnalyticsReport,AnalyticsReport]} | ResultProps;
@@ -215,7 +190,7 @@ export function Results(props:ResultProps) {
       <Daily data={data} />
       <Breakdown data={data} />
     </Box>
-    <Heatmap data={data} />
+    <Heatmap data={data} panel={panel} table={table} />
     <ReportExport {...props} />
   </>;
 }

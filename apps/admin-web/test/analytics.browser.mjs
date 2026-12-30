@@ -111,7 +111,7 @@ test('local HTTPS analytics through a signed session, isolated D1s and desktop/m
     await page.getByText('件数不明',{exact:true}).waitFor();
     const heatmap=page.getByRole('table',{name:'日付と時間ごとの推定転送数'});
     assert.equal(await heatmap.locator('tbody tr').count(),24);
-    assert.equal(await heatmap.locator('tbody tr').first().locator('td').first().textContent(),'7');
+    assert.equal(await heatmap.locator('tbody tr').first().locator('td').first().locator('[data-hour-count]').textContent(),'7');
     await fits();
     await button('週別').click();
     await page.getByText(/週の始まりは月曜日/).waitFor();
