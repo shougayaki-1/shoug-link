@@ -40,18 +40,20 @@ Action.Push = ({title,target})=>{
 };
 export const Form = ({children,actions})=><div>{children}{actions}</div>;
 Form.Description = ({title,text})=><p>{title} {text}</p>;
-Form.TextField = ({id,title,onChange,value,storeValue})=>{
+Form.TextField = ({id,title,onChange,value,storeValue,error})=>{
   if (storeValue!==false) throw Error('The host must not store fields');
-  return <label>{title}<input id={id} value={value} onChange={event=>onChange(event.target.value)} /></label>;
+  return <><label>{title}<input id={id} value={value} aria-invalid={!!error}
+    aria-describedby={error ? id+'-error' : undefined} onChange={event=>onChange(event.target.value)} /></label>
+    {error && <p id={id+'-error'} role="alert">{error}</p>}</>;
 };
 Action.SubmitForm = ({title,onSubmit})=>{
   const submit=()=>onSubmit(Object.fromEntries([...document.querySelectorAll('input[id]')].map(el=>[el.id,el.value])));
   return <Action title={title} onAction={submit}/>;
 };
 Action.CopyToClipboard = ({title,content})=><Action title={title} onAction={()=>Clipboard.copy(content)} />;
-export const Detail = ({isLoading})=>{
-  if (!window.expectStatus || !isLoading) throw Error('Unexpected access operation');
-  return null;
+export const Detail = ({markdown,actions})=>{
+  if (!window.expectStatus) throw Error('Unexpected access operation');
+  return <div role="status">{markdown}{actions}</div>;
 };
 export const List = ({children,searchText,onSearchTextChange})=><main>
   <input type="search" value={searchText} onChange={event=>onSearchTextChange(event.target.value)}/>

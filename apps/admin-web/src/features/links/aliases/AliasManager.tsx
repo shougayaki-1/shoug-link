@@ -15,6 +15,7 @@ import type {ListItem} from '../list/model.ts';
 import {publicationWarnings,usePublicationState} from '../list/PublicationStatus.tsx';
 import {AliasQr} from './AliasQr.tsx';
 import {AliasFailure,changeAlias,eligibleAlias,loadAliases,notices,type AliasAction,type AliasData} from './requests.ts';
+import {domainAvailable,matchingAliases,type AliasFilter} from './alias-display.ts';
 
 type Props={item:ListItem;badge:ReactNode;reload:()=>void};
 type Existing=Extract<AliasAction,{alias:LinkAlias}>;
@@ -84,6 +85,8 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
   const [saved,setSaved]=useState('');
   const [domainId,setDomainId]=useState('');
   const [slug,setSlug]=useState('');
+  const [query,setQuery]=useState('');
+  const [filter,setFilter]=useState<AliasFilter>('all');
   const [confirm,setConfirm]=useState<Existing>();
   const [pending,setPending]=useState<Attempt>();
   const [conflict,setConflict]=useState<{revision:number;action?:AliasAction}>();
@@ -118,6 +121,8 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
   const domain=data?.domains.find(entry=>entry.id===domainId);
   const valid=createAliasInput.shape.slug.safeParse(slug).success;
   const create:AliasAction|undefined=domain && valid ? {kind:'create',domain,slug:slug.toLowerCase()} : undefined;
+  // Never replace the underlying data or change the currently allowed actions.
+  const matching=data ? matchingAliases(data.aliases,data.domains,query,filter) : [];
 
   async function submit(request:Attempt) {
     if (!data || sending.current || conflict || error==='denied') return;
@@ -132,7 +137,7 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
       setData(result);
       setPending(undefined);
       setConfirm(undefined);
-      if (action.kind==='create') setSlug('');
+      if (action.kind==='create') {setSlug('');setQuery('');setFilter('all');}
       setSaved('別名URLを'+names[action.kind]+'しました。');
     } catch (reason) {
       const code=reason instanceof AliasFailure?reason.reason:'unknown';
@@ -192,6 +197,9 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
             別名も同じ転送先を使います。主リンクの停止中・期間外や、ドメインが無効な場合は転送されません。
             主リンクの履歴を復元しても、別名の設定は戻りません。
           </Typography>
+          {!conflict && !invalidated && <Typography variant="body2" color="text.secondary" sx={{mt:0.5}}>
+            アクセス集計と、利用上限を設定した場合の使用回数は、このリンク単位で共有します。別々のリンクとして数えません。
+          </Typography>}
         </Box>
         {conflict && <Alert severity="warning">
           {notices.stale} 操作時は第{conflict.revision}版{data?'、現在は第'+data.revision+'版':''}です。
@@ -223,15 +231,38 @@ export function AliasManager({item,badge,reload,close}:Props & {close:()=>void})
           </Stack> : <Alert severity="info">新しい別名を追加できるドメインがありません。</Alert>)}
           <Box>
             <Typography component="h3" variant="subtitle1" sx={{fontWeight:700}}>登録済みの別名（{data.aliases.length}件）</Typography>
+            {data.aliases.length>0 && !blocked && <Stack spacing={1} sx={{my:1.5}}>
+              <TextField label="別名URLを絞り込む" value={query}
+                size="small" placeholder="ドメイン・短縮名" autoComplete="off"
+                onChange={event=>setQuery(event.target.value)} slotProps={{htmlInput:{dir:'ltr',spellCheck:false}}} />
+              <Box component="label" sx={{display:'grid',gap:0.5,fontSize:'0.875rem'}}>
+                表示する別名
+                <Box component="select" value={filter}
+                  onChange={event=>setFilter(event.target.value as AliasFilter)}
+                  sx={{width:'100%',minWidth:0,minHeight:48,px:1,border:1,borderRadius:2,borderColor:'divider',
+                    color:'text.primary',bgcolor:'background.paper',font:'inherit'}}>
+                  <option value="all">すべて</option>
+                  <option value="enabled">設定が有効</option>
+                  <option value="paused">別名が停止中</option>
+                  <option value="domain-unavailable">利用不可のドメイン</option>
+                </Box>
+              </Box>
+              {(query || filter!=='all') && <Stack direction="row" sx={{alignItems:'center',gap:1,flexWrap:'wrap'}}>
+                <Typography role="status" variant="body2">{data.aliases.length}件中 {matching.length}件を表示</Typography>
+                <Button onClick={()=>{setQuery('');setFilter('all');}}>絞り込みを解除</Button>
+              </Stack>}
+            </Stack>}
             {!datesKnown && data.aliases.length>0 &&
               <Typography variant="body2">公開期間を確認できないため、別名のQRコードは作成できません。</Typography>}
-            {data.aliases.map(alias=><AliasRow key={alias.id} alias={alias} disabled={blocked} choose={choose}
+            {data.aliases.length>0 && !blocked && !matching.length &&
+              <Typography variant="body2">条件に合う別名はありません。</Typography>}
+            {(blocked ? data.aliases : matching).map(alias=><AliasRow key={alias.id} alias={alias} disabled={blocked} choose={choose}
               warning={publicationWarnings[publication]}
               qr={published && eligibleAlias(data,alias,item.shortUrl) ? button=>{
                 trigger.current=button;
                 setQr(alias);
               } : undefined}
-              available={data.domains.some(d=>d.id===alias.domainId && alias.shortUrl==='https://'+d.hostname+'/'+alias.slug)} />)}
+              available={domainAvailable(alias,data.domains)} />)}
           </Box>
         </>}
       </Stack>}

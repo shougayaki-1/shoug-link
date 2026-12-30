@@ -22,10 +22,29 @@ final class Review {
 
     var configured: Bool { client != nil }
 
+    /// An empty entry is for typing/pasting in the window, not an OS clipboard read.
+    /// A service request cannot replace it after the user starts editing.
+    @discardableResult
+    func beginManualEntry() -> Bool {
+        guard configured, !busy, !uncertain, selection == nil else { return false }
+        if let form, result == nil {
+            return form.destination.isEmpty && form.title.isEmpty && form.slug.isEmpty
+        }
+        guard result == nil || copied else { return false }
+        reset()
+        form = CreationForm()
+        return true
+    }
+
     /// Receiving a selection never starts a request, signs in, or overwrites an unfinished action.
     func accept(_ value: CreateLink) -> Bool {
         guard configured, !busy else { return false }
         if let selection { return selection == value && form?.input == value }
+        if let form, result == nil,
+           uncertain || !form.destination.isEmpty || !form.title.isEmpty || !form.slug.isEmpty {
+            message = "編集中の内容はそのままです。作成または「クリア」の後に、もう一度サービスを実行してください。"
+            return false
+        }
         if result != nil && !copied {
             // Do not retain a second selection or lose a URL after a failed copy.
             message = "新しい選択は受け取っていません。コピーまたは「クリア」の後に、もう一度サービスを実行してください。"
@@ -91,7 +110,7 @@ final class Review {
     }
 
     func create() async {
-        guard let client, let form, selection != nil, !busy, connection == .connected else { return }
+        guard let client, let form, !busy, connection == .connected else { return }
         busy = true
         creating = true
         defer {

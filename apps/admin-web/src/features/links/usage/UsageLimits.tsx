@@ -14,6 +14,7 @@ import { usageView, usageReceipt, setUsageInput, type UsageView,
   type ResetUsageInput, type SetUsageInput } from '@shoug-link/admin-contract/links';
 import { rulesRestricted, webMutation } from '../quick-create/internal.ts';
 import type { ListItem } from '../list/model.ts';
+import { currentCountPresentation, proposedCountPresentation } from './usagePresentation.ts';
 
 type Props = { item: ListItem; reload: () => void };
 type Action = 'put' | 'delete' | 'reset';
@@ -69,6 +70,8 @@ export function UsageLimits({ item, reload, close }: Props & { close: () => void
   const exhausts = !!state && maxCount <= state.usedCount;
   const current = state?.usageLimit;
   const used = state?.usedCount ?? 0;
+  const observed = state ? currentCountPresentation(state.usedCount, state.usageLimit) : null;
+  const proposal = state && valid && !unchanged ? proposedCountPresentation(used, maxCount) : null;
 
   function request(action: Action) {
     if (!state || busy || error || uncertain) return;
@@ -133,16 +136,27 @@ export function UsageLimits({ item, reload, close }: Props & { close: () => void
           <Typography variant="h6" component="p">
             {current ? `使用済み ${used} 回 ／ 上限 ${current.maxCount} 回` : `無制限（過去の使用 ${used} 回）`}
           </Typography>
+          {observed && observed.remaining !== null && !error && !uncertain && (
+            <Stack spacing={0.5}>
+              <Typography>残り {observed.remaining} 回</Typography>
+              <Typography variant="body2">設定済みの確認画面：{observed.confirmation}</Typography>
+            </Stack>
+          )}
           <Typography variant="body2" color="text.secondary">
-            主URLとすべての別名で回数を共有します。上限の解除後に再設定しても、過去の使用回数は引き継がれます。履歴の復元でも上限と回数は変わりません。
+            取得時点の回数です。主URLとすべての別名で回数を共有するため、表示が変わる場合があります。
+            上限の解除後に再設定しても、過去の使用回数は引き継がれます。履歴の復元でも上限と回数は変わりません。
           </Typography>
           {current && used >= current.maxCount && <Alert severity="warning">上限に達しているため転送できません。</Alert>}
           <TextField label="上限回数" value={maximum} disabled={locked} required
             onChange={event => setMaximum(event.target.value)} error={!!maximum && !valid}
-            helperText="1以上の整数で指定してください。1回限定では確認画面が必須です。"
+            helperText="累計の上限を指定します（1以上の整数）。残り回数の入力ではありません。"
             slotProps={{ htmlInput: { inputMode: 'numeric' } }} />
           <FormControlLabel control={<Checkbox checked={requiresConfirmation} disabled={locked || maxCount === 1}
             onChange={event => setConfirmation(event.target.checked)} />} label="転送前に確認画面を表示" />
+          {maxCount === 1 && <Typography variant="body2" color="text.secondary">1回限定では確認画面が必須です。</Typography>}
+          {proposal && !error && !uncertain && (
+            <Typography variant="body2" role="status">{proposal.text}。使用回数は保存してもリセットされません。</Typography>
+          )}
           {!review && !error && !uncertain && <>
             <Button variant="contained" disabled={busy || !valid || unchanged} onClick={() => request('put')}>{label.put}</Button>
             {current && <>

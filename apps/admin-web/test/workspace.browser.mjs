@@ -1592,6 +1592,69 @@ test('small screen menus keep shortcut scope, persist only the preference, and l
   assert.deepEqual(writes, []);
 });
 
+test('local daily guide preserves the search, unsaved edit and theme; explains only available actions', async t => {
+  const { page, reads, writes } = await workspace(t, 1440, 900);
+  await search(page).fill('週報');
+  await page.getByRole('heading', { name: 'すべてのリンク' }).waitFor();
+  await page.waitForFunction(() => location.search.includes('q='));
+  const detail = await openLink(page, rows(page).first());
+  const title = detail.getByLabel('名前', { exact: true });
+  await title.fill('下書き');
+  const url = page.getByRole('region', { name:'リンクを短縮' }).getByLabel('リンク先URL', { exact: true });
+  await url.fill('https://example.test/draft');
+  const settings = button(page,'設定');
+  const before = await page.evaluate(() => [location.href, localStorage.length, sessionStorage.length, window.copies]);
+  const queries = [...reads];
+  await settings.click();
+  await button(page.getByRole('dialog', {name:'設定'}),'使い方').click();
+  const guide = page.getByRole('dialog', {name:'使い方'});
+  const step = guide.getByText('短縮URLを探す',{exact:true});
+  await step.click();
+  await guide.getByText(/ドメインを含めて主URL/).waitFor();
+  assert.equal(await guide.getByText(/発行されたURLを確認/).isVisible(),false);
+  await guide.getByText('短縮URLを作る',{exact:true}).click();
+  await guide.getByText(/発行されたURLを確認/).waitFor();
+  assert.equal(await guide.getByRole('link').count(),0);
+  assert.equal(await guide.getByText('アクセス分析',{exact:true}).count(),0);
+  await button(guide,'設定に戻る').click();
+  await page.getByRole('dialog',{name:'設定'}).getByRole('combobox').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog',{name:'設定'}).waitFor({state:'hidden'});
+  await frame(page);
+  assert.ok(await focused(settings));
+  assert.equal(await title.inputValue(),'下書き');
+  assert.equal(await url.inputValue(),'https://example.test/draft');
+  assert.equal(await search(page).inputValue(),'週報');
+  assert.deepEqual(await page.evaluate(() => [location.href, localStorage.length, sessionStorage.length, window.copies]),before);
+  assert.deepEqual(reads,queries);
+  assert.deepEqual(writes,[]);
+});
+
+test('daily guide fits a 320px dark touch screen and closes back to settings without network or navigation', async t=>{
+  const {page, reads, writes}=await workspace(t,320,640,'dark');
+  const settings=button(page,'設定');
+  await settings.tap();
+  await button(page.getByRole('dialog',{name:'設定'}),'使い方').tap();
+  const guide=page.getByRole('dialog',{name:'使い方'});
+  await guide.getByText('まとめて登録・出力',{exact:true}).tap();
+  await guide.getByText(/1回20件まで/).waitFor();
+  await guide.getByText('キーボードで操作する',{exact:true}).tap();
+  await guide.getByText('操作メニューを開く',{exact:true}).waitFor();
+  assert.ok(await noOverflow(guide));
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.ok((await guide.getByText('キーボードで操作する',{exact:true}).boundingBox()).height>=44);
+  await button(guide,'閉じる').tap();
+  await guide.waitFor({state:'hidden'});
+  await settings.tap();
+  const menu=page.getByRole('dialog',{name:'設定'});
+  await button(menu,'操作メニュー・キー設定').tap();
+  const operations=page.getByRole('dialog',{name:'操作メニュー'});
+  await operations.getByRole('checkbox',{name:'文字キーを使う'}).waitFor();
+  await button(operations,'閉じる').tap();
+  assert.deepEqual(reads,[{}]);
+  assert.deepEqual(writes,[]);
+});
+
 test('edit submit shortcut is scoped to the editor, skips composition and repeat, and waits for the receipt', async t => {
   const { page, items, writes, holdNextPatch } = await workspace(t, 1280, 800);
   const first = rows(page).first();

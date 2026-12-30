@@ -43,6 +43,9 @@ export function PageExport({ items, selected, multiple, filters, listLinks, deni
       <Typography variant="body2" color="text.secondary">
         転送先の完全なURL（クエリ・フラグメントを含む）と説明が入ります。共有先に注意してください。
       </Typography>
+      {!!rows.length && <Typography variant="body2" color="text.secondary">
+        主URLをリンクごとに1件出力します。別名URLの一覧、履歴、アクセス集計、利用回数は含まれません。
+      </Typography>}
       {!!rows.length && <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
         <Button variant="outlined" color="inherit" sx={{ minHeight: 48 }} onClick={() => save('csv')}>CSVを保存</Button>
         <Button variant="outlined" color="inherit" sx={{ minHeight: 48 }} onClick={() => save('json')}>JSONを保存</Button>

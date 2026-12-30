@@ -165,7 +165,7 @@ export function summarize(rows:Row[]) {
 }
 
 export type Grouping='day'|'week'|'month'|'year';
-export function series(rows:Row[],grouping:Grouping) {
+function buckets(rows:Row[],grouping:Grouping) {
   const groups=new Map<string,Row[]>();
   for (const row of rows) {
     const day=Date.parse(row.date);
@@ -176,12 +176,45 @@ export function series(rows:Row[],grouping:Grouping) {
     group.push(row);
     groups.set(label,group);
   }
-  return [...groups.values()].map(group=>{
-    const first=group[0]!;
-    const {sampled,incomplete,clicks,botClicks}=summarize(group);
-    const quality=group.length===1 ? statusLabels[first.status] :
-      (incomplete ? '未完了 '+incomplete+'日' : '集計済み');
-    return {label:group.length===1 ? first.date : first.date+' 〜 '+group.at(-1)!.date,
-      quality:quality+(sampled?'・サンプリング':''),clicks,botClicks};
+  return [...groups.values()];
+}
+
+function describeBucket(group:Row[]) {
+  const first=group[0]!;
+  const {sampled,incomplete,clicks,botClicks}=summarize(group);
+  const quality=group.length===1 ? statusLabels[first.status] :
+    (incomplete ? '未完了 '+incomplete+'日' : '集計済み');
+  return {label:group.length===1 ? first.date : first.date+' 〜 '+group.at(-1)!.date,
+    quality:quality+(sampled?'・サンプリング':''),clicks,botClicks};
+}
+
+export function series(rows:Row[],grouping:Grouping) {
+  return buckets(rows,grouping).map(describeBucket);
+}
+
+// Cut both periods at the same elapsed-day offsets. Independently bucketing
+// each calendar period (e.g. across February) produces incomparable spans.
+export function pairedSeries(current:Row[],previous:Row[],grouping:Grouping) {
+  if (current.length!==previous.length) return [];
+  let offset=0;
+  const describe=(rows:Row[])=>{
+    const bucket=describeBucket(rows);
+    return {...bucket,quality:bucket.quality+(rows.some(day=>day.sampled===null)?'・サンプリング判定不明':''),
+      observed:rows.filter(day=>day.clicks!==null).length,days:rows.length};
+  };
+  return buckets(current,grouping).map(group=>{
+    const start=offset;
+    offset+=group.length;
+    return {start:start+1,end:offset,current:describe(group),previous:describe(previous.slice(start,offset))};
   });
+}
+
+type DimensionValues=NonNullable<AnalyticsReport['dimension']>['values'];
+export function periodBreakdown(current:DimensionValues,previous:DimensionValues) {
+  const now=new Map(current.map(row=>[row.value,row.clicks]));
+  const before=new Map(previous.map(row=>[row.value,row.clicks]));
+  // Top lists are bounded; an omitted category is never evidence of zero.
+  return [...new Set([...now.keys(),...before.keys()])].map(value=>({
+    value,current:now.get(value) ?? null,previous:before.get(value) ?? null,
+  }));
 }

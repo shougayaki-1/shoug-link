@@ -628,3 +628,54 @@ test('a delayed URL for a higher-ranked link cannot scroll back over the latest 
     last.resolve();
   }
 });
+
+for (const width of [320,1280]) test('read prior-period trends and categories without new requests at '+width,async t=>{
+  const {page,state}=await open(t,width);
+  if (width===320) await page.locator('html').evaluate(el=>{el.style.fontSize='125%';});
+  const start='2026-05-31',end='2026-06-04',previous='2026-05-26';
+  state.reply=(path,url)=>{
+    if (path!=='analytics/overview') return;
+    const from=url.searchParams.get('from');
+    const now=from===start;
+    assert.ok(now || from===previous);
+    const counts=now?[0,1,2,3,4]:[null,10,4,4,2];
+    const daily=counts.map((n,i)=>({
+      date:new Date(Date.parse(from)+i*86400000).toISOString().slice(0,10),
+      clicks:n,botClicks:n===null?null:0,uniqueEstimate:null,status:n===null?'missing':'complete',sampled:n===null?null:false,
+    }));
+    const values=now?[{value:'desktop',clicks:10},{value:'mobile',clicks:0}]:
+      [{value:'tablet',clicks:20},{value:'desktop',clicks:0}];
+    return {json:{timeZone:'Asia/Tokyo',daily,link:null,hourly:null,dimension:{name:'device',truncated:!now,values}}};
+  };
+  await page.getByLabel('開始日').fill(start);
+  await page.getByLabel('終了日').fill(end);
+  await page.getByLabel('前の同期間と比較').check();
+  const count=state.paths.length;
+  await button(page,'分析を更新').click();
+  const trend=page.getByRole('table',{name:'前の同期間と比べた転送数の推移'});
+  await trend.waitFor();
+  assert.equal(await trend.locator('tbody tr').count(),5);
+  const first=trend.getByRole('row',{name:/^1日目/});
+  assert.match(await first.getByRole('cell').nth(0).innerText(),/0 件/);
+  assert.match(await first.getByRole('cell').nth(1).innerText(),/—[\s\S]*欠測・サンプリング判定不明[\s\S]*0\/1日/);
+  await button(page,'月別').click();
+  assert.equal(await trend.locator('tbody tr').count(),2);
+  const aligned=trend.getByRole('row',{name:/^2〜5日目/}).getByRole('cell');
+  assert.match(await aligned.nth(0).innerText(),/2026-06-01 〜 2026-06-04[\s\S]*10 件/);
+  assert.match(await aligned.nth(1).innerText(),/2026-05-27 〜 2026-05-30[\s\S]*20 件/);
+  const bars=await aligned.locator('[aria-hidden=true]').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().width));
+  assert.equal(bars.length,2);
+  assert.ok(Math.abs(bars[0]*2-bars[1])<=2,'both periods must use the same bar scale');
+  const categories=page.getByRole('table',{name:'端末別の推定転送数'});
+  assert.deepEqual(await categories.getByRole('row',{name:/パソコン/}).getByRole('cell').allTextContents(),['10','0']);
+  assert.deepEqual(await categories.getByRole('row',{name:/モバイル/}).getByRole('cell').allTextContents(),['0','—']);
+  assert.deepEqual(await categories.getByRole('row',{name:/タブレット/}).getByRole('cell').allTextContents(),['—','20']);
+  assert.ok(await page.getByText('各期間の上位200件までを照合しています。').isVisible());
+  await fits(page);
+  assert.deepEqual(state.paths.slice(count).map(p=>new URL(p,origin).searchParams.get('from')).sort(),[previous,start]);
+  await page.getByLabel('前の同期間と比較').uncheck();
+  await button(page,'分析を更新').click();
+  await page.getByRole('table',{name:'期間別の転送数と集計の状態'}).waitFor();
+  assert.equal(await trend.count(),0);
+  assert.equal(await categories.getByRole('row',{name:/タブレット/}).count(),0);
+});

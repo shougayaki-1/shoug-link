@@ -25,7 +25,7 @@ function Name({title,submitted}: {title:string;submitted?:boolean}) {
   </details>;
 }
 
-export function LinkActions({url,item,sentTitle}: {url:string;item?:Item;sentTitle?:string}) {
+export function LinkActions({url,item,sentTitle,destination}: {url:string;item?:Item;sentTitle?:string;destination?:string}) {
   const [message,notify] = useState('');
   const [show,setShow] = useState(false);
   const [confirmed,setConfirmed] = useState(false);
@@ -52,6 +52,7 @@ export function LinkActions({url,item,sentTitle}: {url:string;item?:Item;sentTit
   }
   return <>
     <bdi ref={text} className="url" dir="ltr">{url}</bdi>
+    {destination && <small>転送先のホスト：<bdi dir="ltr">{destination}</bdi></small>}
     {sentTitle && <><small>送信した名前</small><Name title={sentTitle} submitted /></>}
     {item && <>
       <Name title={item.title.trim()} />

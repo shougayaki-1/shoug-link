@@ -9,11 +9,21 @@ export function isDestination(value: unknown): value is string {
 }
 
 export const slugPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+type FieldProblem = {field:keyof CreateFields; message:string};
+export function createFieldProblem(url:string, slug:string, title:string):FieldProblem | undefined {
+  if (!isDestination(url.trim())) return {field:'url',message:'認証情報を含まない HTTP または HTTPS のURLを4096文字以内で入力してください。'};
+  if (slug.trim() && !slugPattern.test(slug.trim())) return {field:'slug',message:'スラッグは英数字で始め、英数字・ハイフン・下線の64文字以内にしてください。'};
+  if (title.trim().length > 512) return {field:'title',message:'名前は512文字以内で入力してください。'};
+}
+
+// Show the review cue next to the editable URL, without echoing its path or query.
+// The submitted URL itself is not modified.
+export function destinationHost(value:string) {
+  const url=value.trim();
+  return isDestination(url) ? new URL(url).host : undefined;
+}
 export function createProblem(url: string, slug: string, title: string) {
-  if (!isDestination(url.trim())) return '認証情報を含まない HTTP または HTTPS のURLを4096文字以内で入力してください。';
-  if (slug.trim() && !slugPattern.test(slug.trim())) return 'スラッグは英数字で始め、英数字・ハイフン・下線の64文字以内にしてください。';
-  if (title.trim().length > 512) return '名前は512文字以内で入力してください。';
-  return '';
+  return createFieldProblem(url,slug,title)?.message ?? '';
 }
 
 export const notConfigured = '接続設定がありません。承認済みの検証版が必要です。';
