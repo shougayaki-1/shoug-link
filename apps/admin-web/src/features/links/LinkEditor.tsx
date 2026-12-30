@@ -6,6 +6,7 @@ import { Icon, IconButton } from '../../ui/Icon.tsx';
 import { ClassificationEditor, knownAssignment, type ClassificationPatch } from './ClassificationEditor.tsx';
 import { editFields, editPatch, periodFields, periodKnown, type PeriodField } from './editModel.ts';
 import { PublicationPreview, publicationNotice } from './PublicationPreview.tsx';
+import { periodFieldHint } from './publicationPresentation.ts';
 import { ConflictPreview } from './history/LinkHistory.tsx';
 import type { LinkAction } from './LinkCommand.tsx';
 import type { EditGuard } from './list/useDetail.tsx';
@@ -167,9 +168,9 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
             onChange={e => setFields({ ...fields, description: e.target.value })}
             slotProps={{ inputLabel: { shrink: true }, htmlInput: { readOnly: locked, maxLength: 4096 } }} />
           {tagPanel === 'open' && <ClassificationEditor {...assignment} tagsOnly />}
-          {known && <p>公開期間（日本時間）・空欄は制限なし</p>}
+          {known && <p>公開期間（日本時間 JST / UTC+9）。端末のタイムゾーンに関わらず日本時間で入力します。</p>}
           {known && periodFields.map(([key, label]) => <TextField key={key} name={key} type="datetime-local" label={label}
-            error={issue?.field === key} helperText={issue?.field === key && <span role="alert">{issue.text}</span>}
+            error={issue?.field === key} helperText={issue?.field === key ? <span role="alert">{issue.text}</span> : periodFieldHint[key]}
             value={fields[key]} onChange={event => setFields({ ...fields, [key]: event.target.value })}
             onInput={event => {
               if (!(event.target instanceof HTMLInputElement)) return;
