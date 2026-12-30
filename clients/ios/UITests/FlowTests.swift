@@ -83,6 +83,36 @@ final class FlowTests: XCTestCase {
     }
 
     @MainActor
+    func testShareReviewsOptionalDestinationEditsBeforeCreating() {
+        let app = launch("--share-url-parts")
+        tap(app.buttons["signIn"])
+        tap(app.buttons["shareFixture"])
+        let input = app.descendants(matching: .any)["destination"]
+        let original = "https://source.test/shared?ref=example#section"
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertEqual(input.value as? String, original)
+        tap(app.buttons["chooseDestinationEdit"])
+        tap(app.buttons["omitQuery"])
+        XCTAssertEqual(input.value as? String, "https://source.test/shared#section")
+        tap(app.buttons["undoDestinationEdit"])
+        XCTAssertEqual(input.value as? String, original)
+        tap(input)
+        input.typeText("2")
+        tap(app.buttons["restoreURL"])
+        XCTAssertEqual(input.value as? String, original)
+        tap(app.buttons["chooseDestinationEdit"])
+        tap(app.buttons["omitQueryAndFragment"])
+        XCTAssertEqual(input.value as? String, "https://source.test/shared")
+        XCTAssertFalse(app.staticTexts["shortURL"].exists)
+        let slug = app.textFields["slug"]
+        tap(slug)
+        slug.typeText("_invalid")
+        XCTAssertTrue(app.descendants(matching: .any)["inputCorrection"].exists)
+        XCTAssertFalse(app.buttons["shareCreate"].isEnabled)
+        XCTAssertFalse(app.staticTexts["shortURL"].exists)
+    }
+
+    @MainActor
     func testLandscapeSearchAndQR() {
         let app = launch("--paging")
         tap(app.buttons["signIn"])

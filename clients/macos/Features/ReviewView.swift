@@ -100,24 +100,24 @@ struct ReviewView: View {
     private func editor(_ form: CreationForm, original: CreateLink) -> some View {
         @Bindable var form = form
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("転送先 URL").font(.headline)
-                Spacer()
-                if !form.destination.utf8.elementsEqual(original.destinationUrl.utf8) {
-                    Button("元の URL に戻す") { form.destination = original.destinationUrl }
-                        .accessibilityIdentifier("restoreURL")
-                }
-            }
+            Text("転送先 URL").font(.headline)
             TextField("https://example.com/", text: $form.destination, axis: .vertical)
                 .font(.system(.body, design: .monospaced)).lineLimit(2...6)
                 .autocorrectionDisabled()
                 .accessibilityLabel("転送先 URL").accessibilityIdentifier("selection")
-            Text("送信前に、クエリやフラグメントに秘密情報がないか確認してください。")
-                .foregroundStyle(.secondary)
+            DestinationEditControls(form: form, original: original.destinationUrl)
+            if !form.destinationEdits.isEmpty {
+                Text("「?」「#」以降に秘密情報がないか確認してください。外すと転送先が変わることがあります。")
+                    .foregroundStyle(.secondary)
+            }
             TextField("名前（任意）", text: $form.title)
                 .accessibilityLabel("名前").accessibilityIdentifier("linkName")
             TextField("スラッグ（空欄なら自動生成）", text: $form.slug)
                 .autocorrectionDisabled().accessibilityLabel("スラッグ").accessibilityIdentifier("slug")
+            if let issue = form.inputIssue {
+                Label(issue.localizedDescription, systemImage: "exclamationmark.circle")
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("inputCorrection")
+            }
         }
         .textFieldStyle(.roundedBorder)
     }
@@ -139,7 +139,7 @@ struct ReviewView: View {
                     Button(review.uncertain ? "同じ内容で再試行" : "短縮 URL を作成") {
                         Task { await review.create() }
                     }.buttonStyle(.borderedProminent).accessibilityIdentifier("create")
-                        .disabled(!review.uncertain && (review.form?.destination.isEmpty ?? true)
+                        .disabled(!review.uncertain && review.form?.inputIssue != nil
                                   || review.form?.error == .retryExpired)
                 }
             } else if let connection = review.connection {

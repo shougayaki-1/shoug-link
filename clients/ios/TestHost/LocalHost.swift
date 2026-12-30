@@ -191,7 +191,9 @@ struct LocalHost: App {
             .sheet(isPresented: $showingShare) {
                 SharePanel(client: reader, receive: {
                     let item = NSExtensionItem()
-                    item.attachments = [NSItemProvider(object: NSURL(string: "https://source.test/shared")!)]
+                    let raw = ProcessInfo.processInfo.arguments.contains("--share-url-parts")
+                        ? "https://source.test/shared?ref=example#section" : "https://source.test/shared"
+                    item.attachments = [NSItemProvider(object: NSURL(string: raw)!)]
                     return await SharedURL.receive([item])
                 },
                            copy: { copied = $0 }, finish: { showingShare = false })

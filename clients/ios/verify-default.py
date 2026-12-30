@@ -34,7 +34,16 @@ require(set(data["actions"]) == {
 }, "Unexpected App Intents")
 require(all(entry["isAuthPolExplicit"] for entry in data["actions"].values()), "Missing explicit authentication policy")
 create = {p["name"]: p["isOptional"] for p in data["actions"]["CreateShortLink"]["parameters"]}
-require(create == {"destination": False, "slug": True, "linkName": True}, "Unexpected creation parameters")
+require(create == {"destination": False, "slug": True, "linkName": True, "destinationParts": False},
+        "Unexpected creation parameters")
+parts = next(p for p in data["actions"]["CreateShortLink"]["parameters"] if p["name"] == "destinationParts")
+require(parts["typeSpecificMetadata"] == [
+    "LNValueTypeSpecificMetadataKeyDefaultValue", {"string": {"wrapper": "keep"}}
+], "Existing Shortcuts must keep the full URL by default")
+enum_id = parts["valueType"]["linkEnumeration"]["wrapper"]["identifier"]
+options = next(e for e in data["enums"] if e["identifier"] == enum_id)
+require({c["identifier"] for c in options["cases"]} == {"keep", "withoutQuery", "withoutFragment", "withoutBoth"},
+        "Unexpected destination adjustments")
 find = {p["name"]: p for p in data["actions"]["FindLinks"]["parameters"]}
 require(set(find) == {"search", "favorites", "matchShortURL"} and find["search"]["isOptional"], "Unexpected search parameters")
 for name in ("favorites", "matchShortURL"):

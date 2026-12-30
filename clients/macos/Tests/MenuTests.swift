@@ -225,9 +225,18 @@ func aNewServiceRequestCannotReplaceAnUncopiedResult(copyFailed: Bool) async thr
     await review.check()
     await review.connect(open: syntheticLogin)
     let form = try #require(review.form)
-    form.destination = target
+    #expect(form.destinationEdits.contains(.removeBoth))
+    form.editDestination(.removeBoth)
+    #expect(form.destination == target)
+    #expect(!form.canRestoreSharedDestination(destination))
+    form.undoDestinationEdit()
+    #expect(form.destination == destination)
+    #expect(await transport.keys.isEmpty)
+    form.editDestination(.removeBoth)
+    #expect(board.string(forType: .string) == destination)
     form.title = "  共有資料  "
     form.slug = "invalid slug"
+    #expect(form.inputIssue == .slug)
     await review.create()
     #expect(form.error == .input && !review.uncertain)
     #expect(await transport.keys.isEmpty)
