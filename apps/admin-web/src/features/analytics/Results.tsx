@@ -4,7 +4,7 @@ import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Paper from '@mui/material/Paper';
 import Typography from '@mui/material/Typography';
-import { labels, series, summarize, type Grouping } from './model.ts';
+import { labels, pairedSeries, periodBreakdown, series, summarize, type Grouping } from './model.ts';
 import { ReportUrl, type UrlCheck } from './ReportUrl.tsx';
 
 export const controls={
@@ -52,9 +52,35 @@ function Summary({data,previous=false}:{data:AnalyticsReport;previous?:boolean})
   </section>;
 }
 
-function Daily({data}:{data:AnalyticsReport}) {
+function Bar({value,max}:{value:number|null;max:number}) {
+  return value!==null && value>0 ? <Box aria-hidden="true" sx={{mt:0.5,ml:'auto',height:6,
+    bgcolor:'primary.main',borderRadius:4,width:100*value/max+'%',minWidth:2}} /> : null;
+}
+
+function PeriodTrend({rows}:{rows:ReturnType<typeof pairedSeries>}) {
+  if (!rows.length) return <Typography>比較する日数が一致しません。</Typography>;
+  const max=Math.max(1,...rows.flatMap(row=>[row.current.clicks??0,row.previous.clicks??0]));
+  return <Box component="table" aria-label="前の同期間と比べた転送数の推移" sx={{...table,tableLayout:'fixed',fontSize:'0.875rem'}}>
+    <thead><tr><th scope="col" style={{width:'18%'}}>日順</th><th scope="col">選択期間</th><th scope="col">前の同期間</th></tr></thead>
+    <tbody>{rows.map(row=><tr key={row.start}>
+      <th scope="row">{row.start===row.end?row.start:row.start+'〜'+row.end}日目</th>
+      {([row.current,row.previous] as const).map((period,index)=><td key={index}>
+        <Typography component="div" variant="caption">{period.label}</Typography>
+        <b>{number(period.clicks)}{period.clicks!==null && ' 件'}</b>
+        <Bar value={period.clicks} max={max}/>
+        <Typography component="div" variant="caption">ボット {number(period.botClicks)}</Typography>
+        <Typography component="div" variant="caption" color="text.secondary">{period.quality}</Typography>
+        {period.observed<period.days && <Typography component="div" variant="caption">
+          転送数の観測 {period.observed}/{period.days}日
+        </Typography>}
+      </td>)}
+    </tr>)}</tbody>
+  </Box>;
+}
+
+function Daily({data,prior}:{data:AnalyticsReport;prior?:AnalyticsReport}) {
   const [group,setGroup]=useState<Grouping>('day');
-  const rows=series(data.daily,group);
+  const rows=prior ? [] : series(data.daily,group);
   const max=Math.max(1,...rows.map(row=>row.clicks ?? 0));
   return <Paper component="section" elevation={0} sx={panel}>
     <Typography component="h2" variant="h6">転送数の推移</Typography>
@@ -63,45 +89,57 @@ function Daily({data}:{data:AnalyticsReport}) {
         <Button key={key} aria-pressed={group===key} variant={group===key?'contained':'text'}
           onClick={()=>setGroup(key)} sx={{px:1,minWidth:56}}>{groups[key]}</Button>)}
     </Box>
-    {group!=='day' && <Typography variant="body2">指定日の範囲内で集計します。週の始まりは月曜日です。</Typography>}
-    {data.daily.some(row=>row.status==='partial') && <Typography variant="body2">
+    {group==='week' && <Typography variant="body2">
+      指定日の範囲内で集計します。{prior?'選択期間の週の始まりは月曜日です。':'週の始まりは月曜日です。'}
+    </Typography>}
+    {(group==='month' || group==='year') && <Typography variant="body2">指定日の範囲内で集計します。</Typography>}
+    {(data.daily.some(row=>row.status==='partial') || prior?.daily.some(row=>row.status==='partial')) && <Typography variant="body2">
       一部のみ集計した日の0件は、観測できた範囲での値です。
     </Typography>}
-    <Box component="table" aria-label="期間別の転送数と集計の状態" sx={{...table,tableLayout:'fixed',fontSize:14}}>
+    {prior ? <>
+      <Typography variant="body2">開始日から同じ日数分を比較します。</Typography>
+      <PeriodTrend rows={pairedSeries(data.daily,prior.daily,group)}/>
+    </> : <Box component="table" aria-label="期間別の転送数と集計の状態" sx={{...table,tableLayout:'fixed',fontSize:14}}>
       <thead><tr><th scope="col" style={{width:'45%'}}>期間と状態</th>
         <th scope="col">推定転送</th><th scope="col">ボット</th></tr></thead>
       <tbody>{rows.map(row=><tr key={row.label}>
         <th scope="row">{row.label}<Typography component="div" variant="caption" color="text.secondary">{row.quality}</Typography></th>
         <td>{number(row.clicks)}
-          {row.clicks!==null && row.clicks>0 && <Box aria-hidden="true" sx={{mt:1,ml:'auto',height:8,
-            bgcolor:'primary.main',borderRadius:4,width:100*row.clicks/max+'%',minWidth:2}} />}
+          <Bar value={row.clicks} max={max} />
         </td>
         <td>{number(row.botClicks)}</td>
       </tr>)}</tbody>
-    </Box>
+    </Box>}
   </Paper>;
 }
 
 export const display:Record<string,string>={other:'その他',unknown:'不明',verified:'確認済み',likely:'ボットの可能性あり',
   desktop:'パソコン',mobile:'モバイル',tablet:'タブレット'};
-function Breakdown({data}:{data:AnalyticsReport}) {
+function Breakdown({data,prior}:{data:AnalyticsReport;prior?:AnalyticsReport}) {
   const dimension=data.dimension;
   if (!dimension) return null;
   const name=labels[dimension.name];
+  const previous=prior?.dimension;
+  const rows=periodBreakdown(dimension.values,previous?.values ?? []);
   return <Paper component="section" elevation={0} sx={panel}>
     <Typography component="h2" variant="h6">{name}別の推定転送数</Typography>
     {dimension.name==='publicUrl' && <Typography variant="body2">
       QRコード専用の別名を使った場合だけ、QR経由の転送を区別できます。
     </Typography>}
     {dimension.name==='referrer' && <Typography variant="body2">集計対象外のドメインは「その他」に含めます。</Typography>}
-    {dimension.values.length===0 ? <Typography>表示できる内訳はありません。</Typography> :
+    {rows.length===0 ? <Typography>表示できる内訳はありません。</Typography> :
       <Box component="table" aria-label={name+'別の推定転送数'} sx={{...table,tableLayout:'fixed'}}>
-        <thead><tr><th scope="col" style={{width:'64%'}}>{name}</th><th scope="col">推定転送</th></tr></thead>
-        <tbody>{dimension.values.map(row=><tr key={row.value}>
-          <th scope="row">{display[row.value] ?? row.value}</th><td>{number(row.clicks)}</td>
+        <thead><tr><th scope="col" style={{width:previous?'44%':'64%'}}>{name}</th>
+          <th scope="col">{previous?'選択期間':'推定転送'}</th>{previous && <th scope="col">前の同期間</th>}</tr></thead>
+        <tbody>{rows.map(row=><tr key={row.value}>
+          <th scope="row">{display[row.value] ?? row.value}</th><td>{number(row.current)}</td>
+          {previous && <td>{number(row.previous)}</td>}
         </tr>)}</tbody>
       </Box>}
-    {dimension.truncated && <Typography>上位200件を表示しています。</Typography>}
+    {previous && rows.some(row=>row.current===null || row.previous===null) &&
+      <Typography variant="body2">「—」はその期間の内訳にない項目です。0件とは限りません。</Typography>}
+    {(dimension.truncated || previous?.truncated) && <Typography>{previous ?
+      '各期間の上位200件までを照合しています。':'上位200件を表示しています。'}</Typography>}
   </Paper>;
 }
 
@@ -212,8 +250,8 @@ export function Results(props:ResultProps) {
   const {data}=props;
   return <>
     <Box sx={{display:'grid',gap:2,alignItems:'start',gridTemplateColumns:{xs:'minmax(0,1fr)',md:'minmax(0,3fr) minmax(0,2fr)'}}}>
-      <Daily data={data} />
-      <Breakdown data={data} />
+      <Daily data={data} prior={props.prior} />
+      <Breakdown data={data} prior={props.prior} />
     </Box>
     <Heatmap data={data} />
     <ReportExport {...props} />
