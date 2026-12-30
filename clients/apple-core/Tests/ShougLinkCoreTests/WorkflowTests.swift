@@ -718,6 +718,24 @@ private func periodInList(_ settings: String) async throws -> PublicationPeriod 
 }
 
 @MainActor
+@Test func slugConflictPreservesDestinationUndo() async throws {
+    let rejection = Fixture { _ in json("{}", status: 409) }
+    let client = LinkClient(profile: try PublicClient(metadata), role: .app,
+                            store: Memory(credential()), transport: rejection)
+    let form = CreationForm()
+    let original = "https://site.test/path?q=%2f#part"
+    form.destination = original
+    form.slug = "example"
+    form.editDestination(.removeQuery)
+    await form.submit(using: client)
+    #expect(form.error == .conflict && !form.hasUnconfirmed)
+    #expect(form.destination == "https://site.test/path#part")
+    #expect(form.canUndoDestinationEdit)
+    form.undoDestinationEdit()
+    #expect(form.destination == original && form.slug == "example")
+}
+
+@MainActor
 @Test func theFormKeepsAnUnconfirmedAttemptAcrossEditsAndRejections() async throws {
     let profile = try PublicClient(metadata)
     let transport = Fixture { _ in throw LinkError.unavailable }

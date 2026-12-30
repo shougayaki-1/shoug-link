@@ -154,7 +154,6 @@ public final class CreationForm {
     public func submit(using client: LinkClient) async {
         guard !sending, result == nil else { return }
         guard let input else { error = .input; return }
-        if review == nil { destinationBeforeEdit = nil }
         let previous = pending.contains(input)
         sending = true
         error = nil
@@ -162,6 +161,7 @@ public final class CreationForm {
         do {
             let attempt = try pending.attempt(for: input)
             let link = try await client.create(attempt.input, key: attempt.id)
+            if review == nil { destinationBeforeEdit = nil }
             receipt = (link, attempt.input.title)
             pending.complete(input)
             if !hasDraft { review = nil }
