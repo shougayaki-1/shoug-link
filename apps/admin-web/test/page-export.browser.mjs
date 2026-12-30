@@ -30,6 +30,7 @@ test('download only the currently admitted list page in an isolated synthetic br
       await page.goto(origin+'/test/browser-fixture/?scenario=list');
       const save=async name=>{
         await button(page, 'エクスポート').click();
+        await page.getByRole('dialog').getByText(/主URLをリンクごとに1件出力/).waitFor();
         const promise=page.waitForEvent('download');
         await page.getByRole('button',{name}).click();
         const download=await promise;
