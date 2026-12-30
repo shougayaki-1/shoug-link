@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Action, ActionPanel, Clipboard, Form } from '@raycast/api';
 import {
-  createProblem, createRequest, expiredRequest, isDestination, uncertainCreate,
+  createFieldProblem, createRequest, destinationHost, expiredRequest, isDestination, uncertainCreate,
   type CreateFields, type CreateIssue, type ResumeOption,
 } from '@shoug-link/quick-links/input';
 import { Access, type Execute } from './access';
@@ -12,11 +12,15 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
   const {url,slug,title} = fields;
   const current = useRef(fields);
   const [busy,setBusy] = useState(clipboard);
-  const [result,setResult] = useState<{shortUrl:string; sentTitle?:string}>();
+  const [result,setResult] = useState<{shortUrl:string; host?:string; sentTitle?:string}>();
+  const [showEmptyError,setShowEmptyError] = useState(false);
   const [issue,setIssue] = useState<CreateIssue>();
   const [options,setOptions] = useState<ResumeOption[]>([]);
   const request = useRef(createRequest());
   const writing = useRef(false);
+  const invalid = createFieldProblem(url,slug,title);
+  const inline = invalid && (fields[invalid.field] || showEmptyError) ? invalid : undefined;
+  const host = destinationHost(url);
 
   function display(next:CreateFields) {
     current.current = next;
@@ -50,8 +54,7 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
   async function submit(input:CreateFields) {
     if (!active() || result || issue?.expired ||
         input.url!==url || (input.slug ?? '')!==slug || (input.title ?? '')!==title) return false;
-    const invalid = createProblem(url,slug,title);
-    if (invalid) { setIssue({kind:'error',error:invalid}); return; }
+    if (invalid) { setShowEmptyError(true); return false; }
     const intent = request.current.begin(url,slug,title);
     if (!intent) { setIssue(expiredRequest); return; }
     writing.current = true;
@@ -62,7 +65,8 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
       display({...fields});
       if (response.kind === 'created') {
         request.current.complete(intent);
-        setResult({shortUrl:response.shortUrl,sentTitle:intent.title});
+        setShowEmptyError(false);
+        setResult({shortUrl:response.shortUrl,host:destinationHost(intent.destinationUrl),sentTitle:intent.title});
       }
       else setIssue(request.current.reject(intent,response));
       setOptions(request.current.options(response.kind==='created' ? undefined : fields));
@@ -84,6 +88,7 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
     {resume}
   </ActionPanel>}>
     <Form.Description title="作成した短縮URL" text={result.shortUrl} />
+    {result.host && <Form.Description title="転送先のホスト" text={result.host} />}
     {result.sentTitle && <Form.Description title="送信した名前" text={result.sentTitle} />}
     {hint}
   </Form>;
@@ -93,11 +98,12 @@ function Create({execute,clipboard}: {execute:Execute;clipboard:boolean}) {
     {resume}
   </ActionPanel>}>
     <Form.TextField id="url" title="転送先URL" value={url} placeholder="https://example.com/"
-      onChange={url=>edit({...fields,url})} storeValue={false} />
+      onChange={url=>edit({...fields,url})} storeValue={false} error={inline?.field==='url' ? inline.message : undefined} />
+    {host && <Form.Description title="転送先のホスト" text={host} />}
     <Form.TextField id="title" title="名前" value={title} placeholder="あとで検索する名前（任意）"
-      onChange={title=>edit({...fields,title})} storeValue={false} />
+      onChange={title=>edit({...fields,title})} storeValue={false} error={inline?.field==='title' ? inline.message : undefined} />
     <Form.TextField id="slug" title="スラッグ" value={slug} placeholder="空欄なら自動生成"
-      onChange={slug=>edit({...fields,slug})} storeValue={false} />
+      onChange={slug=>edit({...fields,slug})} storeValue={false} error={inline?.field==='slug' ? inline.message : undefined} />
     <Form.Description text="クエリやフラグメントに秘密情報が含まれていないか、送信前にご確認ください。" />
     {issue && <Form.Description title="確認" text={issue.error} />}
     {!busy && hint}

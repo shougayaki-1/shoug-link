@@ -59,6 +59,55 @@ test('Raycast distinguishes retries for the same destination by the submitted na
   assert.deepEqual(errors,[]);
 });
 
+test('Raycast separates connection, field validation, destination review and copying',async t=>{
+  const {page,errors,script}=await host(t,'create');
+  const short='https://short.test/one';
+  const destination='https://work.test:8443/internal-page?private=value#bookmark';
+  await page.evaluate(short=>{
+    window.expectStatus=true;
+    window.replies=[{kind:'status',connected:false,hold:true},
+      {kind:'error',error:'接続を確認してください。',hold:true},
+      {kind:'status',connected:true},{kind:'created',shortUrl:short}];
+  },short);
+  await page.addScriptTag({content:script});
+  await page.evaluate(()=>window.renderCreate(window.Client.CreateLink));
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const release=()=>page.evaluate(()=>{window.release();window.release=undefined;});
+  await page.getByText('接続状態を確認しています。').waitFor();
+  await release();
+  await page.getByText(/未接続です/).waitFor();
+  await button('接続').click();
+  await page.getByText('接続結果を待っています。').waitFor();
+  assert.equal(await button('接続').count(),0);
+  await release();
+  await page.getByText('接続を確認してください。').waitFor();
+  await button('接続').click();
+  const create=button('短縮URLを作成');
+  await create.click();
+  assert.equal(await page.locator('#url').getAttribute('aria-invalid'),'true');
+  await page.locator('#url').fill(destination);
+  await page.getByText('転送先のホスト work.test:8443',{exact:true}).waitFor();
+  await page.locator('#slug').fill('not valid');
+  await page.getByRole('alert').filter({hasText:'64文字以内'}).waitFor();
+  assert.equal(await page.locator('#slug').getAttribute('aria-invalid'),'true');
+  await create.click();
+  await page.locator('#slug').fill('');
+  await page.locator('#title').fill('あ'.repeat(513));
+  assert.equal(await page.locator('#title').getAttribute('aria-invalid'),'true');
+  await create.click();
+  assert.deepEqual(await page.evaluate(()=>[window.calls.map(call=>call.kind),window.copies]),[['status','login','login'],[]]);
+  await page.locator('#title').fill('資料');
+  await create.click();
+  await button('短縮URLをコピー').waitFor();
+  assert.equal(await page.evaluate(()=>window.copies.length),0);
+  const result=await page.locator('#app').innerText();
+  assert.match(result,/転送先のホスト work\.test:8443/);
+  assert.doesNotMatch(result,/internal-page|private=value|bookmark/);
+  await button('短縮URLをコピー').click();
+  assert.deepEqual(await page.evaluate(()=>[window.calls.at(-1).destinationUrl,window.replies.length,window.copies]),[destination,0,[short]]);
+  assert.deepEqual(errors,[]);
+});
+
 test('Raycast favorites discard late results and copy only the chosen URL during its allowed period',async t=>{
   const {page,errors,script}=await host(t,'search');
   const first={id:'one',title:'共通'.repeat(256),site:'site.test',shortUrl:'https://first.test/demo',favorite:true};

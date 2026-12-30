@@ -4,7 +4,7 @@ import { browser } from 'wxt/browser';
 import { LinkActions } from './LinkActions';
 import { LinkSearch, recent } from './LinkSearch';
 import {
-  createProblem, createRequest, expiredRequest, failed, notConfigured, uncertainCreate,
+  createFieldProblem, createRequest, destinationHost, expiredRequest, failed, notConfigured, uncertainCreate,
   type CreateIssue, type ResumeOption,
 } from '@shoug-link/quick-links/input';
 import type { Action, Reply } from '@shoug-link/quick-links';
@@ -32,9 +32,10 @@ function Popup() {
   const [options,setOptions] = useState<ResumeOption[]>([]);
   const [configured,setConfigured] = useState(false);
   const [connected,setConnected] = useState(false);
+  const [sessionPending,setSessionPending] = useState<'status'|'login'|'logout'|null>('status');
   const [busy,setBusy] = useState(true);
   const [note,notify] = useState('');
-  const [result,setResult] = useState<{shortUrl:string; sentTitle?:string}>();
+  const [result,setResult] = useState<{shortUrl:string; host?:string; sentTitle?:string}>();
   const [search,setSearch] = useState(recent);
   const request = useRef(createRequest());
   const sending = useRef(false);
@@ -79,13 +80,14 @@ function Popup() {
         setConfigured(draft.configured);
         if (draft.configured) status(await send({kind:'status'}));
       } catch { notify(failed); }
-      finally { setBusy(false); }
+      finally { setSessionPending(null); setBusy(false); }
     })();
   }, []);
 
   async function submit(action: Command) {
     if (busy || sending.current) return;
     sending.current = true;
+    setSessionPending(action.kind==='create' ? null : action.kind);
     setBusy(true);
     notify('');
     try {
@@ -93,7 +95,7 @@ function Popup() {
       if (action.kind === 'create') {
         if (response.kind === 'created') {
           request.current.complete(action);
-          setResult({shortUrl:response.shortUrl,sentTitle:action.title});
+          setResult({shortUrl:response.shortUrl,host:destinationHost(action.destinationUrl),sentTitle:action.title});
           setSearch(recent); setProblem(undefined);
           setOptions(request.current.options());
         } else {
@@ -105,7 +107,7 @@ function Popup() {
         return;
       }
       status(response,action.kind === 'logout');
-    } finally { sending.current = false; setBusy(false); }
+    } finally { sending.current = false; setSessionPending(null); setBusy(false); }
   }
   function changeMode(next: Mode) {
     setMode(next); notify('');
@@ -118,7 +120,14 @@ function Popup() {
     setResult(undefined); setSource('manual');
     edit(next.url,next.slug,next.title);
   }
-  const invalid = createProblem(url,slug,title);
+  const invalid = createFieldProblem(url,slug,title);
+  const visible = invalid && (source==='invalid' || url) ? invalid : undefined;
+  const host = destinationHost(url);
+  const progress = sessionPending==='status' ? '接続状態を確認しています。' : sessionPending==='login'
+    ? '接続結果を待っています。' : sessionPending==='logout' ? 'ログアウトしています。' : '作成結果を待っています。';
+  function validation(field:'url'|'title'|'slug') {
+    return visible?.field===field ? <p id={'error-'+field} role="alert">{visible.message}</p> : null;
+  }
   return <>
     <header>
       <img width="32" height="32" src="/link-192.png" alt="" />
@@ -134,7 +143,7 @@ function Popup() {
     {!busy && !connected && <p className="warning">{configured?'接続するとリンクを作成・検索できます。':notConfigured}</p>}
     {mode==='create' && result ? <>
       <h1>短縮URLを作成しました。</h1>
-      <section><LinkActions key={result.shortUrl} url={result.shortUrl} sentTitle={result.sentTitle} /></section>
+      <section><LinkActions key={result.shortUrl} url={result.shortUrl} sentTitle={result.sentTitle} destination={result.host} /></section>
       <button type="button" disabled={busy} onClick={clearDraft}>別のURLを短縮</button>
     </> : mode==='create' ? <>
       <form onSubmit={e=>{
@@ -146,16 +155,22 @@ function Popup() {
       }}>
         <label htmlFor="url">{{page:'現在のページ',link:'選択したリンク',invalid:'リンク',manual:'リンク'}[source]}のURL</label>
         <textarea id="url" value={url} dir="ltr" rows={3} required disabled={busy}
-          placeholder="https://example.com/" spellCheck={false} autoComplete="off" aria-describedby="privacy"
+          placeholder="https://example.com/" spellCheck={false} autoComplete="off" aria-invalid={visible?.field==='url' || undefined}
+          aria-describedby={[host && 'destination-host','privacy',visible?.field==='url' && 'error-url'].filter(Boolean).join(' ')}
           onChange={e=>{edit(e.target.value,slug,title);setSource('manual');}} />
+        {validation('url')}
+        {host && <p id="destination-host">転送先のホスト：<bdi dir="ltr">{host}</bdi></p>}
         <p id="privacy">クエリやフラグメントに秘密情報が含まれていないか、送信前にご確認ください。</p>
         <label htmlFor="title">名前（任意）</label>
         <input id="title" value={title} disabled={busy} placeholder="あとで検索する名前" autoComplete="off"
+          aria-invalid={visible?.field==='title' || undefined} aria-describedby={visible?.field==='title' ? 'error-title' : undefined}
           onChange={e=>edit(url,slug,e.target.value)} />
+        {validation('title')}
         <label htmlFor="slug">スラッグ（任意）</label>
         <input id="slug" value={slug} disabled={busy} placeholder="空欄なら自動生成" autoComplete="off" spellCheck={false}
+          aria-invalid={visible?.field==='slug' || undefined} aria-describedby={visible?.field==='slug' ? 'error-slug' : undefined}
           onChange={e=>edit(url,e.target.value,title)} />
-        {(source==='invalid' || url) && invalid && <p role="alert">{invalid}</p>}
+        {validation('slug')}
         {problem && !busy && <p role="alert">{problem.error}</p>}
         {problem?.uncertain && !busy && <button type="button" onClick={()=>{setSearch(recent);changeMode('search');}}>最近のリンクを確認</button>}
         {!problem?.expired && <button className="main" disabled={!connected || busy || !!invalid}>
@@ -169,7 +184,7 @@ function Popup() {
       {options.map(({id,label})=><button key={id} type="button" disabled={busy}
         onClick={()=>restore(id)}><bdi>{label}</bdi></button>)}
     </section>}
-    <div role="status" aria-live="polite">{busy?'処理中…':note}</div>
+    <div role="status" aria-live="polite">{busy ? progress : note}</div>
   </>;
 }
 
