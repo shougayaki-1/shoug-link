@@ -2,14 +2,14 @@ import { useRef, useState } from 'react';
 import { link, type UpdateLink } from '@shoug-link/admin-contract/links';
 import type { ListItem } from './list/model.ts';
 import { fitsMutationBody, MutationNotSentError, rulesRestricted, webMutation } from './quick-create/internal.ts';
-import { readLinkReceipt } from './link-receipt.ts';
+import { readLinkReceipt, InconsistentLinkReceipt, confirmLinkEdit } from './link-receipt.ts';
 import type { RestoreCommand } from './history/restore.ts';
 import { parseShortUrl } from './quick-create/model.ts';
 import { retryTime, withinRetryWindow, type RetryTime } from './retry-window.ts';
 
 export type Command = { kind: 'delete' | 'restore' } | { kind: 'duplicate' } | RestoreCommand;
 type Change = Command | { kind: 'edit'; patch: UpdateLink };
-type Receipt = { updated: ListItem } | { duplicate: string };
+type Receipt = { updated: ListItem; confirmedByRead?: boolean } | { duplicate: string };
 type Failure = { message: string; stale?: boolean; conflict?: boolean; uncertain?: boolean };
 
 const unknown = { message: '変更結果を確認できません。同じ内容で再試行するか、一覧を再取得してください。', uncertain: true };
@@ -48,6 +48,7 @@ export function useLinkMutation() {
       return;
     }
     sending.current = true;
+    let mutationInvoked = false;
     setBusy(true);
     setFailure(undefined);
     try {
@@ -56,6 +57,7 @@ export function useLinkMutation() {
       const suffix = op === 'version' ? '/versions/' + change.version + '/restore'
         : op === 'duplicate' || op === 'restore' ? '/' + op : '';
       const patch = op === 'edit' ? change.patch : undefined;
+      mutationInvoked = true;
       const { sent, response } = await webMutation('/internal/api/links/' + item.id + suffix,
         op === 'edit' ? 'PATCH' : op === 'delete' ? 'DELETE' : 'POST', pending.current.key, patch, item.etag);
       if (response.status === 401 || response.status === 403) {
@@ -115,7 +117,20 @@ export function useLinkMutation() {
       return { updated };
     } catch (error) {
       if (error instanceof MutationNotSentError) notSent();
-      else setFailure(unknown);
+      else {
+        // A user may have received a successful write but lost the receipt
+        // on the mobile network/CDN. Never resend the mutation to resolve
+        // this uncertainty. The exact persisted revision and settings must
+        // independently confirm the requested outcome.
+        if (mutationInvoked && change.kind === 'edit' && !(error instanceof InconsistentLinkReceipt)) {
+          try {
+            const updated = await confirmLinkEdit(item, change.patch);
+            pending.current = null;
+            return { updated, confirmedByRead: true };
+          } catch { /* Preserve the original intent/key and unknown state. */ }
+        }
+        setFailure(unknown);
+      }
     } finally {
       sending.current = false;
       setBusy(false);
