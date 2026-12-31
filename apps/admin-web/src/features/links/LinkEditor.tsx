@@ -134,7 +134,8 @@ function EditForm({ item, guard, complete, starring, lockFavorite, onPending }: 
       setMessage('');
       const saved = await save(item, { kind: 'edit', patch: changes });
       if (saved && 'updated' in saved) {
-        complete(periodChanged ? publicationNotice(saved.updated) : '変更を保存しました。', saved.updated);
+        complete(periodChanged ? publicationNotice(saved.updated) : saved.confirmedByRead
+          ? '保存済みの変更を確認しました。' : '変更を保存しました。', saved.updated);
       }
     }}>
     <div className="sl-form-fields">

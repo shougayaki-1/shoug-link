@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { internalList } from '../src/features/links/internal-list.ts';
-import { readLinkReceipt } from '../src/features/links/link-receipt.ts';
+import { readLinkReceipt, InconsistentLinkReceipt, confirmLinkEdit } from '../src/features/links/link-receipt.ts';
 import { restoreCommand } from '../src/features/links/history/restore.ts';
 
 const id='00000000-0000-7000-8000-000000000001';
@@ -81,4 +81,61 @@ test('version restore checks the chosen snapshot and preserves settings absent f
   assert.equal(restoreCommand(previous,current,'https://s.example.test/other'),undefined);
   assert.equal(restoreCommand(previous,{...current,linkId:second},item.shortUrl),undefined);
   assert.equal(restoreCommand(previous,previous,item.shortUrl),undefined);
+});
+
+
+test('a transport-weakened or missing ETag remains ambiguous, a contradictory receipt remains invalid',async()=>{
+  const change = {kind:'edit',patch:{title:'改名'}};
+  const changed = {...item,revision:2,title:'改名'};
+  const receipt = (tag,patch={}) => Response.json({...changed,...patch}, {headers:tag==null?{}:{etag:tag}});
+  assert.deepEqual(await readLinkReceipt(original,receipt(etag(id,2)),change),{...changed,etag:etag(id,2)});
+  for(const tag of [null,'W/'+etag(id,2)]) {
+    await assert.rejects(readLinkReceipt(original,receipt(tag),change),error=>!(error instanceof InconsistentLinkReceipt));
+  }
+  for(const [tag, body] of [
+    [etag(id,1),{}], ['W/'+etag(second,2),{}], [null,{id:second}], [null,{revision:3}],
+    [null,{title:'他の編集'}],[null,{folderId:second}],[null,{destinationUrl:'https://other.example.test/'}],
+  ]) await assert.rejects(readLinkReceipt(original,receipt(tag,body),change),InconsistentLinkReceipt);
+});
+
+test('confirm an ambiguous PATCH only by a new authorized list read with exact settings, identity, revision and actual strong ETag',async t=>{
+  const patch={title:'日本語の新しい名前'};
+  const changed={...original,...patch,revision:2,etag:etag(id,2)};
+  const requests=[];
+  let page={items:[changed],nextCursor:null};
+  let status=200;
+  t.mock.method(globalThis,'fetch',async(path,options)=>{
+    requests.push([path,options]);
+    assert.equal(options.method??'GET','GET');
+    assert.equal(options.cache,'no-store');
+    assert.equal(options.credentials,'same-origin');
+    assert.equal(options.headers['X-Shoug-Web'],'1');
+    assert.equal(options.signal.aborted,false);
+    const url=new URL(path,'https://admin.example.test');
+    assert.equal(url.pathname,'/internal/api/links');
+    assert.deepEqual(Object.fromEntries(url.searchParams),{q:'example',limit:'200'});
+    return Response.json(page,{status});
+  });
+  assert.deepEqual(await confirmLinkEdit(original,patch),changed);
+  assert.equal(requests.length,1);
+  for(const items of [
+    [], [original], [{...changed,revision:3,etag:etag(id,3)}],
+    [{...changed,shortUrl:'https://s.example.test/other',slug:'other'}],
+    [{...changed,id:second,etag:etag(second,2)}], [{...changed,etag:'W/'+etag(id,2)}],
+    [{...changed,title:'他の名前'}], [{...changed,status:'paused'}], [{...changed,startsAt:'2027-01-01T00:00:00.000Z'}],
+    [{...changed,expiresAt:undefined}], [{...changed,tagIds:[]}], [{...changed,folderId:second}],
+    [{...changed,isFavorite:true}], [{...changed,description:'他の説明'}], [{...changed,destinationUrl:'https://other.example.test/'}],
+    [changed,{...changed,id:second,etag:etag(second,2)}],
+  ]) {
+    page={items,nextCursor:null};
+    await assert.rejects(confirmLinkEdit(original,patch));
+  }
+  page={items:[changed],nextCursor:null};
+  for (const failure of [401,403,503]) {
+    status=failure;
+    await assert.rejects(confirmLinkEdit(original,patch));
+  }
+  const prior=requests.length;
+  await assert.rejects(confirmLinkEdit({...original,isFavorite:undefined},patch));
+  assert.equal(requests.length,prior,'missing original fields must not be assumed');
 });

@@ -15,6 +15,15 @@ export async function rulesRestricted(response: Response) {
   return problem?.code === 'rules_restricted';
 }
 
+// Avoid confusing a failed, read-only security check with a possibly
+// committed mutation. Other callers can still handle this as a normal Error.
+export class MutationNotSentError extends Error {}
+
+export function fitsMutationBody(body: object) {
+  // The Admin Worker caps the entire JSON body, including UTF-8 and escapes.
+  return new TextEncoder().encode(JSON.stringify(body)).byteLength <= 16_384;
+}
+
 export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|'PUT', key: string,
                                   body?: object, etag?: string) {
   const health=method==='POST' && /^\/internal\/api\/links\/[a-f0-9-]{36}\/health\/check$/.test(path);
@@ -33,10 +42,18 @@ export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|
   if (!webhook && !health && !catalogEdit && !aliasRoute && !usageRoute && !rules && !catalog && !links) throw Error('Invalid route');
   const signal = AbortSignal.timeout(15000);
   const headers = {'X-Shoug-Web':'1'};
-  const csrf = await fetch('/internal/api/csrf',{...options,headers,signal});
-  if (csrf.status !== 200 || !json(csrf)) return {sent:false,response:csrf};
-  const {token} = await csrf.json();
-  if (typeof token !== 'string' || !/^\d{10}\.[0-9a-f]{64}$/.test(token)) throw Error('Invalid CSRF response');
+  let token: string;
+  try {
+    const csrf = await fetch('/internal/api/csrf',{...options,headers,signal});
+    if (csrf.status !== 200 || !json(csrf)) return {sent:false,response:csrf};
+    const parsed = await csrf.json();
+    if (typeof parsed?.token !== 'string' || !/^\d{10}\.[0-9a-f]{64}$/.test(parsed.token)) throw Error('Invalid CSRF response');
+    token = parsed.token;
+  } catch {
+    // No unsafe request has been attempted. In particular, a timeout while
+    // obtaining the proof cannot have changed any link.
+    throw new MutationNotSentError('Could not obtain the CSRF proof');
+  }
   const response = await fetch(path,{
     // WebKit serializes Origin as null for unsafe same-origin requests under
     // no-referrer. Keep the exact server Origin check, and send only the origin
@@ -79,8 +96,7 @@ export const internalCreate: CreateLink = async ({ password, ...input }) => {
   const { destinationUrl, idempotencyKey, oneUse, title, slug, description, folderId, tagIds, domain } = input;
   const payload = { destinationUrl, password, title, slug, description, folderId, tagIds, domainId: domain?.id,
     ...(oneUse && { usageLimit: { maxCount: 1, requiresConfirmation: true } }) };
-  // The Admin Worker caps the entire JSON body, including escapes, at 16 KiB.
-  if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > 16_384) return { kind: 'rejected', reason: 'size' };
+  if (!fitsMutationBody(payload)) return { kind: 'rejected', reason: 'size' };
   const {sent,response} = await webMutation('/internal/api/links','POST',idempotencyKey,payload);
   if (!sent) return response.status === 401 || response.status === 403
     ? {kind:'rejected',reason:'auth'} : {kind:'unknown'};
