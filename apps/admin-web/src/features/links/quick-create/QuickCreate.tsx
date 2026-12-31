@@ -1,6 +1,6 @@
 import { markCreateReview } from './review.ts';
 import { PasswordField, takePassword } from '../password/PasswordField.tsx';
-import { useContext, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from 'react';
 import { defaults, CreateOptions, sameClassification, type UnavailableSetting } from './CreateOptions.tsx';
 import { ClassificationRevision, useClassificationChoices } from '../list/useClassificationChoices.ts';
 import { ResumeCreation, type CreationDraft } from './ResumeCreation.tsx';
@@ -107,6 +107,12 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
 
   const form = useRef<HTMLFormElement>(null);
   const focusCopy = useRef(false);
+  const focusDraft = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusDraft.current) return;
+    focusDraft.current = false;
+    input.current?.focus();
+  });
   const unsent = !attempt && !!(value || title || slug || additional || protect || oneUse);
   const hasDraft = Boolean(unsent || parked || pending.current.size);
   const recoverable = [...pending.current.values()].flatMap(entry =>
@@ -124,6 +130,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
 
   function showInput(draft: CreationDraft) {
     if (passwordInput.current) passwordInput.current.value = '';
+    focusDraft.current = true;
     setResuming(false);
     publication?.track();
     setUnavailable(draft.unavailable);
@@ -133,7 +140,6 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
     setInvalidPassword(false);
     setFieldError('');
     setState({ kind: 'idle' });
-    requestAnimationFrame(() => input.current?.focus());
   }
 
   function startAnother() {

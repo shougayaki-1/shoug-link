@@ -94,15 +94,31 @@ test('normal create/copy/search/edit/trash/restore uses existing operations, wit
     await button(create,'詳細を開く').click();
     await pane(page).getByLabel('名前',{exact:true}).fill('資料旧');
     await button(pane(page),'保存').click();
-    await target().waitFor();
+    await target().getByText('資料旧',{exact:true}).waitFor();
+    await pane(page).waitFor({state:'detached'});
     assert.equal(await prompt.count(),0);
-    await button(create,'別のリンクを作る').click();
 
+    // A user can choose search before the next paint after starting another link.
+    // Focus must not jump back to URL entry and capture the search keystrokes.
     const search=page.getByRole('searchbox');
+    await page.evaluate(()=>{
+      document.addEventListener('click',()=>{
+        queueMicrotask(()=>{
+          const input=document.querySelector('input[type="search"]');
+          input.focus();
+          window.searchKeepsFocus=new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(document.activeElement===input))));
+        });
+      },{once:true});
+    });
+    await button(create,'別のリンクを作る').click();
+    assert.equal(await page.evaluate(()=>window.searchKeepsFocus),true,'search keeps focus across the next paint');
+
     await search.fill('資料旧');
     await search.press('Enter');
-    await page.locator('.sl-results[aria-busy=false]').waitFor();
-    await target().waitFor();
+    // The target was visible before searching too: wait for evidence of the
+    // requested filter, not just any old non-busy result.
+    await list.getByText('別の資料',{exact:true}).waitFor({state:'hidden'});
+    await target().getByText('資料旧',{exact:true}).waitFor();
     await button(target(),created.shortUrl+' をコピー').click();
     assert.equal(await page.evaluate(()=>window.copied),created.shortUrl);
     await openLink(page,target());
