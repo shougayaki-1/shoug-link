@@ -107,10 +107,17 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
 
   const form = useRef<HTMLFormElement>(null);
   const focusCopy = useRef(false);
-  const focusDraft = useRef(false);
+  const focusDraft = useRef<'plain' | 'after-dialog' | undefined>(undefined);
+  // The simple clear action must restore focus before the next user event;
+  // the modal's focus trap restores its trigger in passive-effect cleanup.
   useLayoutEffect(() => {
-    if (!focusDraft.current) return;
-    focusDraft.current = false;
+    if (focusDraft.current !== 'plain') return;
+    focusDraft.current = undefined;
+    input.current?.focus();
+  });
+  useEffect(() => {
+    if (focusDraft.current !== 'after-dialog') return;
+    focusDraft.current = undefined;
     input.current?.focus();
   });
   const unsent = !attempt && !!(value || title || slug || additional || protect || oneUse);
@@ -130,7 +137,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
 
   function showInput(draft: CreationDraft) {
     if (passwordInput.current) passwordInput.current.value = '';
-    focusDraft.current = true;
+    focusDraft.current = resuming ? 'after-dialog' : 'plain';
     setResuming(false);
     publication?.track();
     setUnavailable(draft.unavailable);
