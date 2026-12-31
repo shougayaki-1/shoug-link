@@ -1,4 +1,5 @@
-import { button, pane, openLink, closeLink, openTool, rowCommand, toggleFavorite, startImport, manage as openManagement , startExport, openTrash } from './ui.mjs';
+import { disclose } from './analytics-disclosure.mjs';
+import { button, pane, openLink, closeLink, openTool, rowCommand, toggleFavorite, startImport, manage as openManagement, startExport, openTrash } from './ui.mjs';
 import { exerciseAliases } from './alias-flow.mjs';
 import { exerciseCreateOptions } from './create-options-flow.mjs';
 import { ruleFlow } from './rule-flow.mjs';
@@ -692,11 +693,13 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     // The live direct-counter report includes today by default. The fixture's
     // seven previous days include seven transfers on the now-excluded oldest day.
     await page.getByText('1 件',{exact:true}).waitFor();
+    await disclose(page,'options');
     assert.equal(await page.getByLabel('開始日').inputValue(), date(-6));
     assert.equal(await page.getByLabel('終了日').inputValue(), date(0));
     await page.getByRole('button',{name:'昨日までの7日',exact:true}).click();
     await page.getByRole('button',{name:'分析を更新',exact:true}).click();
     await page.getByText('8 件',{exact:true}).waitFor();
+    await disclose(page,'options');
     assert.equal(await page.getByLabel('開始日').inputValue(), date(-7));
     assert.equal(await page.getByLabel('終了日').inputValue(), date(-1));
     await page.getByRole('button',{name:'転送数の上位を表示'}).click();
