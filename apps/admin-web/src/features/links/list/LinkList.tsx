@@ -6,7 +6,7 @@ import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import Checkbox from '@mui/material/Checkbox';
 import { Header, type ManagementProps } from '../../../ui/Header.tsx';
-import { IconButton } from '../../../ui/Icon.tsx';
+import { Icon, IconButton } from '../../../ui/Icon.tsx';
 import { Panel } from '../../../ui/Panel.tsx';
 import { LinkCommand, type LinkAction } from '../LinkCommand.tsx';
 import { LinkEditor } from '../LinkEditor.tsx';
@@ -19,6 +19,7 @@ import { FilterPanel, Filters, orders } from './Filters.tsx';
 import { EmptyLinkList } from './EmptyLinkList.tsx';
 import { LinkRow, RowActions } from './LinkRow.tsx';
 import { Navigation, viewName } from './Navigation.tsx';
+import { FolderExplorer } from './FolderExplorer.tsx';
 import { PageExport } from './PageExport.tsx';
 import { PrimarySearch, PrimarySearchEmpty } from './PrimarySearch.tsx';
 import { changeQuery, changeTarget, visibleChange, type RecentChange } from './recent-change.ts';
@@ -43,7 +44,8 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const publication = useCreatedPublication(page?.items);
   const [selection, select] = useState<string[] | null>(null);
   const [batch, setBatch] = useState<ListItem[]>();
-  const [panel, setPanel] = useState<'export' | 'filters' | 'folders' | 'manage'>();
+  const [panel, setPanel] = useState<'export' | 'filters' | 'manage'>();
+  const [folderView,setFolderView]=useState(()=>new URLSearchParams(location.search).get('view')==='folders');
   const [menu, setMenu] = useState<{ item: ListItem; anchor: HTMLElement }>();
   const [action, setAction] = useState<LinkAction>();
   const [recentChange,setRecentChange]=useState<RecentChange>();
@@ -53,7 +55,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   const feedback = useLinkFeedback(writeClipboard);
   const wide = useMediaQuery('(min-width: 1200px)');
   const picker = panel === 'filters' || panel === 'manage';
-  const folders = wide || !!filters.folderId || panel === 'folders' || picker;
+  const folders = wide || folderView || !!filters.folderId || picker;
   const catalog = useClassificationChoices(import.meta.env.VITE_WEB_API_ENABLED === 'true' && folders, picker);
   const [classificationRevision, setClassificationRevision] = useState(0);
   function refreshClassifications() {
@@ -76,6 +78,7 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
 
   function reset(query: ListQuery, exact?: boolean) {
     search.current?.cancel();
+    setFolderView(new URLSearchParams(location.search).get('view')==='folders');
     select(null);
     setMenu(undefined);
     setRecentChange(undefined);
@@ -86,10 +89,10 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     results.current?.scrollTo(0, 0);
   }
 
-  function apply(query: ListQuery, replace = false, cancel?: () => void, exact?: boolean) {
+  function apply(query: ListQuery, replace = false, cancel?: () => void, exact?: boolean, nextFolderView?: boolean) {
     detail.navigate(wasOpen => {
       const clean: ListQuery = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined));
-      saveFilters(clean, wasOpen || replace);
+      saveFilters(clean, wasOpen || replace, nextFolderView);
       reset(clean,exact);
       if (window.scrollY > 0) window.scrollTo(0, 0);
     }, cancel);
@@ -239,7 +242,9 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
     catalog.invalidate();
     setPanel(mode);
   };
-  const scope = viewName(filters, catalog);
+  const scope = viewName(filters, catalog,folderView);
+  const openFolder=(id?:string)=>apply(id?{folderId:id}:{},false,undefined,undefined,true);
+  const navigateSection=(query:ListQuery)=>apply(query,false,undefined,undefined,false);
   const commands = useLinkCommands({
     modal: detail.modal, navigate: apply, manage: () => classify('manage'), importLinks,
     focusDetail: () => detail.pane.current?.focus({ preventScroll: true }),
@@ -248,21 +253,22 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
   });
   return <ClassificationRevision value={classificationRevision}>
   <div className={'sl-shell' + (current ? ' has-detail' : '')}>
-    <Header inert={detail.modal} importLinks={importLinks} commands={commands.show} creation={!!destination}>
+    <Header inert={detail.modal} importLinks={importLinks} commands={commands.show} creation={!!destination}
+      openTrash={()=>navigateSection({status:'deleted'})}
+      exportLinks={page?.items.length ? ()=>{if(!editingSearch)setPanel('export');} : undefined} exportDisabled={editingSearch}>
       <Search ref={search} suspended={commands.open || detail.modal || !!panel || !!batch} value={filters.q ?? ''} onEditing={setEditingSearch} search={(value, replace, cancel) =>
         apply({ ...filters, q: value || undefined }, replace, cancel)} />
     </Header>
-    <Navigation inert={detail.modal} filters={filters} catalog={catalog} change={apply}
-      classify={() => setPanel('folders')} manage={() => classify('manage')} importLinks={importLinks} />
+    <Navigation inert={detail.modal} filters={filters} catalog={catalog} change={navigateSection}
+      folderView={folderView} openFolder={openFolder} manage={()=>classify('manage')} />
     <main className="sl-work" inert={detail.modal}>
       <div className="sl-work-heading">
         <h1 ref={heading} tabIndex={-1} title={scope}>{scope}</h1>
-        {!!page?.items.length && <>
-          {!selection && <IconButton icon="select" label="複数選択" onClick={() => select([])} />}
-          <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" disabled={editingSearch}
-            onClick={() => setPanel('export')} />
-        </>}
+        {importLinks && <Button className="sl-import-primary" startIcon={<Icon name="upload" size={20}/>} onClick={importLinks}>インポート</Button>}
       </div>
+      {folderView && <FolderExplorer catalog={catalog} folderId={filters.folderId} open={openFolder} manage={()=>classify('manage')} />}
+      <FilterPanel mode={picker ? panel : undefined}
+        filters={filters} apply={filter} close={closePanel} catalog={{ ...catalog, invalidate: refreshClassifications }} />
       {create(openCreated, !!page, publication)}
       {recentChange && page && !visibleChange(recentChange,page.items) && <Box component="section" aria-label="直前の変更結果"
         sx={{mx:'var(--gutter)',mb:1.5,p:1.5,border:1,borderColor:'divider',borderRadius:2,minWidth:0}}>
@@ -285,8 +291,12 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
           <span role="status">{chosen.length}件を選択</span>
           {import.meta.env.VITE_WEB_API_ENABLED === 'true' && editable.length > 0 &&
             <Button onClick={() => beginRelated(editable, () => setBatch(editable))} aria-haspopup="dialog">一括操作</Button>}
+          {!!chosen.length && <IconButton icon="download" label="エクスポート" aria-haspopup="dialog" disabled={editingSearch} onClick={()=>setPanel('export')}/>}
           <IconButton icon="close" label="選択解除" onClick={() => select(null)} />
-        </div> : <Filters filters={filters} apply={filter} classify={() => classify('filters')} clear={() => apply({})} />}
+        </div> : <div className="sl-list-tools"><Filters filters={filters} apply={filter} classify={() => classify('filters')} clear={() => apply({})} />
+          {(loading || !!page?.items.length) && <Button aria-label="複数選択" startIcon={<Icon name="select" size={18}/>}
+            disabled={!page?.items.length} sx={{visibility:page?.items.length?'visible':'hidden'}} onClick={() => select([])}>選択</Button>}
+        </div>}
         {list.target && !selection && <PrimarySearch exact={list.exact} textAllowed={list.target.textAllowed} disabled={editingSearch}
           change={() => search.current?.read() === filters.q && detail.guardLeave(() => {
             detail.close(false);
@@ -342,16 +352,6 @@ export function LinkList({ generation, listLinks, writeClipboard, create, import
       setAction(undefined);
       refresh(notice, action.item.id === current?.id,updated);
     }} />}
-    <FilterPanel mode={picker ? panel : undefined}
-      filters={filters} apply={filter} close={closePanel} catalog={{ ...catalog, invalidate: refreshClassifications }} />
-    {panel === 'folders' && <Panel title="フォルダ" close={closePanel}>
-      <div className="sl-commands">
-        {catalog.failed ? <button onClick={catalog.retry}>フォルダを再取得</button>
-          : !catalog.choices ? <span role="status">読み込み中…</span>
-          : catalog.choices.folders.map(folder => <button key={folder.id} onClick={() => apply({ folderId: folder.id })}>{folder.name}</button>)}
-        <button onClick={() => classify('manage')}>フォルダ・タグを管理</button>
-      </div>
-    </Panel>}
     {panel === 'export' && page && <Panel title="エクスポート" close={closePanel}>
       <PageExport key={chosen.length ? 'selection' : 'page'} items={chosen.length ? chosen : page.items}
         selected={!!chosen.length} multiple={!!page.nextCursor || cursors.length>0} filters={filters}

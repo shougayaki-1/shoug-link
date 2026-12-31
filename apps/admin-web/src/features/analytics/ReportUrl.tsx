@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Button from '@mui/material/Button';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
@@ -32,6 +32,12 @@ export function RankedUrl({link,rank,checkAccess}:{link:ReportLink;rank:number;c
 export function ReportUrl({link,rank,lookup}:{link:ReportLink;rank?:number;lookup:UrlCheck}) {
   const feedback=useRef<HTMLDivElement>(null);
   const {url,requested,retry}=lookup;
+  useLayoutEffect(()=>{
+    // Only the focused (most recently activated) row can scroll on arrival.
+    // Its feedback may become taller when the URL replaces the loading text.
+    if (rank && url!==undefined && document.activeElement===feedback.current)
+      feedback.current?.scrollIntoView({block:'nearest'});
+  },[rank,url]);
   const failure=url===null;
   const label=failure ? '主URLを再確認' : '主URLを確認';
   return <Box ref={feedback} tabIndex={-1} sx={{minWidth:0,overflowWrap:'anywhere'}}>

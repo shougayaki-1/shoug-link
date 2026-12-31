@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
-import { button, startImport } from './ui.mjs';
+import { button, startImport , startExport } from './ui.mjs';
 import { importResumeTests } from './import-resume.mjs';
 import { importBatchTests } from './import-batches.mjs';
 
@@ -119,7 +119,7 @@ for (const width of [1280,320]) test('export from page two preserves filters and
   const {page,dialog,scans,downloads} = await workspace(t,width,'?'+new URLSearchParams(filters));
   await button(page,'次へ').click();
   await page.getByText('資料 51',{exact:true}).waitFor();
-  await button(page,'エクスポート').click();
+  await startExport(page);
   await dialog.getByText('現在のページを保存（50件）').waitFor();
   assert.equal(scans.length,0);
   await button(dialog,'全ページを取得').click();
@@ -138,7 +138,7 @@ for (const width of [1280,320]) test('export from page two preserves filters and
   await button(dialog,'閉じる').click();
   await button(page,'複数選択').click();
   await page.getByRole('listitem').first().getByRole('checkbox').check();
-  await button(page,'エクスポート').click();
+  await startExport(page);
   await dialog.getByText('選択したリンクを保存（1件）').waitFor();
   assert.equal(await button(dialog,'全ページを取得').count(),0);
   assert.equal(scans.length,2);
@@ -148,6 +148,8 @@ for (const width of [1280,320]) test('export from page two preserves filters and
 test('an invalid or composing search cannot export a previous set of matches', async t => {
   const {page,dialog,scans,state,downloads} = await workspace(t,320,'?q=before');
   const input = page.getByRole('searchbox');
+  await button(page,'複数選択').click();
+  await page.getByRole('listitem').first().getByRole('checkbox').check();
   const save = button(page,'エクスポート');
   assert.ok(await save.isEnabled());
   await input.fill('あ'.repeat(257));
@@ -167,7 +169,7 @@ test('an invalid or composing search cannot export a previous set of matches', a
   const sent = page.waitForRequest(r => new URL(r.url()).searchParams.get('q')==='確定後');
   await input.press('Enter');
   await sent;
-  await save.click();
+  await startExport(page);
   await button(dialog,'全ページを取得').click();
   await dialog.getByText('条件に合う全ページを保存（202件）').waitFor();
   assert.deepEqual(scans.map(query=>query.q),['確定後','確定後']);
@@ -175,7 +177,7 @@ test('an invalid or composing search cannot export a previous set of matches', a
 
 test('a cancelled, failed, or denied scan cannot expose a previous or partial full export', async t => {
   const {page,dialog,state,downloads} = await workspace(t,320);
-  await button(page,'エクスポート').click();
+  await startExport(page);
   state.hold = Promise.withResolvers();
   await button(dialog,'全ページを取得').click();
   await dialog.getByText(/全ページを取得中… 200件/).waitFor();

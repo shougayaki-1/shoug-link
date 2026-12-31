@@ -1,4 +1,4 @@
-import {button} from './ui.mjs';
+import {button, startExport } from './ui.mjs';
 import assert from 'node:assert/strict';
 import {folderId,seedSearch,tagId} from '../../admin-worker/test/search-fixture.mjs';
 
@@ -32,7 +32,7 @@ export async function searchFlow({page,db,origin}) {
   await button(page,'複数選択').click();
   await rows.first().getByRole('checkbox').check();
   await page.getByText('1件を選択').waitFor();
-  await button(page,'エクスポート').click();
+  await startExport(page);
   await page.getByText('選択したリンクを保存（1件）').waitFor();
   await button(page,'閉じる').click();
   await pager.getByRole('button',{name:'次へ'}).click();

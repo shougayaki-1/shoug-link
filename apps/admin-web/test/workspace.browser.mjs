@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
-import { button, closeLink, openLink, openTool, pane, rowCommand, toggleFavorite } from './ui.mjs';
+import { button, closeLink, openLink, openTool, pane, rowCommand, toggleFavorite , startExport } from './ui.mjs';
 import { createOptionTests } from './create-options-ui.mjs';
 import { classificationTests } from './classification-ui.mjs';
 
@@ -134,6 +134,83 @@ async function workspace(t, width = 390, height = 844, colorScheme = 'light') {
   await rows(page).first().waitFor();
   return { page, items, reads, writes, holdNextPatch, holdNextRead };
 }
+
+test('folder navigation is inline, shows direct children and parent breadcrumb, and creates with the chosen parent', async t => {
+  const {page}=await workspace(t,390,844,'dark');
+  const top={id:id(150),name:'学校',parentId:null,sortOrder:0};
+  const child={id:id(151),name:'行事',parentId:top.id,sortOrder:0};
+  const unrelated={id:id(152),name:'個人',parentId:null,sortOrder:0};
+  const folders=[top,child,unrelated], writes=[];
+  await page.route('**/internal/api/folders?*', route=>route.fulfill({json:{items:folders,nextCursor:null}}));
+  await page.route('**/internal/api/folders', route=>{
+    const req=route.request();if(req.method()!=='POST')return route.fallback();
+    const body=req.postDataJSON();writes.push(body);const item={id:id(153),name:body.name,parentId:body.parentId,sortOrder:0};folders.push(item);return route.fulfill({status:201,json:item});
+  });
+  await button(nav(page),'フォルダ').tap();
+  const hierarchy=page.getByRole('region',{name:'フォルダ階層'});
+  await button(hierarchy,'学校').waitFor();
+  assert.equal(await button(hierarchy,'行事').count(),0);
+  assert.ok(await noOverflow(hierarchy));
+  await button(hierarchy,'学校').tap();
+  await button(hierarchy,'行事').waitFor();
+  assert.equal(await button(hierarchy,'個人').count(),0);
+  await button(hierarchy,'行事').tap();
+  const crumb=hierarchy.getByRole('navigation',{name:'フォルダの階層'});
+  await button(crumb,'行事').waitFor();
+  assert.equal(await button(crumb,'学校').count(),1);
+  await button(hierarchy,'フォルダ・タグを管理').tap();
+  const manager=page.getByRole('region',{name:'フォルダ・タグを管理'});
+  await manager.getByLabel('分類名').fill('資料');
+  assert.equal(await manager.getByRole('combobox',{name:'新しいフォルダの作成先'}).inputValue(),child.id);
+  await button(manager,'選択フォルダ内に作成').tap();
+  await manager.getByText('資料を作成しました。').waitFor();
+  await button(hierarchy,'資料').waitFor();
+  assert.deepEqual(writes,[{name:'資料',parentId:child.id}]);
+  await button(manager,'閉じる').tap();
+  await page.goBack();
+  await button(hierarchy,'行事').waitFor();
+  assert.equal(await page.getByRole('dialog',{name:'フォルダ'}).count(),0);
+  await button(crumb,'フォルダ').tap();
+  await button(hierarchy,'個人').waitFor();
+  assert.equal(await button(hierarchy,'行事').count(),0);
+});
+
+test('options issue directly from empty URL, retain draft on uncertain receipt and reuse the exact key', async t => {
+  const { page } = await workspace(t, 390, 844, 'dark');
+  const create = page.getByRole('region', { name:'リンクを短縮' });
+  const options = page.getByRole('dialog', { name:'作成オプション' });
+  const attempts = [];
+  const item = fixture(91), destinationUrl = 'https://example.test/direct', slug = 'direct';
+  await page.route('**/internal/api/links', route => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.fallback();
+    attempts.push({ key:req.headers()['idempotency-key'], body:req.postDataJSON() });
+    if (attempts.length === 1) return route.fulfill({ status:503 });
+    return route.fulfill({ status:201, headers:{ etag:item.etag }, json:{ id:item.id, revision:1,
+      slug, shortUrl:'https://s.example.test/'+slug, destinationUrl, status:'active', createdAt:item.createdAt } });
+  });
+  await button(create,'作成オプション').tap();
+  const url = options.getByLabel('リンク先URL', {exact:true});
+  assert.ok(await button(options,'発行').isDisabled());
+  await url.fill('javascript:alert(1)');
+  assert.ok(await button(options,'発行').isDisabled());
+  await url.fill(destinationUrl);
+  await options.getByLabel('名前',{exact:true}).fill('直接発行');
+  await options.getByLabel('短縮名',{exact:true}).fill('DIRECT');
+  assert.ok(await noOverflow(options));
+  await button(options,'発行').tap();
+  await create.getByText(/結果を確認できません/).waitFor();
+  assert.equal(attempts.length,1);
+  assert.equal(await create.getByLabel('リンク先URL',{exact:true}).inputValue(),destinationUrl);
+  assert.equal(await button(create,'URLをコピー').count(),0);
+  await button(create,'同じ操作を再試行').tap();
+  await button(create,'URLをコピー').waitFor();
+  assert.equal(await create.getByLabel('短縮URL',{exact:true}).inputValue(),'https://s.example.test/direct');
+  assert.equal(attempts.length,2);
+  assert.ok(attempts[0].key);
+  assert.deepEqual(attempts[1],attempts[0]);
+  assert.deepEqual(attempts[0].body,{destinationUrl,title:'直接発行',slug});
+});
 
 test('touch copy uses the short URL, rejection selects it, the sheet restores focus, and the last row clears navigation', async t => {
   const { page, items } = await workspace(t, 320, 640, 'dark');
@@ -473,8 +550,7 @@ for (const width of [320,1280]) test('an uncertain creation can now match the be
   await create.getByLabel('リンク先URL',{exact:true}).fill(target.destinationUrl);
   await button(create,'作成オプション').click();
   await sheet(page).getByLabel('短縮名',{exact:true}).fill(target.slug);
-  await button(sheet(page),'適用').click();
-  await button(create,'短縮する').click();
+  await button(sheet(page),'発行').click();
   await create.getByText(/結果を確認できません/).waitFor();
   await page.locator('.sl-results[aria-busy=false]').waitFor();
   assert.equal(write.slug,target.slug);
@@ -515,8 +591,7 @@ for (const width of [320, 1280]) test('resume one of two uncertain creations wit
     await button(create, '作成オプション').click();
     await sheet(page).getByLabel('名前', { exact:true }).fill(title);
     await sheet(page).getByLabel('短縮名', { exact:true }).fill(slug);
-    await button(sheet(page), '適用').click();
-    await button(create, '短縮する').click();
+    await button(sheet(page), '発行').click();
     await create.getByText(/結果を確認できません/).waitFor();
   }
   assert.ok(calls[0].key && calls[1].key && calls[0].key !== calls[1].key);
@@ -587,8 +662,7 @@ test('a long submitted name is available with the right short URL without obscur
   await input.fill('https://example.test/same');
   await button(create,'作成オプション').click();
   await sheet(page).getByLabel('名前',{exact:true}).fill(title);
-  await button(sheet(page),'適用').click();
-  await button(create,'短縮する').click();
+  await button(sheet(page),'発行').click();
   const summary=create.locator('summary').filter({hasText:'送信した名前'});
   await summary.waitFor();
   assert.match(await summary.innerText(),/予約・第２回/);
@@ -736,21 +810,26 @@ test('pending, invalid and composing search drafts cannot activate actions for t
   await search(page).press('Enter');
   const exact=button(page,'短縮URLで探す');
   await exact.waitFor();
-  const download=button(page,'エクスポート');
-  await download.waitFor();
-  assert.ok(await download.isEnabled());
+  const exportEnabled=async()=>{
+    await button(page,'設定').click();
+    const settings=page.getByRole('dialog',{name:'設定'});
+    const enabled=await button(settings,'エクスポート').isEnabled();
+    await button(settings,'閉じる').click();
+    return enabled;
+  };
+  assert.ok(await exportEnabled());
   const oversized=other+'x'.repeat(327);
   await search(page).fill(oversized);
   await page.getByRole('alert').waitFor();
   assert.ok(await exact.isDisabled());
-  assert.ok(await download.isDisabled());
+  assert.ok(!await exportEnabled());
   assert.equal(await search(page).inputValue(),oversized);
   await search(page).fill(other);
   await search(page).dispatchEvent('compositionstart');
   assert.ok(await exact.isDisabled());
-  assert.ok(await download.isDisabled());
+  assert.ok(!await exportEnabled());
   await search(page).dispatchEvent('compositionend');
-  assert.ok(await download.isEnabled());
+  assert.ok(await exportEnabled());
   await exact.click();
   const trash=button(page,'ごみ箱で探す');
   await trash.waitFor();
@@ -983,10 +1062,9 @@ test('in a filtered view the create receipt, clipboard and decoded QR agree, inc
   await sheet(page).getByLabel('名前', { exact: true }).fill('週報');
   const slug = sheet(page).getByLabel('短縮名', { exact: true });
   await slug.fill('invalid/slug');
-  assert.ok(await button(sheet(page), '適用').isDisabled());
+  assert.ok(await button(sheet(page), '発行').isDisabled());
   await slug.fill('Weekly');
-  await button(sheet(page), '適用').tap();
-  await button(create, '短縮する').tap();
+  await button(sheet(page), '発行').tap();
   await create.getByText(/結果を確認できませんでした/).waitFor();
   assert.equal(await button(create, 'URLをコピー').count(), 0);
   assert.equal(await open.count(), 0);
@@ -1045,19 +1123,20 @@ test('an unconfirmed folder creation survives closing the sheet and retries only
     }
     return route.fulfill({ status: 201, json: { id: id(100), name: '報告', parentId: null, sortOrder: 0 } });
   });
+  const manager = page.getByRole('region',{name:'フォルダ・タグを管理'});
   const manage = button(page, 'フォルダ・タグを管理');
   await manage.click();
-  await sheet(page).getByLabel('分類名').fill('報告');
-  await button(sheet(page), '最上位にフォルダを作成').click();
+  await manager.getByLabel('分類名').fill('報告');
+  await button(manager, '最上位にフォルダを作成').click();
   await sent.promise;
-  await button(sheet(page), '閉じる').click();
+  await button(manager, '閉じる').click();
   release.resolve();
   await manage.click();
-  await sheet(page).getByText(/結果を確認できません/).waitFor();
-  assert.equal(await sheet(page).getByLabel('分類名').inputValue(), '報告');
+  await manager.getByText(/結果を確認できません/).waitFor();
+  assert.equal(await manager.getByLabel('分類名').inputValue(), '報告');
   assert.equal(attempts.length, 1);
-  await button(sheet(page), '同じ操作を再試行').click();
-  await sheet(page).getByText('報告を作成しました。').waitFor();
+  await button(manager, '同じ操作を再試行').click();
+  await manager.getByText('報告を作成しました。').waitFor();
   assert.equal(attempts.length, 2);
   assert.ok(attempts[0].key);
   assert.deepEqual(attempts[1], attempts[0]);
@@ -1120,7 +1199,7 @@ test('favorite races preserve the draft base, lock removal, and never change an 
   await toggleFavorite(page, second);
   await change.sent;
   await first.getByRole('checkbox').check();
-  await button(page, 'エクスポート').click();
+  await startExport(page);
   await sheet(page).getByText('選択したリンクを保存（1件）').waitFor();
   change.release();
   await sheet(page).waitFor({ state: 'hidden' });

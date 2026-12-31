@@ -59,8 +59,10 @@ export function fromLocation(): ListQuery {
   };
 }
 
-export function saveFilters({ q, status, favorite, folderId, tagIds, sort }: ListQuery, replace = false) {
+export function saveFilters({ q, status, favorite, folderId, tagIds, sort }: ListQuery, replace = false, folderView?: boolean) {
   const url = new URL(location.href);
+  if (folderView === true) url.searchParams.set('view','folders');
+  else if (folderView === false) url.searchParams.delete('view');
   // Keep pasted URLs and query strings out of navigation history.
   if (q && !/[:/?#@=&%]/.test(q)) url.searchParams.set('q', q);
   else url.searchParams.delete('q');

@@ -288,7 +288,7 @@ test('an older response omitting the tags never opens an empty replacement edito
 
 async function manageTag(page, tag, name) {
   await button(page,'フォルダ・タグを管理').click();
-  const panel=page.getByRole('dialog',{name:'フォルダ・タグを管理'});
+  const panel=page.getByRole('region',{name:'フォルダ・タグを管理'});
   await panel.getByLabel('編集・削除する分類').selectOption('tags/'+tag.id);
   await button(panel,'分類の設定を開く').click();
   const editor=page.getByRole('dialog',{name:'タグを編集'});

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { button, openLink } from './ui.mjs';
 
 const folder = root => root.getByRole('combobox', { name: 'フォルダ', exact: true });
-const panel = page => page.getByRole('dialog', { name: 'フォルダ・タグを管理' });
+const panel = page => page.getByRole('region', { name: 'フォルダ・タグを管理' });
 const edit = page => page.getByRole('dialog', { name: 'フォルダを編集' });
 const first = page => page.getByRole('listitem').first();
 const submitted = request => ({
@@ -219,7 +219,7 @@ export function classificationTests(workspace, fixture) {
       const canUnload = () => page.evaluate(() => window.dispatchEvent(new Event('beforeunload', {cancelable:true})));
       assert.equal(await canUnload(), false);
       await page.goBack();
-      assert.equal(new URL(page.url()).search, '?favorite=true');
+      assert.equal(new URL(page.url()).search, width < 1200 ? '?favorite=true&sort=oldest' : '?favorite=true');
       assert.equal(await name.inputValue(), '新しい予定');
       await page.keyboard.press('Escape');
       assert.match(prompts[0], /未保存/);
@@ -227,7 +227,7 @@ export function classificationTests(workspace, fixture) {
       await sent.promise;
       try {
         await page.goBack();
-        assert.equal(new URL(page.url()).search, '');
+        assert.equal(new URL(page.url()).search, width < 1200 ? '?favorite=true' : '');
         assert.ok(await button(modal, '閉じる').isDisabled());
         await page.keyboard.press('Escape');
         assert.ok(await name.isVisible());
@@ -479,7 +479,7 @@ export function classificationTests(workspace, fixture) {
     await button(create,'作成オプション').tap();
     await options.getByText('フォルダ・タグ', {exact:true}).tap();
     await folder(options).selectOption(source.id);
-    await button(options,'適用').tap();
+    await button(options,'下書きに戻る').tap();
     await button(create,'短縮する').tap();
     await create.getByText(/結果を確認できませんでした/).waitFor();
     await url.fill('https://example.test/another');
@@ -493,7 +493,7 @@ export function classificationTests(workspace, fixture) {
     assert.ok(await button(create,'短縮する').isDisabled());
     await button(create,'作成オプション').tap();
     assert.equal(await folder(options).locator('option:checked').textContent(), '見直し中');
-    await button(options,'適用').tap();
+    await button(options,'下書きに戻る').tap();
     await create.getByText('見直し中').waitFor();
     assert.ok(await button(create,'短縮する').isEnabled());
     await url.fill('https://example.test/first');

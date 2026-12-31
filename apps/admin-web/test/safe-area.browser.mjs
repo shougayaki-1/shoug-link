@@ -260,15 +260,15 @@ test('same-origin admin safe areas preserve document scroll and portal dialogs',
     const slug = page.getByLabel('短縮名', { exact: true });
     await slug.fill('example');
     await resize(310, 24);
-    await fits(slug, button(page, '適用'), portrait.top, 334);
+    await fits(slug, button(page, '発行'), portrait.top, 334);
     await page.setViewportSize({ width: 844, height: 390 });
     await setInsets(page, landscape);
     await resize(109);
-    await fitsBeside(slug, button(page, '適用'));
+    await fitsBeside(slug, button(page, '発行'));
     // Safari with multiple tabs reported -1 on rotation. Keep at least one
     // touch-sized row instead of collapsing the entire surface.
     await resize(-1, 48);
-    await fitsBeside(slug, button(page, '適用'), 44, 48);
+    await fitsBeside(slug, button(page, '発行'), 44, 48);
     assert.equal(await slug.inputValue(), 'example');
     await page.setViewportSize({ width: 320, height: 640 });
     await setInsets(page, portrait);

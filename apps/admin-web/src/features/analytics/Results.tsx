@@ -7,6 +7,8 @@ import Typography from '@mui/material/Typography';
 import { labels, pairedSeries, periodBreakdown, series, summarize, type Grouping } from './model.ts';
 import { ReportUrl, type UrlCheck } from './ReportUrl.tsx';
 import { Heatmap } from './HourTable.tsx';
+import { Disclosure } from './Disclosure.tsx';
+import { Trend } from './Trend.tsx';
 
 export const controls={
   '& label':{display:'flex',gap:1,alignItems:'center',minHeight:44,fontSize:14},
@@ -35,28 +37,34 @@ function Summary({data,previous=false}:{data:AnalyticsReport;previous?:boolean})
   const {clicks,botClicks,incomplete,sampled}=summarize(daily);
   const unknown=daily.filter(day=>day.sampled===null).length;
   const observed=daily.filter(day=>day.clicks!==null).length;
-  return <section className="sl-report-summary" aria-labelledby={heading}>
-    <div>
-      <h2 id={heading}>{previous ? '前の同期間' : '選択期間'}の転送数（推定）</h2>
-      <span>{daily[0]!.date} 〜 {daily.at(-1)!.date}</span>
-    </div>
-    <strong>{clicks === null ? '件数不明' : number(clicks) + ' 件'}</strong>
-    <dl>
-      <div><dt>うち推定ボット</dt><dd>{number(botClicks)}</dd></div>
-      <div><dt>転送数を観測できた日</dt><dd>{observed} / {daily.length}日</dd></div>
-      <div><dt>サンプリングを検出</dt><dd>{sampled===null?'—':sampled+'日'}</dd></div>
-      {unknown>0 && <div><dt>サンプリング判定不明</dt><dd>{unknown}日</dd></div>}
-      <div><dt>一部のみ・欠測・未集計</dt><dd>{incomplete}日</dd></div>
-    </dl>
-    {daily.some(day=>day.directCapReached) && <p role="status">転送の計測上限に達した時間帯があります。上限後の分は未計測のため、実際の転送数は確定できません。</p>}
-    {incomplete > 0 && <p>0件を含め、記録できた範囲の値です。未集計や欠測の日は合計に含めていません。</p>}
-    {daily.some(day=>day.status==='complete' && day.clicks===null) &&
-      <p>集計済みでも転送数の観測値がない日があります。0件とは限りません。</p>}
-  </section>;
+  return <Box component="section" aria-labelledby={heading} sx={{minWidth:0,fontVariantNumeric:'tabular-nums'}}>
+    <Typography component="h2" id={heading} variant="body2" color="text.secondary">{previous ? '前の同期間' : '選択期間'}の転送数（推定）</Typography>
+    <Typography component="strong" sx={{fontSize:{xs:'2.5rem',sm:'3rem'},lineHeight:1.18,letterSpacing:'-0.035em',fontWeight:650,display:'block',my:0.5}}>
+      {clicks===null?'件数不明':number(clicks)+' 件'}
+    </Typography>
+    <Box sx={{display:'flex',gap:1.5,flexWrap:'wrap',fontSize:'0.8125rem',color:'text.secondary'}}>
+      <span>観測 {observed}/{daily.length}日</span>
+      {observed<daily.length && <span>未観測あり</span>}
+      {incomplete>0 && <span>記録できた範囲</span>}
+      {sampled!==null && sampled>0 && <span>サンプリングあり</span>}
+    </Box>
+    {daily.some(day=>day.directCapReached) && <Typography role="status" variant="body2" color="warning.main" sx={{mt:1}}>計測上限に到達。上限後の分は未計測です。</Typography>}
+    <Disclosure name={previous?'prior-quality':'quality'} title="計測の詳細">
+      <Box component="dl" sx={{fontSize:'0.875rem',color:'text.secondary',m:0,'& > div':{display:'flex',justifyContent:'space-between',gap:1},'& dd':{m:0}}}>
+        <div><dt>うち推定ボット</dt><dd>{number(botClicks)}</dd></div>
+        <div><dt>サンプリング検出</dt><dd>{sampled===null?'—':sampled+'日'}</dd></div>
+        <div><dt>サンプリング判定不明</dt><dd>{unknown}日</dd></div>
+        <div><dt>一部のみ・欠測・未集計</dt><dd>{incomplete}日</dd></div>
+      </Box>
+      <Typography variant="body2" color="text.secondary">観測できた転送数のみ。未計測は0ではありません。人数ではなく、直接計測は毎朝9時から1,000件まで。</Typography>
+      {daily.some(day=>day.status==='complete' && day.clicks===null) &&
+        <Typography variant="body2" color="text.secondary">集計済みでも未観測の件数は不明です。</Typography>}
+    </Disclosure>
+  </Box>;
 }
 
-function Bar({value,max}:{value:number|null;max:number}) {
-  return value!==null && value>0 ? <Box aria-hidden="true" sx={{mt:0.5,ml:'auto',height:6,
+function Bar({value,max,left=false}:{value:number|null;max:number;left?:boolean}) {
+  return value!==null && value>0 ? <Box aria-hidden="true" sx={{mt:0.5,ml:left?0:'auto',height:6,
     bgcolor:'primary.main',borderRadius:4,width:100*value/max+'%',minWidth:2}} /> : null;
 }
 
@@ -86,7 +94,9 @@ function Daily({data,prior}:{data:AnalyticsReport;prior?:AnalyticsReport}) {
   const rows=prior ? [] : series(data.daily,group);
   const max=Math.max(1,...rows.map(row=>row.clicks ?? 0));
   return <Paper component="section" elevation={0} sx={panel}>
-    <Typography component="h2" variant="h6">転送数の推移</Typography>
+    <Typography component="h2" variant="h6" sx={{mb:1}}>推移</Typography>
+    <Trend data={data} prior={prior}/>
+    <Disclosure name="daily" title="日別・週別・月別の詳細">
     <Box sx={{display:'flex',flexWrap:'wrap',gap:0.5,my:1}}>
       {(Object.keys(groups) as Grouping[]).map(key=>
         <Button key={key} aria-pressed={group===key} variant={group===key?'contained':'text'}
@@ -113,6 +123,7 @@ function Daily({data,prior}:{data:AnalyticsReport;prior?:AnalyticsReport}) {
         <td>{number(row.botClicks)}</td>
       </tr>)}</tbody>
     </Box>}
+    </Disclosure>
   </Paper>;
 }
 
@@ -124,25 +135,27 @@ function Breakdown({data,prior}:{data:AnalyticsReport;prior?:AnalyticsReport}) {
   const name=labels[dimension.name];
   const previous=prior?.dimension;
   const rows=periodBreakdown(dimension.values,previous?.values ?? []);
+  const [expanded,setExpanded]=useState(false);
+  const max=Math.max(1,...rows.flatMap(row=>[row.current??0,row.previous??0]));
   return <Paper component="section" elevation={0} sx={panel}>
     <Typography component="h2" variant="h6">{name}別の推定転送数</Typography>
-    {dimension.name==='publicUrl' && <Typography variant="body2">
-      QRコード専用の別名を使った場合だけ、QR経由の転送を区別できます。
-    </Typography>}
-    {dimension.name==='referrer' && <Typography variant="body2">集計対象外のドメインは「その他」に含めます。</Typography>}
     {rows.length===0 ? <Typography>表示できる内訳はありません。</Typography> :
-      <Box component="table" aria-label={name+'別の推定転送数'} sx={{...table,tableLayout:'fixed'}}>
+      <Box component="table" aria-label={name+'別の推定転送数'} sx={{...table,tableLayout:'fixed','& td, & th':{...table['& td, & th'],py:.75},fontSize:'0.875rem'}}>
         <thead><tr><th scope="col" style={{width:previous?'44%':'64%'}}>{name}</th>
           <th scope="col">{previous?'選択期間':'推定転送'}</th>{previous && <th scope="col">前の同期間</th>}</tr></thead>
-        <tbody>{rows.map(row=><tr key={row.value}>
-          <th scope="row">{display[row.value] ?? row.value}</th><td>{number(row.current)}</td>
-          {previous && <td>{number(row.previous)}</td>}
+        <tbody>{rows.slice(0,expanded?rows.length:8).map(row=><tr key={row.value}>
+          <th scope="row">{display[row.value] ?? row.value}</th><td>{number(row.current)}<Bar value={row.current} max={max} left/></td>
+          {previous && <td>{number(row.previous)}<Bar value={row.previous} max={max} left/></td>}
         </tr>)}</tbody>
       </Box>}
+    {rows.length>8 && <Button onClick={()=>setExpanded(value=>!value)}>{expanded?'折りたたむ':'すべて表示（'+rows.length+'）'}</Button>}
     {previous && rows.some(row=>row.current===null || row.previous===null) &&
       <Typography variant="body2">「—」はその期間の内訳にない項目です。0件とは限りません。</Typography>}
-    {(dimension.truncated || previous?.truncated) && <Typography>{previous ?
+    {(dimension.truncated || previous?.truncated) && <Typography variant="body2" color="text.secondary">{previous ?
       '各期間の上位200件までを照合しています。':'上位200件を表示しています。'}</Typography>}
+    {(dimension.name==='publicUrl' || dimension.name==='referrer') && <Disclosure name="dimension-help" title="内訳について">
+      <Typography variant="body2" color="text.secondary">{dimension.name==='publicUrl'?'QRコード専用の別名を使った場合だけ区別します。':'対象外のドメインは「その他」にまとめます。'}</Typography>
+    </Disclosure>}
   </Paper>;
 }
 
@@ -217,20 +230,18 @@ export function Overview({data,prior,lookup}:ReportProps) {
       <Summary data={data} />
       {prior && <Summary data={prior} previous />}
     </Box>
-    <Typography variant="body2" color="text.secondary">
-      「—」は未観測です。推定値はサンプリングの影響を受けます。訪問者数や人による転送数は集計せず、利用上限の判定にも使いません。
-    </Typography>
+
   </>;
 }
 
 export function Results(props:ResultProps) {
   const {data}=props;
   return <>
-    <Box sx={{display:'grid',gap:2,alignItems:'start',gridTemplateColumns:{xs:'minmax(0,1fr)',md:'minmax(0,3fr) minmax(0,2fr)'}}}>
+    <Box sx={{display:'grid',gap:2,alignItems:'start',gridTemplateColumns:{xs:'minmax(0,1fr)',md:'minmax(0,5fr) minmax(0,3fr)'}}}>
       <Daily data={data} prior={props.prior} />
       <Breakdown data={data} prior={props.prior} />
     </Box>
-    <Heatmap data={data} panel={panel} table={table} />
-    <ReportExport {...props} />
+    {data.hourly && <Disclosure name="hourly" title="時間帯別の詳細"><Heatmap data={data} panel={panel} table={table} /></Disclosure>}
+    <Disclosure name="export" title="データを保存"><ReportExport {...props} /></Disclosure>
   </>;
 }

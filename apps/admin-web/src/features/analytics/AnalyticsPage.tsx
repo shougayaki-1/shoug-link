@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { linkId } from '@shoug-link/admin-contract/links';
 import type { AnalyticsReport } from '@shoug-link/admin-contract/analytics';
 import Alert from '@mui/material/Alert';
@@ -12,25 +12,34 @@ import { LinkPicker, type PickerNavigation, type PickerOrigin } from './LinkPick
 import { Comparison, type ComparisonSelection } from './Comparison.tsx';
 import { errorText, invalidPeriod, japanDate, labels, loadAnalytics, type CheckAccess,
   preceding, query, readFilters, type Filters } from './model.ts';
-import { Overview, Results, panel, controls } from './Results.tsx';
+import { Overview, Results, controls } from './Results.tsx';
+import { Disclosure } from './Disclosure.tsx';
 import { useReportUrl } from './ReportUrl.tsx';
 
 function PeriodForm({current,apply}:{current:Filters;apply:(filters:Filters)=>void}) {
   const [draft,setDraft]=useState(current);
   const [message,setMessage]=useState('');
   const edit=(values:Partial<Filters>)=>{setDraft({...draft,...values});setMessage('');};
-  return <Paper component="form" elevation={0} sx={{...panel,...controls}} onSubmit={event=>{
+  return <Paper component="form" elevation={0} sx={{minWidth:0,...controls}} onSubmit={event=>{
     event.preventDefault();
     const problem=invalidPeriod(draft);
     setMessage(problem);
     if (!problem) apply(draft);
   }}>
-    <Typography component="h2" variant="h6">分析期間と内訳</Typography>
+    <Box sx={{display:'flex',alignItems:'center',gap:0.5,my:0.5,flexWrap:'wrap'}}>
+      {[1,7,30].map(n=>{
+        const from=japanDate(1-n),through=japanDate();
+        const active=current.from===from && current.through===through;
+        return <Button key={n} type="button" aria-pressed={active} variant={active?'contained':'outlined'} sx={{minHeight:44}}
+          onClick={()=>apply({...current,from,through,hourly:n===1})}>{n===1?'今日':n+'日'}</Button>;
+      })}
+      <Typography variant="body2" color="text.secondary" sx={{ml:{sm:1}}}>{current.from===current.through?current.from:current.from+' 〜 '+current.through} JST</Typography>
+    </Box>
+    <Disclosure name="options" title="期間指定・内訳・比較" initial={!!invalidPeriod(current)}>
     <Box sx={{display:'flex',alignItems:'center',gap:0.5,my:1,flexWrap:'wrap'}}>
-      <Button type="button" onClick={()=>edit({from:japanDate(),through:japanDate()})}>今日</Button>
       <Typography variant="body2" color="text.secondary">昨日まで</Typography>
       {[7,30,90,365].map(n=><Button key={n} type="button" aria-label={'昨日までの'+n+'日'} sx={{px:0.5,minWidth:46,minHeight:44}}
-        onClick={()=>edit({from:japanDate(-n),through:japanDate(-1),hourly:n<90 && draft.hourly})}>
+        onClick={()=>edit({from:japanDate(-n),through:japanDate(-1),hourly:false})}>
         {n}日間
       </Button>)}
     </Box>
@@ -52,12 +61,13 @@ function PeriodForm({current,apply}:{current:Filters;apply:(filters:Filters)=>vo
         設定は未適用です。「分析を更新」で反映します。
       </Typography>}
     <Button type="submit" variant="contained">分析を更新</Button>
+    </Disclosure>
   </Paper>;
 }
 
 type Loaded={data:AnalyticsReport;prior?:AnalyticsReport};
 
-function Report({id,filters,children,navigation}:{id?:string;filters:Filters;children:ReactNode;navigation:PickerNavigation}) {
+function Report({id,filters,navigation}:{id?:string;filters:Filters;navigation:PickerNavigation}) {
   const [result,setResult]=useState<Loaded>();
   const [error,setError]=useState('');
   const [attempt,setAttempt]=useState(0);
@@ -83,34 +93,29 @@ function Report({id,filters,children,navigation}:{id?:string;filters:Filters;chi
     return ()=>abort.abort();
   },[id,filters,attempt,checkAccess]);
   if (error) return <>
-    {children}
     <Box>
       <Alert severity="warning">{error}</Alert>
       <Button onClick={()=>setAttempt(n=>n+1)}>再試行</Button>
     </Box>
   </>;
   if (!result) return <Typography role="status">集計を読み込んでいます。</Typography>;
-  return <ReportContent result={result} filters={filters} checkAccess={checkAccess} navigation={navigation}>{children}</ReportContent>;
+  return <ReportContent result={result} filters={filters} checkAccess={checkAccess} navigation={navigation}/>;
 }
 
-function ReportContent({result,filters,checkAccess,children,navigation}:{
-  result:Loaded;filters:Filters;checkAccess:CheckAccess;children:ReactNode;navigation:PickerNavigation;
+function ReportContent({result,filters,checkAccess,navigation}:{
+  result:Loaded;filters:Filters;checkAccess:CheckAccess;navigation:PickerNavigation;
 }) {
   const [selection,setSelection]=useState<ComparisonSelection>();
   const link=result.data.link;
   const lookup=useReportUrl(link,checkAccess);
   return <>
     <Overview {...result} lookup={lookup} />
-    <Box sx={{display:'grid',gap:2,gridTemplateColumns:{xs:'minmax(0,1fr)',md:link?'1fr':'minmax(0,3fr) minmax(0,2fr)'}}}>
-      {children}
-      {!link && <LinkPicker filters={filters} selection={selection} change={setSelection}
-        checkAccess={checkAccess} navigation={navigation} />}
-    </Box>
+    <Results {...result} comparing={!!selection?.active} lookup={lookup} />
+    {!link && <LinkPicker filters={filters} selection={selection} change={setSelection}
+      checkAccess={checkAccess} navigation={navigation} />}
     {selection?.active && <>
       <Comparison items={selection.items} filters={filters} checkAccess={checkAccess} />
-      <Typography component="h2" variant="h5">すべてのリンクの分析</Typography>
     </>}
-    <Results {...result} comparing={!!selection?.active} lookup={lookup} />
   </>;
 }
 
@@ -160,10 +165,9 @@ export default function AnalyticsPage() {
     forget();
     setFilters(next);setVersion(n=>n+1);
   }} />;
-  return <Container component="main" maxWidth="lg" sx={{py:3}}>
-    <Stack spacing={2}>
-      <Typography key={id} component="h1" variant="h4" tabIndex={-1} ref={title}>{id?'リンク別のアクセス分析':'アクセス分析'}</Typography>
-      <Typography variant="body2" color="text.secondary">転送が成立した回数を日本時間（JST）で集計します。直接計測の上限は毎朝9時から1,000件です。</Typography>
+  return <Container component="main" maxWidth="lg" sx={{py:{xs:1.5,sm:3}}}>
+    <Stack spacing={1.5}>
+      <Typography key={id} component="h1" variant="h5" tabIndex={-1} ref={title}>{id?'リンク別のアクセス分析':'アクセス分析'}</Typography>
       {id && <Box><Button href={'/analytics'+query(filters)} onClick={event=>{
         if (origin?.id!==id || !sameTab(event)) return;
         event.preventDefault();
@@ -171,9 +175,10 @@ export default function AnalyticsPage() {
         leaving.current=true;
         history.back();
       }}>すべてのリンクの分析へ</Button></Box>}
-      {problem ? <>{form}<Alert severity="warning">{problem}</Alert></> :
+      {form}
+      {problem ? <Alert severity="warning">{problem}</Alert> :
         (id!==undefined && !linkId.safeParse(id).success ? <Alert severity="warning">リンクを確認してください。</Alert> :
-          <Report key={version} id={id} filters={filters} navigation={navigation}>{form}</Report>)}
+          <Report key={version} id={id} filters={filters} navigation={navigation}/>)}
     </Stack>
   </Container>;
 }

@@ -28,18 +28,27 @@ export async function openTool(page, row, name) {
 }
 
 export async function manage(page, name) {
-  if (page.viewportSize().width < 1200 || !await page.getByRole('navigation', { name: 'メイン' }).count()) {
-    await button(page, '設定').click();
-  }
-  await page.getByRole('link', { name, exact: true }).click();
+  const link=page.getByRole('link',{name,exact:true});
+  if (!await link.count()) await button(page,'設定').click();
+  await link.click();
 }
 
 export async function startImport(page) {
-  if (page.viewportSize().width < 1200 || !await page.getByRole('navigation', { name: 'メイン' }).count()) {
-    await button(page, '設定').click();
-  }
-  await button(page, 'インポート').click();
+  if (!await button(page,'インポート').count()) await button(page,'設定').click();
+  await button(page,'インポート').click();
   return page.getByRole('dialog', { name: 'インポート' });
+}
+
+export async function startExport(page) {
+  if (!await button(page,'エクスポート').count()) await button(page,'設定').click();
+  await button(page,'エクスポート').click();
+  return page.getByRole('dialog',{name:'エクスポート'});
+}
+
+export async function openTrash(page) {
+  const nav=page.getByRole('navigation',{name:'メイン'});
+  if (await button(nav,'ごみ箱').count()) await button(nav,'ごみ箱').click();
+  else {await button(page,'設定').click();await button(page.getByRole('dialog',{name:'設定'}),'ごみ箱').click();}
 }
 
 export async function creationOptions(page, password = false) {
@@ -47,7 +56,7 @@ export async function creationOptions(page, password = false) {
   const options = page.getByRole('dialog', { name: '作成オプション' });
   if (password) await options.getByRole('checkbox', { name: 'パスワードで保護して作成' }).check();
   await options.getByRole('checkbox', { name: /1回限定で作成/ }).check();
-  await button(options, '適用').click();
+  await button(options, '下書きに戻る').click();
 }
 
 export async function toggleFavorite(page, row) {

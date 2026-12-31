@@ -29,8 +29,15 @@ export async function exerciseCreateOptions({ page, db, origin, width }) {
     // signed Worker, so this checks real persistence and retry semantics.
     await page.route('**/internal/api/links/*/versions/1', route => route.fulfill({ status: 503 }), { times: 1 });
   }
-  await create.getByLabel('リンク先URL').fill(destinationUrl);
+  if (width !== 320) await create.getByLabel('リンク先URL').fill(destinationUrl);
   await button(create, '作成オプション').click();
+  const modalUrl = options.getByLabel('リンク先URL', { exact: true });
+  if (width === 320) {
+    assert.ok(await button(options, '発行').isDisabled());
+    await modalUrl.fill('not-a-url');
+    assert.ok(await button(options, '発行').isDisabled());
+    await modalUrl.fill(destinationUrl);
+  } else assert.equal(await modalUrl.inputValue(), destinationUrl);
   await options.getByLabel('名前', { exact: true }).fill(title);
   await options.getByLabel('短縮名', { exact: true }).fill(slug);
   await options.getByText('短縮ドメイン', { exact: true }).click();
@@ -46,9 +53,10 @@ export async function exerciseCreateOptions({ page, db, origin, width }) {
   if (oneUse) await options.getByRole('checkbox', { name: /1回限定で作成/ }).check();
   const tagIds = tags.map(name => db.prepare('SELECT id FROM tags WHERE name=?').get(name).id).sort();
   assert.ok(await options.evaluate(el => el.scrollWidth <= el.clientWidth));
-  await button(options, '適用').click();
+  assert.equal(attempts.length, 0);
+  await button(options, '発行').click();
+  await options.waitFor({ state: 'hidden' });
   assert.doesNotMatch(await create.innerText(), /当日の配布用/);
-  await button(create, '短縮する').click();
   if (width === 320) {
     await create.getByText(/作成時の設定を確認できません/).waitFor();
     await page.getByRole('listitem').getByText(title, { exact: true }).waitFor();

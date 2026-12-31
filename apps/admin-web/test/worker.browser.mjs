@@ -1,4 +1,5 @@
-import { button, pane, openLink, closeLink, openTool, rowCommand, toggleFavorite, startImport, manage as openManagement } from './ui.mjs';
+import { disclose } from './analytics-disclosure.mjs';
+import { button, pane, openLink, closeLink, openTool, rowCommand, toggleFavorite, startImport, manage as openManagement, startExport, openTrash } from './ui.mjs';
 import { exerciseAliases } from './alias-flow.mjs';
 import { exerciseCreateOptions } from './create-options-flow.mjs';
 import { ruleFlow } from './rule-flow.mjs';
@@ -274,7 +275,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     }
     assert.equal(await creation.getByRole('textbox',{name:'短縮URL',exact:true}).count(),0);
     assert.ok(await button(creation,'別のリンクを作る').isEnabled());
-    await button(page.getByRole('navigation',{name:'メイン'}),'ごみ箱').click();
+    await openTrash(page);
     await confirm('復元');
     await creation.getByText(/停止中のため転送されません/).waitFor();
     assert.equal(await creation.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue(),short);
@@ -436,12 +437,12 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     };
     await selectAll();
     await page.getByText('2件を選択',{exact:true}).waitFor();
-    await button(page,'エクスポート').click();
+    await startExport(page);
     await page.getByText('選択したリンクを保存（2件）').waitFor();
     await button(dialog,'閉じる').click();
     await original.getByRole('checkbox').uncheck();
     await page.getByText('1件を選択',{exact:true}).waitFor();
-    await button(page,'エクスポート').click();
+    await startExport(page);
     await page.getByText('選択したリンクを保存（1件）').waitFor();
     const download=page.waitForEvent('download');
     await page.getByRole('button',{name:'JSONを保存'}).click();
@@ -452,7 +453,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     assert.notEqual(content.items[0].shortUrl,short);
     await button(dialog,'閉じる').click();
     await button(page,'選択解除').click();
-    await button(page,'エクスポート').click();
+    await startExport(page);
     await page.getByText('現在のページを保存（2件）').waitFor();
     await button(dialog,'閉じる').click();
     await selectAll();
@@ -692,11 +693,13 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     // The live direct-counter report includes today by default. The fixture's
     // seven previous days include seven transfers on the now-excluded oldest day.
     await page.getByText('1 件',{exact:true}).waitFor();
+    await disclose(page,'options');
     assert.equal(await page.getByLabel('開始日').inputValue(), date(-6));
     assert.equal(await page.getByLabel('終了日').inputValue(), date(0));
     await page.getByRole('button',{name:'昨日までの7日',exact:true}).click();
     await page.getByRole('button',{name:'分析を更新',exact:true}).click();
     await page.getByText('8 件',{exact:true}).waitFor();
+    await disclose(page,'options');
     assert.equal(await page.getByLabel('開始日').inputValue(), date(-7));
     assert.equal(await page.getByLabel('終了日').inputValue(), date(-1));
     await page.getByRole('button',{name:'転送数の上位を表示'}).click();
@@ -734,8 +737,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const options = page.getByRole('dialog', { name: '作成オプション' });
     await options.getByLabel('名前', { exact: true }).fill('年次資料');
     await options.getByLabel('短縮名', { exact: true }).fill('Annual_Report');
-    await button(options, '適用').click();
-    await page.getByRole('button',{name:'短縮する',exact:true}).click();
+    await button(options, '発行').click();
     await page.getByText('短縮URLを作成しました').waitFor();
     assert.equal(await page.getByLabel('短縮URL', { exact: true }).inputValue(), 'https://short.test/annual_report');
     assert.equal(db.prepare('SELECT title FROM links WHERE destination_url=?').get('https://single.test/ok').title, '年次資料');

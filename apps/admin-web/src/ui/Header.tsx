@@ -39,9 +39,12 @@ function Appearance() {
   </label>;
 }
 
-export function Header({ children, importLinks, management, inert, commands, creation }: ManagementProps & {
+export function Header({ children, importLinks, management, inert, commands, creation, openTrash, exportLinks, exportDisabled }: ManagementProps & {
   children?: ReactNode; management?: boolean; inert?: boolean; creation?: boolean;
   commands?: () => void;
+  openTrash?: () => void;
+  exportLinks?: () => void;
+  exportDisabled?: boolean;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [help,setHelp] = useState(false);
@@ -70,6 +73,8 @@ export function Header({ children, importLinks, management, inert, commands, cre
           <div className="sl-commands">
             {commands && <button type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k"
               onClick={() => { close(); commands(); }}><Icon name="keyboard" />操作メニュー・キー設定</button>}
+            {openTrash && <button type="button" onClick={()=>{close();openTrash();}}><Icon name="trash"/>ごみ箱</button>}
+            {exportLinks && <button type="button" disabled={exportDisabled} onClick={()=>{close();exportLinks();}}><Icon name="download"/>エクスポート</button>}
             <ManagementLinks importLinks={importLinks && (() => { close(); importLinks(); })} />
           </div>
         </>}

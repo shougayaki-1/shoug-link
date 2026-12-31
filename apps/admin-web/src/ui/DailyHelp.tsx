@@ -13,7 +13,7 @@ export function DailyHelp({listing,creation,importing,management}: {
     {management && <p>上部の「リンク管理」からリンクの一覧に戻れます。</p>}
     {!listing && !creation && !management && <p>この画面では短縮や検索を利用できません。</p>}
     {creation && <Topic title="短縮URLを作る">
-      <p>「リンク先URL」に貼り付けて「短縮する」。名前や短縮名を指定する場合は「作成オプション」を開きます。</p>
+      <p>「リンク先URL」に貼り付けて「短縮する」。名前や短縮名を指定する場合は「作成オプション」で入力し、そのまま「発行」を選びます。</p>
       <p>発行されたURLを確認し、「URLをコピー」でコピーできます。</p>
     </Topic>}
     {listing && <Topic title="短縮URLを探す">
@@ -30,12 +30,12 @@ export function DailyHelp({listing,creation,importing,management}: {
     </Topic>}
     {listing && creation && <Topic title="リンクを整理する">
       <p>一覧のリンク名を選ぶと詳細を確認して編集できます。よく使うリンクはお気に入りにすると探しやすくなります。</p>
-      <p>削除済みのリンクは「ごみ箱」から確認できます。</p>
-      <p>フォルダやタグで分類する場合は詳細を開きます。</p>
+      <p>削除済みのリンクは設定の「ごみ箱」から確認できます。</p>
+      <p>フォルダは階層から開き、リンクの移動・タグ付けは詳細または選択後の一括操作で行えます。</p>
     </Topic>}
     {(importing || listing) && <Topic title={importing && listing ? 'まとめて登録・出力' : importing ? 'まとめて登録' : 'まとめて出力'}>
-      {importing && <p>設定の「インポート」から内容と重複を確認し、1回20件まで登録できます。</p>}
-      {listing && <p>一覧の「エクスポート」で、選択したリンク・現在のページ・条件に合う全ページから保存範囲を選びます。転送先の完全なURLと説明も含まれます。</p>}
+      {importing && <p>一覧上部の「インポート」から内容と重複を確認し、1回20件まで登録できます。</p>}
+      {listing && <p>選択中の「エクスポート」で選択分を、設定の「エクスポート」で現在のページや条件に合う全ページを保存できます。転送先の完全なURLと説明も含まれます。</p>}
     </Topic>}
     {listing && <Topic title="キーボードで操作する">
       <dl>

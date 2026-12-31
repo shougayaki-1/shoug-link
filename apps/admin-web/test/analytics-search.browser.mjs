@@ -1,3 +1,4 @@
+import { disclose } from './analytics-disclosure.mjs';
 import assert from 'node:assert/strict';
 import { test, before, after } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -292,6 +293,7 @@ test('changing the report filters cancels a pending search',async t=>{
   const started=page.waitForRequest(request=>new URL(request.url()).searchParams.get('q')==='遅い検索');
   await button(page,'リンクを探す').click();
   await started;
+  await disclose(page,'options');
   await page.getByRole('combobox',{name:'内訳',exact:true}).selectOption('os');
   await button(page,'分析を更新').click();
   await page.getByText('OS別の推定転送数',{exact:true}).waitFor();
@@ -304,6 +306,7 @@ test('changing the report filters cancels a pending search',async t=>{
 test('one primary URL check serves the individual report and its download, including a deleted link',async t=>{
   const {page,state}=await open(t,320);
   const download=async name=>{
+    await disclose(page,'export');
     const saving=page.waitForEvent('download');
     await button(page,name).click();
     const file=await saving;
@@ -324,11 +327,13 @@ test('one primary URL check serves the individual report and its download, inclu
   await button(page,'転送数の上位を表示').click();
   await page.getByRole('link',{name:/^5位.*poster/}).click();
   await page.locator('html').evaluate(el=>{el.style.fontSize='125%';});
+  await disclose(page,'export');
   const normal=button(page,'個別の分析をJSONで保存');
   await page.getByText(/主URLを確認中です。確認後に保存/).waitFor();
   assert.ok(await normal.isDisabled());
   hold.resolve();
   await page.getByText(/主URLは未確認/).waitFor();
+  await disclose(page,'options');
   await page.getByLabel('開始日').fill('2026-01-06');
   await page.getByRole('combobox',{name:'内訳'}).selectOption('browser');
   await page.getByText(/設定は未適用/).waitFor();
@@ -354,6 +359,7 @@ test('an invalid primary URL never labels the file and a denied retry removes th
   const {page,state}=await open(t,1280);
   state.mismatch=true;
   await page.goto(origin+'/links/'+id(2)+'/analytics'+period);
+  await disclose(page,'export');
   await button(page,'このIDの分析をJSONで保存').waitFor();
   assert.doesNotMatch(await page.locator('body').innerText(),/event2\.test/);
   state.reply=key=>key==='links/'+id(2) ? {status:403} : undefined;
@@ -427,7 +433,9 @@ for (const width of [1280,320]) test('compare across pages, retry one side and r
   assert.equal(data.comparison.A.daily[0].clicks,null);
   assert.equal(data.comparison.B.daily[0].clicks,7);
   assert.equal(data.comparison.B.daily[0].botClicks,0);
+  await disclose(page,'export');
   await button(page,'全体の分析をJSONで保存').waitFor();
+  await disclose(page,'options');
   await page.getByLabel('開始日').fill('2026-01-06');
   await page.getByLabel('終了日').fill('2026-01-06');
   await page.getByText(/設定は未適用です/).waitFor();
@@ -514,6 +522,7 @@ test('two complete days can have different observed days for the selected links'
         {...quality,clicks:last,botClicks:0,uniqueEstimate:null}],
       dimension:{name:'device',values:[],truncated:false}}};
   };
+  await disclose(page,'options');
   await page.getByLabel('開始日').fill(date);
   await button(page,'分析を更新').click();
   await page.getByText('15 件',{exact:true}).waitFor();
@@ -541,6 +550,7 @@ test('partial-day bot zeros agree across daily rows, comparison and saved data',
     return {json};
   };
   await page.reload();
+  await disclose(page,'daily');
   await page.getByText(/一部のみ集計した日の0件/).waitFor();
   const daily=page.getByRole('table',{name:'期間別の転送数と集計の状態'});
   assert.deepEqual(await daily.getByRole('cell').allTextContents(),['10','0']);
@@ -647,11 +657,13 @@ for (const width of [320,1280]) test('read prior-period trends and categories wi
       [{value:'tablet',clicks:20},{value:'desktop',clicks:0}];
     return {json:{timeZone:'Asia/Tokyo',daily,link:null,hourly:null,dimension:{name:'device',truncated:!now,values}}};
   };
+  await disclose(page,'options');
   await page.getByLabel('開始日').fill(start);
   await page.getByLabel('終了日').fill(end);
   await page.getByLabel('前の同期間と比較').check();
   const count=state.paths.length;
   await button(page,'分析を更新').click();
+  await disclose(page,'daily');
   const trend=page.getByRole('table',{name:'前の同期間と比べた転送数の推移'});
   await trend.waitFor();
   assert.equal(await trend.locator('tbody tr').count(),5);
@@ -673,9 +685,56 @@ for (const width of [320,1280]) test('read prior-period trends and categories wi
   assert.ok(await page.getByText('各期間の上位200件までを照合しています。').isVisible());
   await fits(page);
   assert.deepEqual(state.paths.slice(count).map(p=>new URL(p,origin).searchParams.get('from')).sort(),[previous,start]);
+  await disclose(page,'options');
   await page.getByLabel('前の同期間と比較').uncheck();
   await button(page,'分析を更新').click();
+  await disclose(page,'daily');
   await page.getByRole('table',{name:'期間別の転送数と集計の状態'}).waitFor();
   assert.equal(await trend.count(),0);
   assert.equal(await categories.getByRole('row',{name:/タブレット/}).count(),0);
+});
+
+test('overview graph and date tabs use one report per action, distinguish missing and measured zero', async t=>{
+  const {page,state}=await open(t,320);
+  await page.clock.setFixedTime(new Date(day+'T12:00:00+09:00'));
+  state.reply=(path,url)=>{
+    if (path!=='analytics/overview') return;
+    const from=url.searchParams.get('from'),through=url.searchParams.get('through');
+    const n=(Date.parse(through)-Date.parse(from))/86400000+1;
+    const point=(i)=>({clicks:i%3===0?null:i%3===1?0:3,botClicks:i%3===0?null:0,
+      status:i%3===0?'missing':'complete',sampled:i%3===0?null:false});
+    const daily=Array.from({length:n},(_,i)=>({date:new Date(Date.parse(from)+i*86400000).toISOString().slice(0,10),
+      ...point(i),uniqueEstimate:null}));
+    // One-day hourly view has its actual observed total, not the synthetic daily cycle.
+    const hourly=url.searchParams.get('hourly')==='true'?Array.from({length:n*24},(_,i)=>({
+      hour:new Date(Date.parse(from+'T00:00:00+09:00')+i*3600000).toISOString(),...point(i),
+    })):null;
+    if(hourly) daily[0]={...daily[0],clicks:24,botClicks:0,status:'partial',sampled:false};
+    return {json:{timeZone:'Asia/Tokyo',daily,hourly,link:null,dimension:{name:'country',values:[],truncated:false}}};
+  };
+  state.paths.length=0;
+  await page.goto(origin+'/analytics');
+  const chart=page.getByRole('img',{name:/転送数グラフ/});
+  await chart.waitFor();
+  assert.equal(await chart.locator('[data-observation]').count(),7);
+  assert.equal(await chart.locator('[data-observation=missing]').count(),3);
+  assert.equal(await chart.locator('[data-observation=zero]').count(),2);
+  assert.equal(await page.locator('details[data-analytics-disclosure=options][open]').count(),0);
+  assert.equal(await page.getByRole('table',{name:'期間別の転送数と集計の状態'}).count(),0);
+  assert.equal(state.paths.length,1);
+  assert.equal(await button(page,'7日').getAttribute('aria-pressed'),'true');
+  await button(page,'今日').click();
+  await page.getByText('24 件',{exact:true}).waitFor();
+  assert.equal(await chart.locator('[data-observation]').count(),24);
+  assert.equal(state.paths.length,2);
+  assert.match(state.paths.at(-1),/hourly=true/);
+  await button(page,'30日').click();
+  await page.getByText('30 件',{exact:true}).waitFor();
+  assert.equal(await chart.locator('[data-observation]').count(),30);
+  assert.equal(await button(page,'30日').getAttribute('aria-pressed'),'true');
+  assert.equal(state.paths.length,3);
+  await disclose(page,'daily');
+  await page.getByRole('table',{name:'期間別の転送数と集計の状態'}).waitFor();
+  assert.equal(state.paths.length,3);
+  await fits(page);
 });
