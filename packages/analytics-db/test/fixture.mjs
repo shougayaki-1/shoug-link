@@ -1,10 +1,11 @@
-import {readFileSync} from 'node:fs';
+import {readFileSync,readdirSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 
 export function fixture(t) {
   const sql=new DatabaseSync(':memory:',{enableForeignKeyConstraints:true});
   t.after(()=>sql.close());
-  sql.exec(readFileSync(new URL('../migrations/0001_rollups.sql',import.meta.url),'utf8'));
+  const migrations=new URL('../migrations/',import.meta.url);
+  for (const file of readdirSync(migrations).sort()) sql.exec(readFileSync(new URL(file,migrations),'utf8'));
   const trace=[];
   const db={
     prepare(statement) {

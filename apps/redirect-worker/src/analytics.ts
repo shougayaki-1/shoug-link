@@ -1,3 +1,5 @@
+import { incrementRedirect, type AnalyticsD1 } from '@shoug-link/analytics-db';
+
 // Ordered Analytics Engine columns. Extend by appending, never shift a field.
 export interface RedirectPoint {
   indexes: [linkId: string];
@@ -11,9 +13,12 @@ export interface RedirectPoint {
 
 export interface AnalyticsEnv {
   ANALYTICS_ENABLED?: string;
+  ANALYTICS_DB?: AnalyticsD1;
   REDIRECT_ANALYTICS?: { writeDataPoint(point: RedirectPoint): void | Promise<void> };
   ANALYTICS_REFERRER_DOMAINS?: string;
 }
+
+export type AnalyticsContext = {waitUntil(task:Promise<void>):void};
 
 interface EdgeMetadata {
   country?: string | null;
@@ -71,12 +76,12 @@ export function recordRedirect(
   request: Request & { cf?: EdgeMetadata },
   env: AnalyticsEnv,
   linkId: string, domainId: string, publicUrlId: string, revision: number, started: number,
-  status: 302 | 303 = 302, ruleId?: string,
+  status: 302 | 303 = 302, ruleId?: string, ctx?: AnalyticsContext,
 ): void {
   try {
     if (request.method !== (status===303?'POST':'GET') || env.ANALYTICS_ENABLED !== 'true') return;
     const dataset = env.REDIRECT_ANALYTICS;
-    if (!dataset || !Number.isSafeInteger(revision) || revision < 1 ||
+    if ((!dataset && !(env.ANALYTICS_DB && ctx)) || !Number.isSafeInteger(revision) || revision < 1 ||
         ![linkId, domainId, publicUrlId].every(id => typeof id === 'string' && uuidV7.test(id))) return;
 
     const cf = request.cf;
@@ -88,14 +93,23 @@ export function recordRedirect(
     // Confirmation is posted from our own form, never attribute it as a referral.
     const referrer = status===303 ? unknown : referrerDomain(request.headers.get('Referer'), env.ANALYTICS_REFERRER_DOMAINS);
 
-    // The Workers binding queues the point and returns immediately. Do not await
-    // delivery, retry on uncertain results, or log request data on failure.
-    const pending = dataset.writeDataPoint({
+    // Both sinks consume only coarse, validated attributes. Never retry on
+    // an uncertain result or log the request on failure.
+    const point:RedirectPoint = {
       indexes: [linkId],
       blobs: [domainId, publicUrlId, country, region, os, browser, device, referrer,
         ruleId && uuidV7.test(ruleId) ? ruleId : unknown, unknown, bot, '1'],
       doubles: [1, Math.max(0, Date.now() - started), status, revision],
-    });
+    };
+    // A configured direct database is the only sink for this request. Roll
+    // out without a dataset binding; the legacy dataset path remains opt-in.
+    if (env.ANALYTICS_DB) {
+      if (ctx) ctx.waitUntil(incrementRedirect(env.ANALYTICS_DB, {
+        ...point,timestampMs:Date.now(),sampleInterval:1,
+      }, dnsName.test(referrer) ? [referrer] : []).catch(()=>{}));
+      return;
+    }
+    const pending = dataset?.writeDataPoint(point);
     if (pending) void pending.catch(() => {});
   } catch {
     // No analytics error may change a grant or reveal request/provider details.

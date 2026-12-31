@@ -10,6 +10,7 @@ import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
 import {build} from 'vite';
 import {config,getKey,signed} from '../../admin-worker/test/fixture.mjs';
+import redirect from '../../redirect-worker/dist/index.js';
 import {analyticsFixture,date} from '../../admin-worker/test/analytics-fixture.mjs';
 import {createInternalAdminApi} from '../../admin-worker/dist/index.js';
 
@@ -22,6 +23,21 @@ async function assets(enabled) {
 
 test('local HTTPS analytics through a signed session, isolated D1s and desktop/mobile Chromium',async t=>{
   const {core,store,one,two}=await analyticsFixture(t);
+  // Persist a real synthetic GET via the redirect handler, not a UI mock.
+  const pending=[];
+  const response=await redirect.fetch(new Request('https://short.test/paper'),{
+    CORE_DB:core.binding,ANALYTICS_ENABLED:'true',ANALYTICS_DB:store.db,
+  },{waitUntil(task){pending.push(task);}});
+  assert.equal(response.status,302);
+  assert.equal(pending.length,1);
+  await Promise.all(pending);
+  // Bring this synthetic day's quota to its last slot and consume it through
+  // the Worker so the public flow and the visible cap warning are integrated.
+  store.sql.exec('UPDATE analytics_direct_budget SET accepted=999');
+  await redirect.fetch(new Request('https://short.test/paper'),{
+    CORE_DB:core.binding,ANALYTICS_ENABLED:'true',ANALYTICS_DB:store.db,
+  },{waitUntil(task){pending.push(task);}});
+  await pending.at(-1);
   const web={...config,audience:'b'.repeat(64)};
   const jwt=await signed({audience:web.audience});
   const secret=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
@@ -101,6 +117,14 @@ test('local HTTPS analytics through a signed session, isolated D1s and desktop/m
     await fits();
     api=enabled;
     await button('再試行').click();
+    await summary.getByText('3 件',{exact:true}).waitFor(); // one older + two new GETs
+    assert.equal(await page.getByLabel('終了日').inputValue(),date(0));
+    await button('今日').click();
+    await button('分析を更新').click();
+    await summary.getByText('2 件',{exact:true}).waitFor();
+    await summary.getByText(/上限後の分は未計測/).waitFor();
+    await button('昨日までの7日').click();
+    await button('分析を更新').click();
     await summary.getByText('8 件',{exact:true}).waitFor();
     await page.getByText('欠測',{exact:true}).waitFor();
     await page.getByText('集計済み・サンプリング',{exact:true}).waitFor();

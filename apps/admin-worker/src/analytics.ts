@@ -78,7 +78,7 @@ export function registerAnalytics(app:Hono<{Variables:ApiContext}>,db:AdminD1,ba
     const respond=(result:{success:boolean;data?:unknown})=>result.success
       ? Response.json(result.data,{headers:safeHeaders}) : unavailable();
     if (view==='quality' || view==='top-links') {
-      const quality={timeZone:report.timeZone,daily:report.daily.map(({date,status,sampled})=>({date,status,sampled}))};
+      const quality={timeZone:report.timeZone,daily:report.daily.map(({date,status,sampled,directCapReached})=>({date,status,sampled,...(directCapReached && {directCapReached})}))};
       if (view==='quality') return respond(analyticsQuality.safeParse(quality));
       const names=new Map(rows.map(row=>[row.id,row.slug]));
       const links=ranking.flatMap(({value,clicks})=>{

@@ -2,7 +2,7 @@ import { unlock, dbTime, type Unlock } from './password.js';
 import { evaluateRules, savedRules } from '@shoug-link/admin-contract/rules';
 import { RULES_JSON } from '@shoug-link/core-db/rules';
 import { requestContext } from './rule-context.js';
-import { recordRedirect, type AnalyticsEnv } from './analytics.js';
+import { recordRedirect, type AnalyticsContext, type AnalyticsEnv } from './analytics.js';
 import { invalidUsage, limitedRedirect, type UsageEnv, type UsageRow } from './usage-limit.js';
 
 interface Env extends UsageEnv, AnalyticsEnv {
@@ -97,7 +97,7 @@ function parseDestination(value: string): URL | null {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: AnalyticsContext): Promise<Response> {
     const started = Date.now();
     const url = new URL(request.url);
     const host = request.headers.get('Host');
@@ -191,7 +191,7 @@ export default {
         const result = await limitedRedirect(request, env, link, url.hostname, slug, destination, publicHeaders(), unlocked);
         if (typeof result === 'number') return failure(request, result);
         if (result.status===302 || result.status===303) {
-          recordRedirect(request,env,link.link_id,link.domain_id,link.url_id,link.revision,started,result.status);
+          recordRedirect(request,env,link.link_id,link.domain_id,link.url_id,link.revision,started,result.status,undefined,ctx);
         }
         return result;
       }
@@ -218,7 +218,7 @@ export default {
       headers.set('Location', destination.href);
       const response = new Response(null, { status: unlocked ? 303 : 302, headers });
       recordRedirect(request, env, confirmation.link_id, confirmation.domain_id,
-        link.url_id, link.revision, started, unlocked ? 303 : 302, ruleId);
+        link.url_id, link.revision, started, unlocked ? 303 : 302, ruleId, ctx);
       return response;
     } catch {
       return failure(request, 503);

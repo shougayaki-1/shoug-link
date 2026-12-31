@@ -41,8 +41,8 @@ export function invalidPeriod(filters:Filters) {
 export function readFilters(search:string):Filters {
   const params=new URLSearchParams(search);
   return {
-    from:params.get('from') ?? japanDate(-7),
-    through:params.get('through') ?? japanDate(-1),
+    from:params.get('from') ?? japanDate(-6),
+    through:params.get('through') ?? japanDate(),
     dimension:analyticsDimension.safeParse(params.get('dimension')).data ?? 'country',
     hourly:params.get('hourly')==='true',compare:params.get('compare')==='true',
   };

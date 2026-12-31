@@ -47,7 +47,7 @@ export async function replaceAnalyticsDay(db:AnalyticsD1, snapshot:DaySnapshot) 
     s(`INSERT INTO analytics_rollup_runs(id,period_start,period_end,status,started_at)
        SELECT ?,?,?,?,? WHERE NOT EXISTS (
          SELECT 1 FROM analytics_quality WHERE date=? AND
-           (observed_at>=? OR (status='complete' AND ?<>'complete')
+           (run_id LIKE 'direct:%' OR observed_at>=? OR (status='complete' AND ?<>'complete')
              OR (status='partial' AND ?='missing')))`,
       id,start,end,coverage,now,date,observedAt,coverage,coverage),
     s(`DELETE FROM analytics_daily WHERE date=? AND ${admitted}`,date,id),

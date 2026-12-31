@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@shoug-link/admin-contract": "workspace:*",
+    "@shoug-link/analytics-db": "workspace:*",
     "@shoug-link/core-db": "workspace:*"
   }
 }
