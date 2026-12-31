@@ -1,5 +1,7 @@
 import { detailedLink, type DetailedLinkBody, type UpdateLink } from '@shoug-link/admin-contract/links';
 import type { ListItem } from './list/model.ts';
+import { findPrimary } from './list/primary-search.ts';
+import { internalList } from './internal-list.ts';
 import { parseDestination } from './quick-create/model.ts';
 import type { RestoreCommand } from './history/restore.ts';
 
@@ -16,18 +18,54 @@ function confirmsSettings(before: ListItem, result: DetailedLinkBody, patch: Upd
   return !tags || (result.tagIds?.length === tags.length && tags.every(id => result.tagIds?.includes(id)));
 }
 
-export async function readLinkReceipt(item: ListItem, response: Response, change:
-  { kind: 'edit'; patch: UpdateLink } | { kind: 'delete' | 'restore' } | RestoreCommand): Promise<ListItem> {
-  if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== 'application/json') throw Error();
-  const result = detailedLink.parse(await response.json());
-  const etag = response.headers.get('etag');
+type Change = { kind: 'edit'; patch: UpdateLink } | { kind: 'delete' | 'restore' } | RestoreCommand;
+
+// An explicit contradictory receipt must not be hidden by a later read.
+// A missing response, truncated body or a transport-altered matching ETag
+// can instead be settled by verifying the current persisted configuration.
+export class InconsistentLinkReceipt extends Error {}
+
+function confirmsReceipt(item: ListItem, result: DetailedLinkBody, change: Change) {
   const expected = change.kind === 'version' ? change.settings : change.kind === 'edit' ? change.patch : {};
   const status = change.kind === 'version' ? change.settings.status :
     change.kind === 'edit' ? change.patch.status ?? item.status : undefined;
-  if (result.id !== item.id || result.revision !== item.revision + 1 || etag !== '"sl-' + item.id + '-v' + result.revision + '"' ||
-      result.shortUrl !== item.shortUrl || !parseDestination(result.destinationUrl) ||
-      new URL(result.shortUrl).pathname !== '/' + result.slug ||
-      (change.kind === 'delete') !== (result.status === 'deleted') ||
-      (status && result.status !== status) || !confirmsSettings(item, result, expected)) throw Error();
+  return result.id === item.id && result.revision === item.revision + 1 &&
+      result.shortUrl === item.shortUrl && !!parseDestination(result.destinationUrl) &&
+      new URL(result.shortUrl).pathname === '/' + result.slug &&
+      (change.kind === 'delete') === (result.status === 'deleted') &&
+      (!status || result.status === status) && confirmsSettings(item, result, expected);
+}
+
+export async function readLinkReceipt(item: ListItem, response: Response, change: Change): Promise<ListItem> {
+  if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') throw Error();
+  const parsed = detailedLink.safeParse(await response.json());
+  if (!parsed.success || !confirmsReceipt(item, parsed.data, change)) throw new InconsistentLinkReceipt();
+  const result = parsed.data;
+  const etag = response.headers.get('etag');
+  const expectedTag = '"sl-' + item.id + '-v' + result.revision + '"';
+  if (etag !== expectedTag) {
+    // A CDN may weaken or remove a strong ETag while transforming the
+    // HTTP representation. Never use that transport ETag for If-Match.
+    if (etag !== null && etag !== 'W/' + expectedTag) throw new InconsistentLinkReceipt();
+    throw Error();
+  }
   return { ...result, etag };
+}
+
+// Re-read only after an ambiguous PATCH, never repeat the write. A different
+// revision, identity, missing setting or search failure is still unconfirmed.
+// The existing authenticated, no-store list supplies the actual CAS ETag.
+export async function confirmLinkEdit(item: ListItem, patch: UpdateLink): Promise<ListItem> {
+  for (const key of ['title', 'description', 'startsAt', 'expiresAt', 'isFavorite', 'folderId', 'tagIds'] as const) {
+    if (patch[key] === undefined && item[key] === undefined) throw Error();
+  }
+  const signal = AbortSignal.timeout(8000);
+  const page = await findPrimary(internalList, { q: item.shortUrl }, signal);
+  if (page.items.length !== 1 || !page.items[0]) throw Error();
+  const [updated] = page.items;
+  const { etag, ...body } = updated;
+  const parsed = detailedLink.safeParse(body);
+  if (!parsed.success || etag !== '"sl-' + item.id + '-v' + (item.revision + 1) + '"' ||
+      !confirmsReceipt(item, parsed.data, { kind: 'edit', patch })) throw Error();
+  return updated;
 }

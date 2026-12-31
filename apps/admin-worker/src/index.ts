@@ -66,7 +66,9 @@ const etag=(id:string,revision:number)=>`"sl-${id}-v${revision}"`;
 type Assignment = {passwordProtected?: true; usageLimit?: { maxCount: number; requiresConfirmation: boolean }; folderId?:string|null;tagIds?:string[]};
 type Settings = {title:string;description:string|null;isFavorite:boolean;startsAt:string|null;expiresAt:string|null};
 function linkResponse(row:LinkRow,status:200|201,metadata?:Assignment | (Settings & Assignment),base=API) {
-  return Response.json({...linkBody(row),...metadata}, {status,headers:{...safeHeaders,ETag:etag(row.id,row.revision),
+  // The revision ETag is a strong CAS token. Prevent transport transforms
+  // from stripping or weakening it (for example, CDN compression).
+  return Response.json({...linkBody(row),...metadata}, {status,headers:{...safeHeaders,'Cache-Control':'no-store, no-transform',ETag:etag(row.id,row.revision),
     ...(status===201?{Location:`${base}/links/${row.id}`}:{})}});
 }
 

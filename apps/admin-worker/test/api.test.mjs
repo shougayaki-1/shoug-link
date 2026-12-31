@@ -324,7 +324,7 @@ test('PATCH guarded revision, original immutable replay, no new URL reservation 
   assert.deepEqual(await replay.json(),updated);assert.equal(updated.revision,2);assert.equal(updated.title,'New title');assert.equal(updated.description,null);
   assert.equal(updated.status,'paused');assert.equal(updated.shortUrl,old.shortUrl);assert.equal(updated.createdAt,old.createdAt);
   assert.deepEqual(effects(db),[1,1,2,2,2,2]);
-  assert.equal(first.headers.get('ETag'),`"sl-${old.id}-v2"`);assert.equal(first.headers.get('Cache-Control'),'no-store');
+  assert.equal(first.headers.get('ETag'),`"sl-${old.id}-v2"`);assert.equal(first.headers.get('Cache-Control'),'no-store, no-transform');
   const next=await patch(old.id,{title:'Another',status:'active'},{'If-Match':first.headers.get('ETag'),'Idempotency-Key':'edit-key-2'});
   assert.equal(next.status,200);assert.equal((await next.json()).revision,3);
   assert.deepEqual(await(await patch(old.id,body,{'If-Match':tag})).json(),updated);
@@ -596,6 +596,12 @@ test('history keyset remains stable across edits and exposes only approved setti
   const path=`/links/${id}/versions`;
   const second=await patch(id,{title:'Current'},{'If-Match':created.headers.get('ETag')});
   assert.equal(second.status,200);
+  assert.equal(created.headers.get('Cache-Control'),'no-store, no-transform');
+  assert.equal(second.headers.get('Cache-Control'),'no-store, no-transform');
+  assert.equal(second.headers.get('ETag'),'"sl-'+id+'-v2"');
+  const current=await get('/links/'+id);
+  assert.equal(current.headers.get('Cache-Control'),'no-store, no-transform');
+  assert.equal(current.headers.get('ETag'),second.headers.get('ETag'));
   const page=await get(path+'?limit=1');
   assert.equal(page.headers.get('cache-control'),'no-store');
   const {items,nextCursor}=await page.json();
