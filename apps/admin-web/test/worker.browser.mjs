@@ -689,6 +689,13 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     // during the preceding CRUD scenarios. Worker authentication uses real time.
     await page.clock.setFixedTime(new Date(date(0) + 'T12:00:00+09:00'));
     await navigate('アクセス分析');
+    // The live direct-counter report includes today by default. The fixture's
+    // seven previous days include seven transfers on the now-excluded oldest day.
+    await page.getByText('1 件',{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('開始日').inputValue(), date(-6));
+    assert.equal(await page.getByLabel('終了日').inputValue(), date(0));
+    await page.getByRole('button',{name:'昨日までの7日',exact:true}).click();
+    await page.getByRole('button',{name:'分析を更新',exact:true}).click();
     await page.getByText('8 件',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('開始日').inputValue(), date(-7));
     assert.equal(await page.getByLabel('終了日').inputValue(), date(-1));
