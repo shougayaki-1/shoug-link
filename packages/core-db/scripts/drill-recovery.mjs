@@ -16,6 +16,16 @@ const synthetic = {
       SELECT n,'https://destination.test/'||n,'合成リンク '||n,'active',302,0,'discard',1,1,1 FROM fixture;
     INSERT INTO public_urls SELECT 'url-'||id,id,'domain',printf('s%05d',id),1,1,1,NULL FROM links;
     INSERT INTO public_urls VALUES('alias','1','domain','retired',0,0,1,2);
+    UPDATE links SET status='paused' WHERE id='4';
+    UPDATE links SET status='deleted',deleted_at=2,deleted_from_status='paused' WHERE id='5';
+    UPDATE public_urls SET enabled=0,deleted_at=2 WHERE link_id='5';
+    INSERT INTO principals VALUES('owner','owner',NULL,NULL,'Synthetic Owner',1,1,NULL);
+    UPDATE links SET title='After edit',revision=2,updated_at=2 WHERE id='6';
+    INSERT INTO link_versions VALUES
+      ('v1','6',1,'{"title":"Before edit"}',1,'create','created','owner',NULL,1),
+      ('v2','6',2,'{"title":"After edit"}',1,'edit','renamed','owner',NULL,2);
+    INSERT INTO audit_logs VALUES('audit','owner','link.update','6','success','request',2);
+    INSERT INTO idempotency_keys VALUES('owner','link.update','retry-once','fixture','{"revision":2}',86400002);
     INSERT INTO link_usage_limits VALUES('1',1,1,1,2), ('2',5,3,0,2);
     UPDATE links SET retained_usage_count=8 WHERE id='3';
     INSERT INTO outbox_events(rowid,id,event_type,resource_id,payload_json,created_at)
@@ -116,6 +126,18 @@ function checkReservationsAndGrants(dir) {
   const db = new DatabaseSync(restored);
   try {
     assert.equal(db.prepare('SELECT count(*) AS total FROM links').get().total, 10000);
+    // Read the renamed title and its earlier version from the restored copy;
+    // both the owner audit and the matching retry receipt must still exist.
+    const state = db.prepare(`SELECT l.title,v.snapshot_json AS previous_title,k.response_json AS receipt
+      FROM links l JOIN link_versions v ON v.link_id=l.id AND v.version=1
+      JOIN audit_logs a ON a.resource_id=l.id AND a.action='link.update'
+      JOIN idempotency_keys k ON k.principal_id=a.actor_id AND k.operation=a.action AND k.key='retry-once'
+      WHERE l.id='6' AND l.revision=2`).get();
+    assert.equal(state?.title, 'After edit');
+    assert.equal(JSON.parse(state.previous_title).title, 'Before edit');
+    assert.equal(JSON.parse(state.receipt).revision, 2);
+    assert.throws(() => db.exec("INSERT INTO public_urls VALUES('reuse','2','domain','s00005',0,1,3,NULL)"),
+      /UNIQUE constraint failed: public_urls.domain_id, public_urls.normalized_slug/);
     assert.throws(() => db.exec("INSERT INTO public_urls VALUES('extra','2','domain','retired',0,1,3,NULL)"),
       /UNIQUE constraint failed: public_urls.domain_id, public_urls.normalized_slug/);
     assert.equal(db.prepare(`UPDATE link_usage_limits SET used_count=used_count+1

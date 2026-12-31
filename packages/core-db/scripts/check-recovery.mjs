@@ -107,11 +107,13 @@ export function compareSnapshots(stream, sourcePath, restoredPath) {
         }
       }
     }
-    // Matching copies can share the same omission. The partial unique index
-    // ensures at most one primary, but even a deleted link must still have one.
+    // Both files may contain the same invalid reservation. The schema already
+    // enforces at most one primary; require the same primary state as the
+    // delete/restore writer (pausing a link does not disable its URL row).
     const invalidPrimaries = stream === 'core' && !changed.length
       ? snapshots[1].prepare(`SELECT count(*) AS affected FROM links l
-          WHERE (SELECT count(*) FROM public_urls p WHERE p.link_id=l.id AND p.is_primary=1) <> 1`).get().affected
+          WHERE NOT EXISTS (SELECT 1 FROM public_urls p WHERE p.link_id=l.id AND p.is_primary=1
+            AND p.enabled=(l.status<>'deleted') AND p.deleted_at IS l.deleted_at)`).get().affected
       : 0;
     if (!stable()) return 'snapshot changed during comparison';
     if (changed.length) return 'mismatch in ' + changed.join(', ');

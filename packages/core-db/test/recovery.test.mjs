@@ -146,6 +146,19 @@ test('matching Core copies must each retain one primary per link, including dele
     source.exec(tombstone);
     edit(tombstone);
     run();
+
+    // Identical files with schema-valid rows can still disagree with the
+    // product's delete/restore contract. Neither file may authorize reopening.
+    const inconsistent = `UPDATE public_urls SET enabled=0 WHERE id='b';
+      UPDATE public_urls SET deleted_at=3 WHERE id='c'`;
+    source.exec(inconsistent);
+    edit(inconsistent);
+    run('invalid primary URL reservations (affected links=2)');
+
+    const enabledTombstone = "UPDATE public_urls SET enabled=1,deleted_at=NULL WHERE id='c'";
+    source.exec(enabledTombstone);
+    edit(enabledTombstone);
+    run('invalid primary URL reservations (affected links=2)');
   } finally { source.close(); }
 });
 
