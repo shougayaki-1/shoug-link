@@ -45,6 +45,7 @@ test('WebKit signed management: browser-generated Origin, CSRF, and exactly-once
   const pem=execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
     '-subj','/CN=admin.test','-keyout','-','-out','-'],{stdio:['ignore','pipe','ignore']});
   const observed=[];
+  let receiptMode;
   const server=createHttps({key:pem,cert:pem},async(req,res)=>{
     try {
       if(req.headers.host!=='admin.test') {res.writeHead(421).end();return;}
@@ -60,7 +61,20 @@ test('WebKit signed management: browser-generated Origin, CSRF, and exactly-once
         observed.push({method:req.method,path:req.url.split('?')[0],status:response.status,
           origin:req.headers.origin??null,referer:req.headers.referer??null,site:req.headers['sec-fetch-site']??null});
       }
-      res.writeHead(response.status,Object.fromEntries(response.headers));
+      const outgoing=Object.fromEntries(response.headers);
+      if(req.method==='PATCH' && response.status===200 && receiptMode) {
+        const mode=receiptMode;receiptMode=undefined;
+        assert.equal(outgoing['cache-control'],'no-store, no-transform');
+        if(mode==='lost') { res.writeHead(503).end(); return; }
+        if(mode==='weak') outgoing.etag='W/'+outgoing.etag;
+        if(mode==='missing') delete outgoing.etag;
+        if(mode==='wrong') {
+          const payload=await response.json();
+          res.writeHead(200,outgoing).end(JSON.stringify({...payload,title:'別の編集結果'}));
+          return;
+        }
+      }
+      res.writeHead(response.status,outgoing);
       res.end(Buffer.from(await response.arrayBuffer()));
     } catch {res.writeHead(500).end();}
   });
@@ -187,6 +201,43 @@ test('WebKit signed management: browser-generated Origin, CSRF, and exactly-once
     assert.equal(r.site,'same-origin');
   }
   assert.ok(observed.filter(r=>r.path==='/internal/api/csrf').every(r=>r.referer===null));
+  // Real signed writes still commit once even if a transport strips or
+  // weakens the ETag or loses the response. The UI confirms using a fresh
+  // regular list read, not a second mutation or a fabricated write token.
+  await page.goto(web.origin);
+  await row.waitFor();
+  const originalSlug = db.prepare('SELECT normalized_slug FROM public_urls').get().normalized_slug;
+  for(const mode of ['weak','missing','lost']) {
+    const previous=effects(), offset=observed.length;
+    await rowCommand(page,row,'編集');
+    const name='通信確認 '+mode;
+    await editor.getByRole('textbox',{name:'名前'}).fill(name);
+    receiptMode=mode;
+    await editor.getByRole('button',{name:'保存',exact:true}).click();
+    await row.getByText(name,{exact:true}).waitFor();
+    await page.getByText('保存済みの変更を確認しました。',{exact:true}).waitFor();
+    const actual=observed.slice(offset);
+    assert.equal(actual.filter(r=>r.method==='PATCH').length,1);
+    assert.equal(actual.filter(r=>r.method==='GET'&&r.path==='/internal/api/links').length,2);
+    assert.deepEqual(effects(),previous.map((n,index)=>index<2?n:n+1));
+    assert.equal(db.prepare('SELECT normalized_slug FROM public_urls').get().normalized_slug,originalSlug);
+    assert.equal(db.prepare('SELECT title FROM links').get().title,name);
+  }
+  // A complete but contradictory receipt is not a missing receipt.
+  // Even when a server-side write occurred, do not mask the mismatch.
+  await rowCommand(page,row,'編集');
+  await editor.getByRole('textbox',{name:'名前'}).fill('不一致の応答');
+  receiptMode='wrong';
+  const offset=observed.length;
+  await editor.getByRole('button',{name:'保存',exact:true}).click();
+  await editor.getByText(/変更結果を確認できません/).waitFor();
+  const actual=observed.slice(offset);
+  assert.equal(actual.filter(r=>r.method==='PATCH').length,1);
+  assert.equal(actual.filter(r=>r.method==='GET'&&r.path==='/internal/api/links').length,0);
+  assert.equal(db.prepare('SELECT title FROM links').get().title,'不一致の応答');
+  assert.equal(await editor.getByRole('textbox',{name:'名前'}).isEditable(),false);
+  await editor.getByRole('button',{name:'一覧を再取得'}).click();
+  await row.getByText('不一致の応答',{exact:true}).waitFor();
   assert.deepEqual(forbiddenFetches,[]);
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(blockedProxy,[]);
