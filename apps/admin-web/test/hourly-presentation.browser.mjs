@@ -50,7 +50,12 @@ for(const width of [1280,320]) test('hourly quality, missing counts and page cha
   page.setDefaultTimeout(6500);
   await page.clock.setFixedTime(new Date('2026-12-29T12:00:00+09:00'));
   await page.goto(origin+'/analytics?from='+date+'&through=2026-12-28&hourly=true&dimension=country');
+  const disclosure=page.locator('details[data-analytics-disclosure="hourly"]');
+  await disclosure.waitFor();
+  assert.equal(await disclosure.getAttribute('open'),null);
   const section=page.getByRole('region',{name:'時間帯別の転送数（JST）'});
+  assert.equal(await section.count(),0);
+  await disclosure.locator('summary').click();
   const matrix=section.getByRole('table',{name:'日付と時間ごとの推定転送数'});
   await matrix.waitFor();
   if(width===320)await page.locator('html').evaluate(el=>el.style.fontSize='125%');
