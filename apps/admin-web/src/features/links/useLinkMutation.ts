@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { link, type UpdateLink } from '@shoug-link/admin-contract/links';
 import type { ListItem } from './list/model.ts';
-import { rulesRestricted, webMutation } from './quick-create/internal.ts';
+import { fitsMutationBody, MutationNotSentError, rulesRestricted, webMutation } from './quick-create/internal.ts';
 import { readLinkReceipt } from './link-receipt.ts';
 import type { RestoreCommand } from './history/restore.ts';
 import { parseShortUrl } from './quick-create/model.ts';
@@ -11,6 +11,9 @@ export type Command = { kind: 'delete' | 'restore' } | { kind: 'duplicate' } | R
 type Change = Command | { kind: 'edit'; patch: UpdateLink };
 type Receipt = { updated: ListItem } | { duplicate: string };
 type Failure = { message: string; stale?: boolean; conflict?: boolean; uncertain?: boolean };
+
+const unknown = { message: '変更結果を確認できません。同じ内容で再試行するか、一覧を再取得してください。', uncertain: true };
+const sizeError = '変更内容が16 KiBを超えています。名前、説明、リンク先URLなどを短くするか、変更を分けて保存してください。';
 
 export function useLinkMutation() {
   const [failure, setFailure] = useState<Failure>();
@@ -29,6 +32,21 @@ export function useLinkMutation() {
       setFailure({ message: '再試行できる時間を過ぎました。一覧を再取得して変更結果を確認してください。', stale: true });
       return;
     }
+    // A rejection describes this attempt only. Never unlock or replace the
+    // idempotency key while an earlier request might already have committed.
+    const previouslyUncertain = pending.current !== null;
+    const reject = (message: string) => {
+      if (previouslyUncertain) setFailure(unknown);
+      else {
+        pending.current = null;
+        setFailure({ message });
+      }
+    };
+    const notSent = () => reject('通信を確認できず、変更を送信していません。入力内容を残したまま再試行できます。');
+    if (change.kind === 'edit' && !fitsMutationBody(change.patch)) {
+      reject(sizeError);
+      return;
+    }
     sending.current = true;
     setBusy(true);
     setFailure(undefined);
@@ -40,22 +58,30 @@ export function useLinkMutation() {
       const patch = op === 'edit' ? change.patch : undefined;
       const { sent, response } = await webMutation('/internal/api/links/' + item.id + suffix,
         op === 'edit' ? 'PATCH' : op === 'delete' ? 'DELETE' : 'POST', pending.current.key, patch, item.etag);
-      if (!sent || response.status === 401 || response.status === 403) {
+      if (response.status === 401 || response.status === 403) {
         setFailure({ message: 'ログイン状態と操作権限を確認し、一覧を再取得してください。', stale: true });
         return;
       }
+      if (!sent) {
+        notSent();
+        return;
+      }
+      if (op === 'edit' && response.status === 413 &&
+          response.headers.get('content-type')?.split(';')[0]?.trim() === 'application/problem+json' &&
+          (await response.json().catch(() => null))?.code === 'body_too_large') {
+        reject(sizeError);
+        return;
+      }
       if (op === 'version' && await rulesRestricted(response)) {
-        pending.current = null;
-        setFailure({ message: '利用上限またはパスワード保護があるため、転送条件を含む履歴は復元できません。現在の設定は変わっていません。' });
+        reject('利用上限またはパスワード保護があるため、転送条件を含む履歴は復元できません。現在の設定は変わっていません。');
         return;
       }
       if (op === 'duplicate' && response.status === 409) {
         const { code } = await response.json();
         if (code === 'usage_limit_restricted' || code === 'password_restricted') {
-          pending.current = null;
-          setFailure({ message: code === 'password_restricted'
+          reject(code === 'password_restricted'
             ? 'パスワード保護中のリンクは複製できません。新しいリンクを作成してください。'
-            : '利用上限があるリンクは複製できません。新しいリンクを作成してください。' });
+            : '利用上限があるリンクは複製できません。新しいリンクを作成してください。');
           return;
         }
       }
@@ -67,8 +93,7 @@ export function useLinkMutation() {
         return;
       }
       if (response.status === 422) {
-        pending.current = null;
-        setFailure({ message: '指定した設定を適用できません。転送先、ドメイン、分類を確認してください。' });
+        reject('指定した設定を適用できません。転送先、ドメイン、分類を確認してください。');
         return;
       }
       if (change.kind === 'duplicate') {
@@ -88,8 +113,9 @@ export function useLinkMutation() {
       const updated = await readLinkReceipt(item, response, change);
       pending.current = null;
       return { updated };
-    } catch {
-      setFailure({ message: '変更結果を確認できません。同じ内容で再試行するか、一覧を再取得してください。', uncertain: true });
+    } catch (error) {
+      if (error instanceof MutationNotSentError) notSent();
+      else setFailure(unknown);
     } finally {
       sending.current = false;
       setBusy(false);
