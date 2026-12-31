@@ -135,6 +135,43 @@ async function workspace(t, width = 390, height = 844, colorScheme = 'light') {
   return { page, items, reads, writes, holdNextPatch, holdNextRead };
 }
 
+test('options issue directly from empty URL, retain draft on uncertain receipt and reuse the exact key', async t => {
+  const { page } = await workspace(t, 390, 844, 'dark');
+  const create = page.getByRole('region', { name:'リンクを短縮' });
+  const options = page.getByRole('dialog', { name:'作成オプション' });
+  const attempts = [];
+  const item = fixture(91), destinationUrl = 'https://example.test/direct', slug = 'direct';
+  await page.route('**/internal/api/links', route => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.fallback();
+    attempts.push({ key:req.headers()['idempotency-key'], body:req.postDataJSON() });
+    if (attempts.length === 1) return route.fulfill({ status:503 });
+    return route.fulfill({ status:201, headers:{ etag:item.etag }, json:{ id:item.id, revision:1,
+      slug, shortUrl:'https://s.example.test/'+slug, destinationUrl, status:'active', createdAt:item.createdAt } });
+  });
+  await button(create,'作成オプション').tap();
+  const url = options.getByLabel('リンク先URL', {exact:true});
+  assert.ok(await button(options,'発行').isDisabled());
+  await url.fill('javascript:alert(1)');
+  assert.ok(await button(options,'発行').isDisabled());
+  await url.fill(destinationUrl);
+  await options.getByLabel('名前',{exact:true}).fill('直接発行');
+  await options.getByLabel('短縮名',{exact:true}).fill('DIRECT');
+  assert.ok(await noOverflow(options));
+  await button(options,'発行').tap();
+  await create.getByText(/結果を確認できません/).waitFor();
+  assert.equal(attempts.length,1);
+  assert.equal(await create.getByLabel('リンク先URL',{exact:true}).inputValue(),destinationUrl);
+  assert.equal(await button(create,'URLをコピー').count(),0);
+  await button(create,'同じ操作を再試行').tap();
+  await button(create,'URLをコピー').waitFor();
+  assert.equal(await create.getByLabel('短縮URL',{exact:true}).inputValue(),'https://s.example.test/direct');
+  assert.equal(attempts.length,2);
+  assert.ok(attempts[0].key);
+  assert.deepEqual(attempts[1],attempts[0]);
+  assert.deepEqual(attempts[0].body,{destinationUrl,title:'直接発行',slug});
+});
+
 test('touch copy uses the short URL, rejection selects it, the sheet restores focus, and the last row clears navigation', async t => {
   const { page, items } = await workspace(t, 320, 640, 'dark');
   const first = rows(page).first();
@@ -473,8 +510,7 @@ for (const width of [320,1280]) test('an uncertain creation can now match the be
   await create.getByLabel('リンク先URL',{exact:true}).fill(target.destinationUrl);
   await button(create,'作成オプション').click();
   await sheet(page).getByLabel('短縮名',{exact:true}).fill(target.slug);
-  await button(sheet(page),'適用').click();
-  await button(create,'短縮する').click();
+  await button(sheet(page),'発行').click();
   await create.getByText(/結果を確認できません/).waitFor();
   await page.locator('.sl-results[aria-busy=false]').waitFor();
   assert.equal(write.slug,target.slug);
@@ -515,8 +551,7 @@ for (const width of [320, 1280]) test('resume one of two uncertain creations wit
     await button(create, '作成オプション').click();
     await sheet(page).getByLabel('名前', { exact:true }).fill(title);
     await sheet(page).getByLabel('短縮名', { exact:true }).fill(slug);
-    await button(sheet(page), '適用').click();
-    await button(create, '短縮する').click();
+    await button(sheet(page), '発行').click();
     await create.getByText(/結果を確認できません/).waitFor();
   }
   assert.ok(calls[0].key && calls[1].key && calls[0].key !== calls[1].key);
@@ -587,8 +622,7 @@ test('a long submitted name is available with the right short URL without obscur
   await input.fill('https://example.test/same');
   await button(create,'作成オプション').click();
   await sheet(page).getByLabel('名前',{exact:true}).fill(title);
-  await button(sheet(page),'適用').click();
-  await button(create,'短縮する').click();
+  await button(sheet(page),'発行').click();
   const summary=create.locator('summary').filter({hasText:'送信した名前'});
   await summary.waitFor();
   assert.match(await summary.innerText(),/予約・第２回/);
@@ -983,10 +1017,9 @@ test('in a filtered view the create receipt, clipboard and decoded QR agree, inc
   await sheet(page).getByLabel('名前', { exact: true }).fill('週報');
   const slug = sheet(page).getByLabel('短縮名', { exact: true });
   await slug.fill('invalid/slug');
-  assert.ok(await button(sheet(page), '適用').isDisabled());
+  assert.ok(await button(sheet(page), '発行').isDisabled());
   await slug.fill('Weekly');
-  await button(sheet(page), '適用').tap();
-  await button(create, '短縮する').tap();
+  await button(sheet(page), '発行').tap();
   await create.getByText(/結果を確認できませんでした/).waitFor();
   assert.equal(await button(create, 'URLをコピー').count(), 0);
   assert.equal(await open.count(), 0);

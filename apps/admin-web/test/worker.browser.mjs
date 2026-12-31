@@ -734,8 +734,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     const options = page.getByRole('dialog', { name: '作成オプション' });
     await options.getByLabel('名前', { exact: true }).fill('年次資料');
     await options.getByLabel('短縮名', { exact: true }).fill('Annual_Report');
-    await button(options, '適用').click();
-    await page.getByRole('button',{name:'短縮する',exact:true}).click();
+    await button(options, '発行').click();
     await page.getByText('短縮URLを作成しました').waitFor();
     assert.equal(await page.getByLabel('短縮URL', { exact: true }).inputValue(), 'https://short.test/annual_report');
     assert.equal(db.prepare('SELECT title FROM links WHERE destination_url=?').get('https://single.test/ok').title, '年次資料');

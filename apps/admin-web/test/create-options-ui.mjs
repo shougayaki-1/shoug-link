@@ -6,7 +6,7 @@ function controls(page) {
   const create = page.getByRole('region', { name: 'リンクを短縮' });
   const options = page.getByRole('dialog', { name: '作成オプション' });
   return { create, options, open: () => button(create, '作成オプション').click(),
-    apply: () => button(options, '適用').click(), submit: () => button(create, '短縮する').click(),
+    apply: () => button(options, '下書きに戻る').click(), submit: () => button(create, '短縮する').click(),
     retry: () => button(create, '同じ操作を再試行').click() };
 }
 
@@ -188,7 +188,7 @@ export function createOptionTests(workspace, fixture) {
     assert.deepEqual(domains, []);
     await options.getByText('短縮ドメイン', { exact: true }).tap();
     await options.getByText(/短縮ドメインを取得できません/).waitFor();
-    assert.ok(await button(options, '適用').isEnabled());
+    assert.ok(await button(options, '下書きに戻る').isEnabled());
     await button(options, '再取得').tap();
     await options.getByRole('combobox', { name: '使用するドメイン' }).selectOption(other.id);
     await options.getByText(short, { exact: true }).waitFor();
@@ -204,9 +204,9 @@ export function createOptionTests(workspace, fixture) {
     missing = true;
     await open();
     await options.getByText(/利用を確認できません/).waitFor();
-    assert.ok(await button(options, '適用').isDisabled());
+    assert.ok(await button(options, '下書きに戻る').isDisabled());
     await button(options, '既定に戻す').tap();
-    assert.ok(await button(options, '適用').isEnabled());
+    assert.ok(await button(options, '下書きに戻る').isEnabled());
     await button(options, '閉じる').tap();
     await retry();
     await unknown.waitFor();
@@ -257,7 +257,7 @@ export function createOptionTests(workspace, fixture) {
     assert.deepEqual(loads, []);
     await section.tap();
     await options.getByText(/分類を取得できません/).waitFor();
-    assert.ok(await button(options, '適用').isEnabled());
+    assert.ok(await button(options, '下書きに戻る').isEnabled());
     await button(options, '再試行').tap();
     await options.getByRole('combobox', { name: 'フォルダ' }).selectOption(folderId);
     for (const tag of tags.toReversed()) await options.getByRole('checkbox', { name: tag.name }).check();
@@ -270,9 +270,9 @@ export function createOptionTests(workspace, fixture) {
     missing = true;
     await open();
     await options.getByText(/現在の分類を確認できません/).waitFor();
-    assert.ok(await button(options, '適用').isDisabled());
+    assert.ok(await button(options, '下書きに戻る').isDisabled());
     await button(options, '分類を解除').tap();
-    assert.ok(await button(options, '適用').isEnabled());
+    assert.ok(await button(options, '下書きに戻る').isEnabled());
     await button(options, '閉じる').tap();
     await retry();
     await button(create, 'URLをコピー').waitFor();
@@ -321,7 +321,7 @@ export function createOptionTests(workspace, fixture) {
     await create.getByLabel('リンク先URL').fill(destinationUrl);
     await open();
     await description.fill('あ'.repeat(4097));
-    assert.ok(await button(options, '適用').isDisabled());
+    assert.ok(await button(options, '下書きに戻る').isDisabled());
     await description.fill(note);
     await options.getByLabel('名前', { exact: true }).fill(title);
     await apply();

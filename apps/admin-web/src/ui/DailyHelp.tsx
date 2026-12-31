@@ -13,7 +13,7 @@ export function DailyHelp({listing,creation,importing,management}: {
     {management && <p>上部の「リンク管理」からリンクの一覧に戻れます。</p>}
     {!listing && !creation && !management && <p>この画面では短縮や検索を利用できません。</p>}
     {creation && <Topic title="短縮URLを作る">
-      <p>「リンク先URL」に貼り付けて「短縮する」。名前や短縮名を指定する場合は「作成オプション」を開きます。</p>
+      <p>「リンク先URL」に貼り付けて「短縮する」。名前や短縮名を指定する場合は「作成オプション」で入力し、そのまま「発行」を選びます。</p>
       <p>発行されたURLを確認し、「URLをコピー」でコピーできます。</p>
     </Topic>}
     {listing && <Topic title="短縮URLを探す">

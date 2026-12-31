@@ -479,7 +479,7 @@ export function classificationTests(workspace, fixture) {
     await button(create,'作成オプション').tap();
     await options.getByText('フォルダ・タグ', {exact:true}).tap();
     await folder(options).selectOption(source.id);
-    await button(options,'適用').tap();
+    await button(options,'下書きに戻る').tap();
     await button(create,'短縮する').tap();
     await create.getByText(/結果を確認できませんでした/).waitFor();
     await url.fill('https://example.test/another');
@@ -493,7 +493,7 @@ export function classificationTests(workspace, fixture) {
     assert.ok(await button(create,'短縮する').isDisabled());
     await button(create,'作成オプション').tap();
     assert.equal(await folder(options).locator('option:checked').textContent(), '見直し中');
-    await button(options,'適用').tap();
+    await button(options,'下書きに戻る').tap();
     await create.getByText('見直し中').waitFor();
     assert.ok(await button(create,'短縮する').isEnabled());
     await url.fill('https://example.test/first');

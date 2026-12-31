@@ -1,7 +1,7 @@
 import { markCreateReview } from './review.ts';
 import { PasswordField, takePassword } from '../password/PasswordField.tsx';
 import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from 'react';
-import { defaults, CreateOptions, sameClassification, type UnavailableSetting } from './CreateOptions.tsx';
+import { defaults, CreateOptions, sameClassification, type Options, type UnavailableSetting } from './CreateOptions.tsx';
 import { ClassificationRevision, useClassificationChoices } from '../list/useClassificationChoices.ts';
 import { ResumeCreation, type CreationDraft } from './ResumeCreation.tsx';
 import { CreatedDetailButton } from './CreatedDetailButton.tsx';
@@ -106,6 +106,17 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
     || (checkSelection && !sameClassification(catalog.choices, options));
 
   const form = useRef<HTMLFormElement>(null);
+  const issueAfterOptions = useRef<CreationDraft | undefined>(undefined);
+  useEffect(() => {
+    const draft = issueAfterOptions.current;
+    if (!draft || configuring) return;
+    // Consume the explicit user action once, after React commits the exact
+    // modal input. The ordinary submit guard and retry map remain authoritative.
+    issueAfterOptions.current = undefined;
+    if (draft.value === value && draftKey(draft) === createIntentKey(parseDestination(value), options, options.protect)) {
+      form.current?.requestSubmit();
+    }
+  }, [configuring, value, options]);
   const focusCopy = useRef(false);
   const focusDraft = useRef<'plain' | 'after-dialog' | undefined>(undefined);
   // The simple clear action must restore focus before the next user event;
@@ -259,6 +270,22 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
     onUnconfirmed();
   }
 
+  function commitOptions(next: Options, nextDestination: string, issue: boolean) {
+    if (submitting.current || copying.current || issueAfterOptions.current) return;
+    if (issue) issueAfterOptions.current = { value: nextDestination, options: next };
+    setUnavailable(undefined);
+    setConfiguring(false);
+    setOptions(next);
+    setValue(nextDestination);
+    setFieldError('');
+    if (issue || nextDestination !== value || JSON.stringify(next) !== JSON.stringify(options)) {
+      if (state.kind === 'success') publication?.track();
+      setInvalidPassword(false);
+      clearCopy();
+      setState({ kind: 'idle' });
+    }
+  }
+
   const busy = state.kind === 'submitting';
   const address = domain && domain.hostname + (slug ? '/' + slug : '');
   const summary = [title, !domain && slug && '/' + slug, description && '説明あり', folderName, tagIds?.length && 'タグ' + tagIds.length + '件',
@@ -328,16 +355,9 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
       {resuming && <ResumeCreation choices={choices} unsent={unsent} clearsPassword={protect}
         close={() => setResuming(false)} restore={restore} />}
     </>}
-    {configuring && <CreateOptions value={options} canRead={canRead} close={dismissOptions} apply={next => {
-      setUnavailable(undefined);
-      setConfiguring(false);
-      setOptions(next);
-      if (JSON.stringify(next) !== JSON.stringify(options)) {
-        if (state.kind === 'success') publication?.track();
-        setInvalidPassword(false);
-        setState({ kind: 'idle' });
-      }
-    }} />}
+    {configuring && <CreateOptions value={options} destination={value} online={online} canRead={canRead} close={dismissOptions}
+      apply={(next, nextDestination) => commitOptions(next, nextDestination, false)}
+      issue={(next, nextDestination) => commitOptions(next, nextDestination, true)} />}
     {state.kind === 'success' && <div className="sl-created">
       <div className="sl-created-heading">
         <div role="status">{deleted ? '作成したリンクはごみ箱にあります。' :

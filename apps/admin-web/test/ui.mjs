@@ -47,7 +47,7 @@ export async function creationOptions(page, password = false) {
   const options = page.getByRole('dialog', { name: '作成オプション' });
   if (password) await options.getByRole('checkbox', { name: 'パスワードで保護して作成' }).check();
   await options.getByRole('checkbox', { name: /1回限定で作成/ }).check();
-  await button(options, '適用').click();
+  await button(options, '下書きに戻る').click();
 }
 
 export async function toggleFavorite(page, row) {
