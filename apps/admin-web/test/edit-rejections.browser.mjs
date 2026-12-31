@@ -46,13 +46,18 @@ test('edit preserves its draft on definite rejection and its key after an ambigu
       WEB_API_ENABLED:'true',WEB_ACCESS_AUDIENCE:web.audience,
       WEB_CSRF_SECRET:Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('')};
     const requests=[],patchKeys=[];
-    let csrfFailure,patchFailure;
+    let csrfFailure,patchFailure,readUnavailable=false;
     const server=createHttps({key:pem,cert:pem},async(req,res)=>{
       try {
         if(req.headers.host!=='admin.test') {res.writeHead(421).end();return;}
         const chunks=[];
         for await(const chunk of req) chunks.push(chunk);
         if(req.url.startsWith('/internal/api/')) requests.push([req.method,req.url]);
+        if(req.method==='GET' && req.url.startsWith('/internal/api/links') && readUnavailable) {
+          // No authoritative read can settle an ambiguous receipt in this
+          // scenario, even if a newer client attempts reconciliation.
+          res.writeHead(503,{'Content-Type':'application/problem+json'}).end('{}');return;
+        }
         if(req.method==='GET' && req.url==='/internal/api/csrf' && csrfFailure) {
           if(csrfFailure==='invalid') {res.writeHead(200,{'Content-Type':'application/json'}).end('{"token":"invalid"}');return;}
           res.writeHead(csrfFailure,{'Content-Type':'application/problem+json'}).end('{}');return;
@@ -167,7 +172,8 @@ test('edit preserves its draft on definite rejection and its key after an ambigu
 
     // Neither a later pre-send failure nor an explicit rejection settles
     // an earlier unknown result. Keep the same key and the locked payload.
-    patchFailure='lost';await title.fill('結果不明');await button(editor,'保存').click();
+    readUnavailable=true;patchFailure='lost';
+    await title.fill('結果不明');await button(editor,'保存').click();
     const retry=button(editor,'同じ内容で再試行');
     await retry.waitFor();
     const key=patchKeys.at(-1);
@@ -180,7 +186,7 @@ test('edit preserves its draft on definite rejection and its key after an ambigu
     await retry.click();await retry.waitFor();
     assert.equal(patchKeys.at(-1),key);assert.equal(await title.isEditable(),false);
     assert.equal(saved().revision,revision);
-    patchFailure=undefined;await retry.click();
+    readUnavailable=false;patchFailure=undefined;await retry.click();
     await editor.waitFor({state:'detached'});await row.getByText('結果不明',{exact:true}).waitFor();
     assert.equal(patchKeys.at(-1),key);assert.equal(saved().revision,revision);
     assert.equal(saved().title,'結果不明');
