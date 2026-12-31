@@ -1,6 +1,7 @@
 import { DAY, HOUR, dayLabel, dayStart, dimensions, validId, type Dimension, type Coverage } from './aggregate.js';
 import { batch, type AnalyticsD1 } from './storage.js';
 
+export { incrementRedirect } from './direct.js';
 export { replaceAnalyticsDay, type AnalyticsD1 } from './storage.js';
 export { dimensions, type Dimension, type Coverage, type DaySnapshot, type RedirectSample } from './aggregate.js';
 
@@ -16,7 +17,7 @@ export interface AnalyticsQuery {
 
 type Counts = {clicks:number|null; botClicks:number|null};
 type Quality = {status:Coverage|'unrecorded'; sampled:boolean|null};
-type Daily = Counts & Quality & {date:string; uniqueEstimate:null};
+type Daily = Counts & Quality & {date:string; uniqueEstimate:null; directCapReached?:true};
 type Hourly = Counts & Quality & {hour:string};
 type DailyRecord = Counts & {date:string; status:Coverage; sampled:number|null};
 type Value = {value:string; clicks:number};
@@ -58,17 +59,24 @@ export async function readAnalytics(db:AnalyticsD1, query:AnalyticsQuery) {
       WHERE date BETWEEN ? AND ? AND dimension=?${filter}
       GROUP BY value ORDER BY clicks DESC,value LIMIT 201`).bind(from,through,dimension,...ids));
   }
+  statements.push(db.prepare(`SELECT utc_day,capped_hour FROM analytics_direct_budget
+    WHERE utc_day BETWEEN ? AND ? AND capped_hour IS NOT NULL`).bind(Math.floor(start/DAY),Math.floor((end-1)/DAY)));
   const result=await batch(db,statements);
   if (result.some(r=>!Array.isArray(r.results))) throw new Error('analytics-storage-unavailable');
   const days=new Map((result[0]!.results as DailyRecord[]).map(row=>[row.date,row]));
   const hours=new Map(hourly ? (result[1]!.results as (Counts & {hour:number})[]).map(row=>[row.hour,row]) : []);
+  const caps=new Map((result.at(-1)!.results as {utc_day:number;capped_hour:number}[]).map(r=>[r.utc_day,r.capped_hour]));
   const daily:Daily[]=[];
   const byHour:Hourly[]=[];
   for(let ms=start;ms<end;ms+=DAY) {
     const date=dayLabel(ms);
     const row=days.get(date);
     const quality:Quality={status:row?.status ?? 'unrecorded',sampled:row?.sampled==null?null:row.sampled===1};
-    daily.push({date,...quality,...counts(quality,row),uniqueEstimate:null});
+    // A JST day overlaps exactly two UTC quota days; only flag it when it
+    // overlaps the interval from the exhausted hour to the actual UTC reset.
+    const utcDay=Math.floor(ms/DAY);
+    const capped=[utcDay,utcDay+1].some(day=>caps.has(day) && caps.get(day)! < ms+DAY);
+    daily.push({date,...quality,...counts(quality,row),uniqueEstimate:null,...(capped && {directCapReached:true as const})});
     if (hourly) {
       for(let at=ms;at<ms+DAY;at+=HOUR) {
         byHour.push({hour:new Date(at).toISOString(),...quality,...counts(quality,hours.get(at))});
@@ -76,7 +84,7 @@ export async function readAnalytics(db:AnalyticsD1, query:AnalyticsQuery) {
     }
   }
   const limit=dimension==='link' ? 50 : 200;
-  const ranked=dimension ? result.at(-1)!.results as Value[] : [];
+  const ranked=dimension ? result.at(-2)!.results as Value[] : [];
   return {
     timeZone:'Asia/Tokyo' as const,
     daily,

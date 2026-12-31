@@ -16,7 +16,7 @@ const quality = {
   status:z.enum(['complete','partial','missing','unrecorded']),
   sampled:z.boolean().nullable(),
 };
-const daily = z.strictObject({date:z.iso.date(), ...quality});
+const daily = z.strictObject({date:z.iso.date(), ...quality, directCapReached:z.literal(true).optional()});
 const hourly = z.strictObject({hour:z.iso.datetime(), ...fields, ...quality});
 const link = z.strictObject({id:linkId, slug:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)});
 export const analyticsQuality = z.strictObject({

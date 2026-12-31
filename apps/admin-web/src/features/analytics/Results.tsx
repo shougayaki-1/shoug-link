@@ -48,6 +48,7 @@ function Summary({data,previous=false}:{data:AnalyticsReport;previous?:boolean})
       {unknown>0 && <div><dt>サンプリング判定不明</dt><dd>{unknown}日</dd></div>}
       <div><dt>一部のみ・欠測・未集計</dt><dd>{incomplete}日</dd></div>
     </dl>
+    {daily.some(day=>day.directCapReached) && <p role="status">転送の計測上限に達した時間帯があります。上限後の分は未計測のため、実際の転送数は確定できません。</p>}
     {incomplete > 0 && <p>0件を含め、記録できた範囲の値です。未集計や欠測の日は合計に含めていません。</p>}
     {daily.some(day=>day.status==='complete' && day.clicks===null) &&
       <p>集計済みでも転送数の観測値がない日があります。0件とは限りません。</p>}

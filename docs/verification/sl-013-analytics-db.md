@@ -1,5 +1,7 @@
 # SL-013 解析用 D1 の期間集計
 
+小規模環境では以下のスナップショット経路ではなく、[匿名カウンター直結の運用](../operations/personal-analytics.md)を使う。混在させない。
+
 [転送イベント v1](sl-013-redirect-events.md)を日ごとに再集計する。Core と別の D1 に対して `packages/analytics-db/migrations/0001_rollups.sql` を使う。ひとつの環境・データセットにつき専用の DB が前提。実 D1 や Analytics Engine には接続していない。
 
 ## 書き込み契約

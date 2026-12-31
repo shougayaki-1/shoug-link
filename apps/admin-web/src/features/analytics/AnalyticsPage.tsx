@@ -27,6 +27,7 @@ function PeriodForm({current,apply}:{current:Filters;apply:(filters:Filters)=>vo
   }}>
     <Typography component="h2" variant="h6">分析期間と内訳</Typography>
     <Box sx={{display:'flex',alignItems:'center',gap:0.5,my:1,flexWrap:'wrap'}}>
+      <Button type="button" onClick={()=>edit({from:japanDate(),through:japanDate()})}>今日</Button>
       <Typography variant="body2" color="text.secondary">昨日まで</Typography>
       {[7,30,90,365].map(n=><Button key={n} type="button" aria-label={'昨日までの'+n+'日'} sx={{px:0.5,minWidth:46,minHeight:44}}
         onClick={()=>edit({from:japanDate(-n),through:japanDate(-1),hourly:n<90 && draft.hourly})}>
@@ -162,7 +163,7 @@ export default function AnalyticsPage() {
   return <Container component="main" maxWidth="lg" sx={{py:3}}>
     <Stack spacing={2}>
       <Typography key={id} component="h1" variant="h4" tabIndex={-1} ref={title}>{id?'リンク別のアクセス分析':'アクセス分析'}</Typography>
-      <Typography variant="body2" color="text.secondary">転送が成立した回数を日本時間（JST）で集計します。</Typography>
+      <Typography variant="body2" color="text.secondary">転送が成立した回数を日本時間（JST）で集計します。直接計測の上限は毎朝9時から1,000件です。</Typography>
       {id && <Box><Button href={'/analytics'+query(filters)} onClick={event=>{
         if (origin?.id!==id || !sameTab(event)) return;
         event.preventDefault();
