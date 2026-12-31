@@ -8,6 +8,7 @@ import { theme } from './ui/theme.ts';
 import { Viewport } from './ui/Viewport.tsx';
 import { Header } from './ui/Header.tsx';
 import { LinkList } from './features/links/list/LinkList.tsx';
+import { ManagementNavigation } from './features/links/list/Navigation.tsx';
 import type { ListLinks } from './features/links/list/model.ts';
 import { TextImport } from './features/links/TextImport.tsx';
 import { QuickCreate } from './features/links/quick-create/QuickCreate.tsx';
@@ -89,9 +90,10 @@ export function AdminApp(props: Props) {
     <style>{styles}</style>
     {Page ? <>
       <Header management />
-      <Container disableGutters className="sl-management">
+      <Container disableGutters className="sl-management sl-management-with-nav">
         <Suspense fallback={<p role="status">読み込み中…</p>}><Page /></Suspense>
       </Container>
+      <ManagementNavigation analytics={path === '/analytics' || path.endsWith('/analytics')} />
     </> : <Links {...props} />}
   </ThemeProvider>;
 }

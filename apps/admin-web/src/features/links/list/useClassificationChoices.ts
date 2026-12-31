@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { folderPage, tagPage } from '@shoug-link/admin-contract/links';
 
-type Item = {id:string;name:string;parentId?:string|null};
+export type ClassificationItem = {id:string;name:string;parentId?:string|null;leafName?:string};
+type Item = ClassificationItem;
 type Choices = { folders: Item[]; tags: Item[] };
 export type TagStatus = 'deferred' | 'loading' | 'failed' | 'ready';
 
@@ -44,7 +45,7 @@ function folderPaths(items:Item[]) {
       names.unshift(folder.name);
       parent=folder.parentId;
     }
-    return {...item,name:names.join(' / ')};
+    return {...item,leafName:item.name,name:names.join(' / ')};
   }).sort((a,b)=>a.name.localeCompare(b.name,'ja'));
 }
 

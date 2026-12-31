@@ -1,4 +1,4 @@
-import { button, pane, openLink, closeLink, openTool, rowCommand, toggleFavorite, startImport, manage as openManagement } from './ui.mjs';
+import { button, pane, openLink, closeLink, openTool, rowCommand, toggleFavorite, startImport, manage as openManagement , startExport, openTrash } from './ui.mjs';
 import { exerciseAliases } from './alias-flow.mjs';
 import { exerciseCreateOptions } from './create-options-flow.mjs';
 import { ruleFlow } from './rule-flow.mjs';
@@ -274,7 +274,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     }
     assert.equal(await creation.getByRole('textbox',{name:'短縮URL',exact:true}).count(),0);
     assert.ok(await button(creation,'別のリンクを作る').isEnabled());
-    await button(page.getByRole('navigation',{name:'メイン'}),'ごみ箱').click();
+    await openTrash(page);
     await confirm('復元');
     await creation.getByText(/停止中のため転送されません/).waitFor();
     assert.equal(await creation.getByRole('textbox',{name:'短縮URL',exact:true}).inputValue(),short);
@@ -436,12 +436,12 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     };
     await selectAll();
     await page.getByText('2件を選択',{exact:true}).waitFor();
-    await button(page,'エクスポート').click();
+    await startExport(page);
     await page.getByText('選択したリンクを保存（2件）').waitFor();
     await button(dialog,'閉じる').click();
     await original.getByRole('checkbox').uncheck();
     await page.getByText('1件を選択',{exact:true}).waitFor();
-    await button(page,'エクスポート').click();
+    await startExport(page);
     await page.getByText('選択したリンクを保存（1件）').waitFor();
     const download=page.waitForEvent('download');
     await page.getByRole('button',{name:'JSONを保存'}).click();
@@ -452,7 +452,7 @@ test('isolated web build → signed session → SQLite → public redirect', asy
     assert.notEqual(content.items[0].shortUrl,short);
     await button(dialog,'閉じる').click();
     await button(page,'選択解除').click();
-    await button(page,'エクスポート').click();
+    await startExport(page);
     await page.getByText('現在のページを保存（2件）').waitFor();
     await button(dialog,'閉じる').click();
     await selectAll();

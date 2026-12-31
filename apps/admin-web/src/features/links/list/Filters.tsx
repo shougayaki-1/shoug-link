@@ -64,8 +64,7 @@ function FilterFields({ filters, apply, catalog, close, creation, managing }: Pr
   const [draft, setDraft] = useState(filters);
   const selection = { folderId: draft.folderId, tagIds: draft.tagIds?.split(',') };
   const valid = import.meta.env.VITE_WEB_API_ENABLED !== 'true' || availableClassification(catalog.choices, selection);
-  return <Panel title={managing ? 'フォルダ・タグを管理' : '絞り込み'} close={close}>
-    <div className="sl-filter-options">
+  const content = <><div className="sl-filter-options">
       {!managing && <FormControlLabel label="お気に入りのみ"
         control={<Checkbox checked={draft.favorite === 'true'} onChange={event =>
           setDraft({ ...draft, favorite: event.target.checked ? 'true' : undefined })} />} />}
@@ -79,6 +78,10 @@ function FilterFields({ filters, apply, catalog, close, creation, managing }: Pr
         // Keep the current history entry's status and sort if Back was used.
         apply({ ...filters, favorite: draft.favorite, folderId: draft.folderId, tagIds: draft.tagIds });
       }}>適用</Button>
-    </div>}
-  </Panel>;
+    </div>}</>;
+  if (managing) return <section className="sl-classification-page" aria-label="フォルダ・タグを管理">
+    <div className="sl-folder-toolbar"><h2>フォルダ・タグを管理</h2><IconButton icon="close" label="閉じる" onClick={close}/></div>
+    {content}
+  </section>;
+  return <Panel title="絞り込み" close={close}>{content}</Panel>;
 }

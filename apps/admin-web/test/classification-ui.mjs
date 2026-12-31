@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { button, openLink } from './ui.mjs';
 
 const folder = root => root.getByRole('combobox', { name: 'フォルダ', exact: true });
-const panel = page => page.getByRole('dialog', { name: 'フォルダ・タグを管理' });
+const panel = page => page.getByRole('region', { name: 'フォルダ・タグを管理' });
 const edit = page => page.getByRole('dialog', { name: 'フォルダを編集' });
 const first = page => page.getByRole('listitem').first();
 const submitted = request => ({
@@ -219,7 +219,7 @@ export function classificationTests(workspace, fixture) {
       const canUnload = () => page.evaluate(() => window.dispatchEvent(new Event('beforeunload', {cancelable:true})));
       assert.equal(await canUnload(), false);
       await page.goBack();
-      assert.equal(new URL(page.url()).search, '?favorite=true');
+      assert.equal(new URL(page.url()).search, width < 1200 ? '?favorite=true&sort=oldest' : '?favorite=true');
       assert.equal(await name.inputValue(), '新しい予定');
       await page.keyboard.press('Escape');
       assert.match(prompts[0], /未保存/);
@@ -227,7 +227,7 @@ export function classificationTests(workspace, fixture) {
       await sent.promise;
       try {
         await page.goBack();
-        assert.equal(new URL(page.url()).search, '');
+        assert.equal(new URL(page.url()).search, width < 1200 ? '?favorite=true' : '');
         assert.ok(await button(modal, '閉じる').isDisabled());
         await page.keyboard.press('Escape');
         assert.ok(await name.isVisible());

@@ -1,4 +1,4 @@
-import { button } from './ui.mjs';
+import { button , startExport } from './ui.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +29,7 @@ test('download only the currently admitted list page in an isolated synthetic br
       page.setDefaultTimeout(5000);
       await page.goto(origin+'/test/browser-fixture/?scenario=list');
       const save=async name=>{
-        await button(page, 'エクスポート').click();
+        await startExport(page);
         await page.getByRole('dialog').getByText(/主URLをリンクごとに1件出力/).waitFor();
         const promise=page.waitForEvent('download');
         await page.getByRole('button',{name}).click();
@@ -54,7 +54,9 @@ test('download only the currently admitted list page in an isolated synthetic br
       // No stale previous page is downloadable during the next query.
       await page.getByRole('searchbox',{name:'リンクを検索'}).fill('遅い');
       await page.getByRole('searchbox').press('Enter');
-      await button(page, 'エクスポート').waitFor({state:'detached'});
+      await button(page,'設定').click();
+      assert.equal(await button(page.getByRole('dialog',{name:'設定'}),'エクスポート').count(),0);
+      await button(page.getByRole('dialog',{name:'設定'}),'閉じる').click();
       await page.waitForFunction(()=>window.listFixture.queries.some(q=>q.q==='遅い'));
       await page.evaluate(()=>window.listFixture.finish());
       await page.getByText('遅い',{exact:true}).waitFor();

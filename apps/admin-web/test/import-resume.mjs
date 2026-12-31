@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { button, openLink, startImport } from './ui.mjs';
+import { button, openLink, startImport , startExport } from './ui.mjs';
 
 const first = 'https://example.test/first';
 const second = 'https://example.test/next?event=1#agenda';
@@ -33,7 +33,7 @@ export function importResumeTests({ workspace, review, row }) {
     await page.getByRole('listitem').first().getByText(/abc001/).first().waitFor();
     assert.deepEqual(state.pages,[{},{}]);
     assert.equal(scans.length,0);
-    await button(page,'エクスポート').click();
+    await startExport(page);
     const panel = page.getByRole('dialog',{name:'エクスポート'});
     const event = page.waitForEvent('download');
     await button(panel,'JSONを保存').click();
