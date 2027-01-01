@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createInput,isPublicShortUrl,linkId,versionSummary } from './links.js';
 import { ruleContext } from './rules.js';
 import {approvalReceipt,mcpSettings,proposalInput,trashPage,mcpEditPatch,mcpRevision} from './mcp-approval.js';
+import {approvalPreviewInput,approvalPreview} from './mcp-approval-preview.js';
 import {analyticsToolInputs,analyticsToolOutputs,isAnalyticsTool} from './mcp-analytics.js';
 
 const safeText=z.string().max(512).regex(/^[^\u0000-\u001f\u007f]*$/);
@@ -45,6 +46,7 @@ export const toolInputs={
   list_trash:recent,
   propose_link_change:proposalInput,
   get_pending_action:z.strictObject({actionId:linkId}),
+  get_pending_action_preview:approvalPreviewInput,
   ...analyticsToolInputs,
 };
 export type ToolName=keyof typeof toolInputs;
@@ -55,7 +57,7 @@ export function isTool(value:string):value is ToolName {
 }
 export function isMetadataTool(tool:ToolName) {return tool==='update_link_metadata';}
 export function isApprovalTool(tool:ToolName) {
-  return tool==='get_link_settings'||tool==='list_trash'||tool==='propose_link_change'||tool==='get_pending_action';
+  return tool==='get_link_settings'||tool==='list_trash'||tool==='propose_link_change'||tool==='get_pending_action'||tool==='get_pending_action_preview';
 }
 export function allowedTool(tool:ToolName,options:{MCP_CREATE_ENABLED?:string;MCP_RULES_ENABLED?:string;MCP_APPROVALS_ENABLED?:string;MCP_ANALYTICS_ENABLED?:string;MCP_METADATA_ENABLED?:string}) {
   if (tool==='create_short_link' || tool==='create_short_links') return options.MCP_CREATE_ENABLED==='true';
@@ -125,7 +127,7 @@ export const toolOutputs={
   create_short_link:created,
   create_short_links:z.strictObject({items:z.union([created,failed]).array().min(1).max(10)}),
   update_link_metadata:short.safeExtend({revision:mcpRevision,status:z.enum(['active','paused'])}),
-  get_link_settings:mcpSettings,list_trash:trashPage,propose_link_change:approvalReceipt,get_pending_action:approvalReceipt,
+  get_link_settings:mcpSettings,list_trash:trashPage,propose_link_change:approvalReceipt,get_pending_action:approvalReceipt,get_pending_action_preview:approvalPreview,
   ...analyticsToolOutputs,
 } satisfies Record<ToolName,z.ZodType>;
 

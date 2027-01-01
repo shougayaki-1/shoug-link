@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ui/tsconfig.json",
-    "build": "tsc -p tsconfig.json && node scripts/build-analytics-ui.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-analytics-ui.mjs && node scripts/build-approval-ui.mjs",
     "test": "node --test test/*.test.mjs",
     "test:provider": "node test/run-provider-rpc.mjs",
     "bundle": "pnpm build && esbuild dist/index.js --bundle --minify --format=esm --platform=browser --conditions=workerd,worker,browser --target=es2022 --external:cloudflare:workers --outfile=dist/worker.mjs",

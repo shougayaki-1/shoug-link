@@ -10,6 +10,7 @@ import type {JWTVerifyGetKey} from 'jose';
 import type {AdminD1} from './index.js';
 import {executeMcpAnalytics} from './mcp-analytics.js';
 import {changePermission,getMcpSettings,listMcpTrash,pendingStatus,proposeLinkChange,type ApprovalConfig} from './mcp-approvals.js';
+import {executeMcpApprovalPreview} from './mcp-approval-preview.js';
 import type {AnalyticsD1} from '@shoug-link/analytics-db';
 
 export interface McpAdminEnv extends McpSettings {
@@ -160,6 +161,7 @@ async function execute(db:AdminD1,owner:AccessOwner,actorId:string,requestId:str
     case 'list_trash':return listMcpTrash(db,owner,actorId,command.args.limit??10);
     case 'propose_link_change':return proposeLinkChange(db,owner,actorId,config,command.args);
     case 'get_pending_action':return pendingStatus(db,owner,actorId,config,command.args.actionId);
+    case 'get_pending_action_preview':return executeMcpApprovalPreview(db,owner,actorId,config,command.args.actionId);
     default:return fail('invalid');
   }
 }
@@ -244,6 +246,13 @@ export async function invokeMcp(env:McpAdminEnv,input:unknown,getKey?:JWTVerifyG
         if (result.ok) result={ok:true,data:toolOutputs[command.tool].parse(result.data)};
       } catch (error) {result=reason(error);}
     }
+    // Preview and status expose one operation's receipt only while its
+    // specific permission is still live, even across the final log fence.
+    const releasePermission=result.ok&&command.tool==='get_pending_action_preview'
+      ?changePermission(toolOutputs.get_pending_action_preview.parse(result.data).receipt.kind)
+      :result.ok&&command.tool==='get_pending_action'
+        ?changePermission(toolOutputs.get_pending_action.parse(result.data).kind):permission;
+    const releaseNeedsRead=needsRead||command.tool==='get_pending_action'||command.tool==='get_pending_action_preview';
     const partial=result.ok && command.tool==='create_short_links' &&
       toolOutputs.create_short_links.parse(result.data).items.some(row=>!row.ok);
     const status=result.ok?(partial?'partial':'success'):result.reason;
@@ -251,7 +260,7 @@ export async function invokeMcp(env:McpAdminEnv,input:unknown,getKey?:JWTVerifyG
     // The final statement also gates release of the result on a live grant.
     const rows=await db.batch([db.prepare(`INSERT INTO mcp_operation_logs(id,actor_id,tool_name,result,request_id,created_at)
       SELECT ?,a.id,?,?,?,? FROM principals a WHERE a.id=? AND ${verified} AND (?='denied' OR (${granted} AND (?=0 OR ${liveRead})))`)
-      .bind(uuidV7(Date.now()),command.tool,status,requestId,Date.now(),actor.id,...proof,status,permission,needsRead?1:0)]);
+      .bind(uuidV7(Date.now()),command.tool,status,requestId,Date.now(),actor.id,...proof,status,releasePermission,releaseNeedsRead?1:0)]);
     if (!rows[0]?.success || rows[0].meta.changes!==1 || !accessOwnerCurrent(owner)) return fail('denied');
     // Logout/revocation during the operation must not release a result.
     if(provider){const latest=await validate();if(!latest||latest.resource!==resource||latest.owner.subject!==owner.subject||latest.owner.issuer!==owner.issuer)return fail('denied');}

@@ -15,7 +15,7 @@ const stage=process.argv.includes('--chatgpt-stage'),prod=process.argv.includes(
 const aud='c'.repeat(64),issuer='https://synthetic.cloudflareaccess.com',origin=stage?'https://mcp-dev.link.shoug.org':prod?'https://mcp.link.shoug.org':'https://tools.test',resource=origin+'/mcp',nativeResource=origin+'/api/v1',managementResource=origin+'/mcp/manage';
 const bindings={MCP_AUTH_MODE:'oauth-provider',MCP_ENABLED:'true',MCP_CREATE_ENABLED:'true',MCP_RULES_ENABLED:'false',NATIVE_ENABLED:'true',NATIVE_CREATE_ENABLED:'true',
  MCP_APPROVALS_ENABLED:'true',MCP_METADATA_ENABLED:'true',MCP_ANALYTICS_ENABLED:'true',ANALYTICS_API_ENABLED:'true',MCP_CHATGPT_ENABLED:'true',MCP_CHATGPT_MANAGEMENT_ENABLED:stage?'true':'false',
- MCP_ORIGIN:origin,MCP_ACCESS_AUDIENCE:aud,ADMIN_ORIGIN:'https://admin.test',ACCESS_ISSUER:issuer,
+ MCP_ORIGIN:origin,MCP_ACCESS_AUDIENCE:aud,ADMIN_ORIGIN:prod?'https://link.shoug.org':'https://link-dev.shoug.org',ACCESS_ISSUER:issuer,
  ACCESS_AUDIENCE:'a'.repeat(64),WEB_ACCESS_AUDIENCE:'b'.repeat(64),ACCESS_OWNER_SUBJECT:'synthetic-owner',ADMIN_API_ENABLED:'false'};
 // Production's legacy API is OFF. The dedicated Provider does not need its
 // placeholder audience; the existing Admin retains its own audience metadata.
@@ -35,7 +35,7 @@ const adminModules=withWeb?{
    export {McpAdmin,NativeAdmin} from './direct.js';
    export default {fetch(request,env){
       if(new URL(request.url).origin!==env.ADMIN_ORIGIN)throw Error('unexpected Admin URL');
-      request=new Request(request);request.headers.set('host','admin.test');
+      request=new Request(request);request.headers.set('host',new URL(env.ADMIN_ORIGIN).host);
       return runtime.fetch(request,env,{access:{aud:env.WEB_ACCESS_AUDIENCE}});
    }};`},{type:'ESModule',path:'direct.js',contents:await code('direct.js')}],
 }:{bindings,modules:true,script:await code('admin.js')};
@@ -140,10 +140,10 @@ try {
  assert.equal(manageDiscover.status,stage?200:404);
  if(stage){
    const tools=(await mcpResult(manageDiscover)).result.tools;
-   assert.equal(tools.length,18);
+   assert.equal(tools.length,20);
    assert.ok(tools.some(t=>t.name==='update_link_metadata'&&t._meta.securitySchemes[0].scopes.includes('mcp:metadata')));
    assert.ok(tools.some(t=>t.name==='propose_link_change'&&t._meta.securitySchemes[0].scopes.includes('mcp:propose')));
-   for(const [method,params] of [['tools/call',{name:'search_links',arguments:{query:'synthetic'}}],['resources/list',{}],['resources/read',{uri:'ui://shoug-link/analytics-dashboard.html'}]]){
+   for(const [method,params] of [['tools/call',{name:'search_links',arguments:{query:'synthetic'}}],['resources/list',{}],['resources/read',{uri:'ui://shoug-link/analytics-dashboard.html'}],['resources/read',{uri:'ui://shoug-link/approval-card.html'}]]){
      const denied=await post('/mcp/manage',{jsonrpc:'2.0',id:1,method,params});assert.equal(denied.status,401);
    }
    const prm=await (await send('/.well-known/oauth-protected-resource/mcp/manage')).json();
@@ -289,22 +289,38 @@ try {
    const current=async()=>(await managed.call('get_link_settings',{id})).structuredContent;
    try{
     const available=(await managed.client.listTools()).tools;
-    assert.equal(available.length,17);
+    assert.equal(available.length,19);
     const chartTool=available.find(t=>t.name==='show_analytics_dashboard');
     assert.equal(chartTool?._meta?.ui?.resourceUri,'ui://shoug-link/analytics-dashboard.html');
     assert.equal(chartTool?.annotations?.readOnlyHint,true);
     const resources=await managed.client.listResources();
-    assert.deepEqual(resources.resources.map(r=>r.uri),['ui://shoug-link/analytics-dashboard.html']);
+    assert.deepEqual(resources.resources.map(r=>r.uri).sort(),['ui://shoug-link/analytics-dashboard.html','ui://shoug-link/approval-card.html']);
     const view=await managed.client.readResource({uri:'ui://shoug-link/analytics-dashboard.html'});
     assert.equal(view.contents[0].mimeType,'text/html;profile=mcp-app');
     assert.ok(view.contents[0].text.includes('Shoug Link アクセス分析'));
     assert.deepEqual(view.contents[0]._meta.ui.csp.connectDomains,[]);
     assert.ok(!JSON.stringify(view).includes(full.access_token));
+    const card=await managed.client.readResource({uri:'ui://shoug-link/approval-card.html'});
+    assert.equal(card.contents[0].mimeType,'text/html;profile=mcp-app');
+    assert.ok(!JSON.stringify(card).includes(full.access_token));
+    assert.deepEqual(card.contents[0]._meta.ui.csp.connectDomains,[]);
+    assert.equal(available.find(x=>x.name==='propose_link_change')._meta.ui.resourceUri,'ui://shoug-link/approval-card.html');
+    assert.equal(available.find(x=>x.name==='show_pending_approval').annotations.readOnlyHint,true);
+    await assert.rejects(()=>rw.client.readResource({uri:'ui://shoug-link/approval-card.html'}));
     await assert.rejects(()=>managed.client.readResource({uri:'ui://unrelated/test.html'}));
     await assert.rejects(()=>rw.client.readResource({uri:'ui://shoug-link/analytics-dashboard.html'}));
     assert.equal((await rw.client.listTools()).tools.length,9);
     const edit={kind:'edit',patch:{title:'Updated synthetic link',destinationUrl:'https://destination.test/changed?fixture=private',folderId,tagIds:[tagId],startsAt:null,expiresAt:null,isFavorite:true}};
     const p=await propose('approval-edit-001',1,edit);assert.equal(p.status,'pending');assert.equal((await current()).revision,1);
+    const previewResult=await managed.call('get_pending_action_preview',{actionId:p.actionId});
+    assert.equal(!!previewResult.isError,false);
+    assert.equal(previewResult.structuredContent.receipt.actionId,p.actionId);
+    assert.equal(previewResult.structuredContent.receipt.status,'pending');
+    assert.ok(!JSON.stringify(previewResult.structuredContent).includes('fixture=private'));
+    assert.ok(!JSON.stringify(previewResult.structuredContent).includes(input.destinationUrl));
+    assert.ok(!JSON.stringify(previewResult.structuredContent).includes(edit.patch.destinationUrl));
+    const shown=await managed.call('show_pending_approval',{actionId:p.actionId});
+    assert.deepEqual(shown.structuredContent,previewResult.structuredContent);
     assert.deepEqual(await propose('approval-edit-001',1,edit),p);
     const conflict=await managed.call('propose_link_change',{id,revision:1,idempotencyKey:'approval-edit-001',change:{kind:'status',status:'paused'}});assert.ok(conflict.isError);
     assert.equal((await webGet('/approvals/'+p.actionId)).status,200);
@@ -325,6 +341,8 @@ try {
     const firstEdit=await current();assert.equal(firstEdit.revision,2);assert.equal(firstEdit.title,edit.patch.title);assert.equal(firstEdit.folderId,folderId);assert.deepEqual(firstEdit.tagIds,[tagId]);
     assert.ok(!JSON.stringify(firstEdit).includes('fixture=private'));assert.equal(firstEdit.destinationHostname,'destination.test');
     assert.equal((await status(p.actionId)).appliedRevision,2);
+    const terminal=(await managed.call('get_pending_action_preview',{actionId:p.actionId})).structuredContent;
+    assert.equal(terminal.receipt.status,'applied');assert.equal(terminal.target,null);assert.deepEqual(terminal.changes,[]);
     assert.equal((await q('SELECT count(*) AS c FROM link_versions WHERE link_id=?',id).first()).c,2);
     assert.equal((await q('SELECT payload_json FROM pending_actions WHERE id=?',p.actionId).first()).payload_json,null);
     const changed=await r.fetch(detail.structuredContent.shortUrl,{redirect:'manual'});assert.equal(changed.status,302);assert.equal(changed.headers.get('location'),edit.patch.destinationUrl);
@@ -352,7 +370,7 @@ try {
     assert.equal((await (await webPost(expiredAction.actionId,'approve')).json()).status,'expired');assert.equal((await current()).revision,6);
     const revokedAction=await propose('approval-revoke-001',6,{kind:'status',status:'paused'});
     await q("DELETE FROM principal_permissions WHERE permission='links:update'").run();
-    assert.equal((await webPost(revokedAction.actionId,'approve')).status,403);assert.equal((await current()).revision,6);
+    assert.equal((await webPost(revokedAction.actionId,'approve')).status,403);assert.ok((await managed.call('get_pending_action_preview',{actionId:revokedAction.actionId})).isError);assert.equal((await current()).revision,6);
     await q("INSERT INTO principal_permissions VALUES ('owner','links:update',123)").run();
     assert.equal((await (await webPost(revokedAction.actionId,'reject')).json()).status,'rejected');
     // A later, separately consented metadata grant is the only direct
@@ -361,12 +379,12 @@ try {
     const direct=await connect(directGrant.access_token);
     try{
       const tools=(await direct.client.listTools()).tools;
-      assert.equal(tools.length,18);
+      assert.equal(tools.length,20);
       const metadata=tools.find(x=>x.name==='update_link_metadata');
       assert.equal(metadata.annotations.readOnlyHint,false);
       assert.equal(metadata.annotations.idempotentHint,true);
       assert.equal(metadata.annotations.destructiveHint,false);
-      assert.equal((await managed.client.listTools()).tools.length,17);
+      assert.equal((await managed.client.listTools()).tools.length,19);
       assert.equal((await rw.client.listTools()).tools.length,9);
       const input={id,revision:6,idempotencyKey:'metadata-direct-001',patch:{title:'Direct metadata fixture',isFavorite:false,folderId:null,tagIds:[]}};
       // Test the same strict schema and scope at the actual RPC endpoint;
@@ -426,7 +444,7 @@ try {
       const mg=await grant('mcp:read mcp:create mcp:propose mcp:metadata mcp:analytics offline_access',200,false,true,'approve',true);
       const app=await connect(mg.access_token,managementResource);
       try{
-        assert.equal((await app.client.listTools()).tools.length,18);
+        assert.equal((await app.client.listTools()).tools.length,20);
         const bare={jsonrpc:'2.0',id:3,method:'tools/list'};
         assert.equal((await post('/mcp/manage',bare,{authorization:'Bearer '+full.access_token})).status,401);
         assert.equal((await post('/mcp',bare,{authorization:'Bearer '+mg.access_token})).status,401);
@@ -440,6 +458,8 @@ try {
         assert.equal((await q('SELECT resource FROM pending_actions WHERE id=?',actionId).first()).resource,managementResource);
         assert.equal((await app.call('get_pending_action',{actionId})).structuredContent.status,'pending');
         assert.ok((await managed.call('get_pending_action',{actionId})).isError);
+        assert.ok((await managed.call('get_pending_action_preview',{actionId})).isError);
+        const shown=await app.call('show_pending_approval',{actionId});assert.equal(shown.structuredContent.receipt.actionId,actionId);
         assert.equal((await current()).status,'active');
         assert.equal((await webPost(actionId,'approve',false)).status,403);
         assert.equal((await (await webPost(actionId,'approve')).json()).status,'applied');

@@ -46,6 +46,10 @@
     "./no-eval": {
       "types": "./src/no-eval.ts",
       "default": "./dist/no-eval.js"
+    },
+    "./mcp-approval-preview": {
+      "types": "./src/mcp-approval-preview.ts",
+      "default": "./dist/mcp-approval-preview.js"
     }
   },
   "scripts": {

@@ -7,6 +7,8 @@ import {allowedTool,isApprovalTool,isMetadataTool,failedReply,invocation,provide
   type Command,type McpReply,type ToolName} from '@shoug-link/admin-contract/mcp';
 import {isAnalyticsTool} from '@shoug-link/admin-contract/mcp-analytics';
 import {qrPng} from './qr.js';
+import {registerApprovalCard} from './approval-card.js';
+import {approvalCardTool,approvalCardResource,approvalPreviewInput} from './approval-card-model.js';
 import {registerAnalyticsDashboard} from './analytics-dashboard.js';
 import {dashboardTool,dashboardInput,dashboardResource} from './analytics-dashboard-model.js';
 
@@ -26,7 +28,7 @@ const titles:Record<ToolName,string>={
   evaluate_redirect_rules:'転送条件を確認', generate_qr_code:'QRコードを表示',
   create_short_link:'短縮リンクを発行', create_short_links:'短縮リンクを一括発行',
   update_link_metadata:'名前・お気に入り・分類を変更',
-  get_link_settings:'リンクの管理設定を確認',list_trash:'ごみ箱の一覧',propose_link_change:'変更を提案',get_pending_action:'本人承認の状況',
+  get_link_settings:'リンクの管理設定を確認',list_trash:'ごみ箱の一覧',propose_link_change:'変更を提案',get_pending_action:'本人承認の状況',get_pending_action_preview:'変更内容の確認',
   get_analytics_overview:'アクセス分析の概要',get_link_analytics:'リンクごとのアクセス分析',get_top_links:'アクセス上位リンク',
 };
 const descriptions:Record<ToolName,string>={
@@ -45,6 +47,7 @@ const descriptions:Record<ToolName,string>={
   list_trash:'List up to twenty logically deleted links, including the revision required for a restore proposal. Never permanently deletes links.',
   propose_link_change:'Only on an explicit owner request, propose one ordinary edit, pause/resume, move to trash or restore at the current revision. This does not change the link. Return the approval URL to the owner; only the authenticated owner can approve in the management Web. Never claim applied before the receipt is applied.',
   get_pending_action:'Read the status of a proposed change. This cannot approve or execute it.',
+  get_pending_action_preview:'Read a bounded safe before/after preview of an existing pending action. It cannot approve or execute. Destination details stay in the authenticated Web.',
   get_analytics_overview:'Read bounded JST daily aggregate counts with data quality. Unknown values are not zero.',
   get_link_analytics:'Read bounded JST aggregate counts for one link. No visitors, raw destinations or private URLs.',
   get_top_links:'Read the top twenty or fewer links by estimated redirects in a bounded JST period. Preserve quality and truncation.',
@@ -66,6 +69,7 @@ function matches(command:Command,data:unknown,env:McpEnv) {
       const r=toolOutputs.propose_link_change.parse(data);
       return r.linkId===command.args.id&&r.expectedRevision===command.args.revision&&r.kind===command.args.change.kind&&new URL(r.approvalUrl).origin===env.ADMIN_ORIGIN;
     }
+    case 'get_pending_action_preview':{const r=toolOutputs.get_pending_action_preview.parse(data).receipt;return r.actionId===command.args.actionId&&new URL(r.approvalUrl).origin===env.ADMIN_ORIGIN;}
     case 'get_pending_action':{
       const r=toolOutputs.get_pending_action.parse(data);
       return r.actionId===command.args.actionId&&new URL(r.approvalUrl).origin===env.ADMIN_ORIGIN;
@@ -118,8 +122,10 @@ function serverFor(env:McpEnv,service:AdminService|undefined,credential:Invocati
       ...(isApprovalTool(tool)?['mcp:propose']:[]),...(isAnalyticsTool(tool)?['mcp:analytics']:[])];
     server.registerTool(tool,{title:titles[tool],description:descriptions[tool],inputSchema:toolInputs[tool],outputSchema:toolOutputs[tool],
       annotations:{readOnlyHint:!write&&!proposal&&!metadata,destructiveHint:false,idempotentHint:true,openWorldHint:write},
-      ...(!credential||'oauthToken' in credential?{_meta:{securitySchemes:[{type:'oauth2',scopes}]}}:{})},call);
+      ...(!credential||'oauthToken' in credential?{_meta:{securitySchemes:[{type:'oauth2',scopes}],...(proposal?{ui:{resourceUri:approvalCardResource,visibility:['model','app']}}:{})}}:{})},call);
   }
+  if((!credential||'oauthToken' in credential)&&env.MCP_APPROVALS_ENABLED==='true')
+    registerApprovalCard(server,service?input=>service.invoke(input):undefined,credential&&'oauthToken' in credential?credential.oauthToken:undefined,env.ADMIN_ORIGIN);
   if ((!credential||'oauthToken' in credential) && env.MCP_ANALYTICS_ENABLED==='true')
     registerAnalyticsDashboard(server,service&&credential&&'oauthToken' in credential?input=>service.invoke(input):undefined,
       credential&&'oauthToken' in credential?credential.oauthToken:undefined);
@@ -135,7 +141,7 @@ const reject=(status:number)=>new Response(null,{status,headers:{...safeHeaders,
 
 // This endpoint never accepts a stream of mutations or JSON-RPC batches.
 // Bound real bytes, including chunked bodies and requests with no size header.
-async function read(request:Request,env:McpEnv,analyticsApp:boolean,discoveryOnly=false) {
+async function read(request:Request,env:McpEnv,analyticsApp:boolean,discoveryOnly=false,approvalApp=false) {
   const reader=request.body?.getReader();
   if (!reader) return reject(400);
   const buffer=new Uint8Array(maxBytes);
@@ -157,10 +163,10 @@ async function read(request:Request,env:McpEnv,analyticsApp:boolean,discoveryOnl
     if (!['initialize','server/discover','ping','tools/list','tools/call',
       'notifications/initialized','notifications/cancelled','resources/list','resources/read'].includes(body.method)) return reject(400);
     if(body.method==='resources/list'||body.method==='resources/read'){
-      if(!analyticsApp)return reject(400);
+      if(!analyticsApp&&!approvalApp)return reject(400);
       const p=body.params;
       if(body.method==='resources/list' ? p!==undefined&&(!p||Array.isArray(p)||typeof p!=='object'||Object.keys(p).some(k=>k!=='_meta'))
-        : !p||Array.isArray(p)||typeof p!=='object'||Object.keys(p).some(k=>k!=='uri'&&k!=='_meta')||p.uri!==dashboardResource) return reject(400);
+        : !p||Array.isArray(p)||typeof p!=='object'||Object.keys(p).some(k=>k!=='uri'&&k!=='_meta')||!((analyticsApp&&p.uri===dashboardResource)||(approvalApp&&p.uri===approvalCardResource))) return reject(400);
     }
     if (body.method==='tools/call') {
       const id=body.id;
@@ -170,7 +176,7 @@ async function read(request:Request,env:McpEnv,analyticsApp:boolean,discoveryOnl
       const name=body.params?.name;
       const args=body.params.arguments===undefined?{}:body.params.arguments;
       const command=typeof name==='string' && parseCommand(name,args);
-      const permitted=name===dashboardTool?analyticsApp&&dashboardInput.safeParse(args).success:command&&allowedTool(command.tool,env);
+      const permitted=name===dashboardTool?analyticsApp&&dashboardInput.safeParse(args).success:name===approvalCardTool?approvalApp&&approvalPreviewInput.safeParse(args).success:command&&allowedTool(command.tool,env);
       if (!permitted) {
         return Response.json({jsonrpc:'2.0',id,error:{code:-32602,message:'Invalid tool or arguments'}},
           {headers:safeHeaders});
@@ -212,7 +218,7 @@ export async function serveAuthorized(request:Request,env:McpEnv,credential:Invo
     if (request.method!=='POST') return reject(405);
     if (h.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='application/json' ||
         h.has('content-encoding')) return reject(415);
-    const body=await read(request,env,'oauthToken' in credential&&env.MCP_ANALYTICS_ENABLED==='true');
+    const body=await read(request,env,'oauthToken' in credential&&env.MCP_ANALYTICS_ENABLED==='true',false,'oauthToken' in credential&&env.MCP_APPROVALS_ENABLED==='true');
     if (body instanceof Response) return body;
     if (!current()) return reject(401);
     const result=await serveMcpBody(request,body,()=>serverFor(env,env.MCP_ADMIN!,credential));

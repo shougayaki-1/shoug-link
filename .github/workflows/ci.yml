@@ -34,7 +34,7 @@ jobs:
       - name: Install Chromium and WebKit for local browser tests
         run: pnpm --filter @shoug-link/admin-web exec playwright install --with-deps chromium webkit
       - name: Exercise MCP Apps standard host and responsive analytics view
-        run: pnpm --filter @shoug-link/mcp-worker exec node --test test/analytics-app.browser.mjs
+        run: pnpm --filter @shoug-link/mcp-worker exec node --test test/analytics-app.browser.mjs test/approval-card.browser.mjs
       - name: Exercise desktop and mobile web flows
         run: pnpm --filter @shoug-link/admin-web test:browser
       - name: Exercise WebKit signed mutation flow
