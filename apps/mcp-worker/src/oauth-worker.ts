@@ -4,7 +4,7 @@ import {accessKeys,verifyOwnerAssertion,type AccessConfig} from '@shoug-link/acc
 import {accessOwnerCurrent} from '@shoug-link/access/owner';
 import {mcpAccess} from '@shoug-link/access/mcp';
 import {nativeInvocation,providerProof,providerToken,type ProviderProof} from '@shoug-link/admin-contract/mcp';
-import {serveAuthorized,type McpEnv} from './index.js';
+import {serveAuthorized,servePublicDiscovery,type McpEnv} from './index.js';
 
 export interface OAuthEnv extends McpEnv {
   OAUTH_KV?:KVNamespace;
@@ -12,9 +12,15 @@ export interface OAuthEnv extends McpEnv {
 }
 type OwnerProps={issuer:string;subject:string;resource:string};
 type AccessCtx=ExecutionContext&{access?:{aud?:string}};
-const scopeRead='mcp:read',scopeCreate='mcp:create',nativeRead='native:read',nativeCreate='native:create';
+const scopeRead='mcp:read',scopeCreate='mcp:create',scopeAnalytics='mcp:analytics',nativeRead='native:read',nativeCreate='native:create';
 const grantLifetime=7*24*60*60;
 const nativeCallback='org.shoug.link.staging:/oauth/callback';
+// OpenAI's fixed callback for OAuth servers completing RFC 9207 issuer
+// identification. This is an exact string, never a host/path wildcard.
+const chatgptCallback='https://chatgpt.com/connector_platform_oauth_redirect';
+const chatgptScopes=[scopeRead,scopeAnalytics,'offline_access'];
+const chatgptEnabled=(env:OAuthEnv)=>env.MCP_CHATGPT_ENABLED==='true'&&['https://mcp-dev.link.shoug.org','https://mcp.link.shoug.org'].includes(env.MCP_ORIGIN??'')&&
+  env.MCP_ENABLED==='true'&&env.MCP_ANALYTICS_ENABLED==='true';
 const API='/api/v1';
 const headers={
   'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
@@ -36,14 +42,15 @@ function resources(config:AccessConfig,env:OAuthEnv) {
 }
 function resourceScopes(config:AccessConfig,env:OAuthEnv,resource:string):string[] {
   if(resource===config.origin+'/mcp'&&env.MCP_ENABLED==='true') return [
-    scopeRead,...(env.MCP_CREATE_ENABLED==='true'?[scopeCreate]:[]),'offline_access'];
+    scopeRead,...(env.MCP_CREATE_ENABLED==='true'?[scopeCreate]:[]),
+    ...(env.MCP_ANALYTICS_ENABLED==='true'?[scopeAnalytics]:[]),'offline_access'];
   if(resource===config.origin+API&&env.NATIVE_ENABLED==='true'&&env.NATIVE_ADMIN) return [
     nativeRead,...(env.NATIVE_CREATE_ENABLED==='true'?[nativeCreate]:[]),'offline_access'];
   return [];
 }
-// The first client is the local Codex public OAuth client. Do not permit
-// arbitrary callback hosts, wildcard callbacks, external metadata fetches or
-// service credentials. Other clients require their exact separate approval.
+// Local Codex, native iOS and the separately enabled analytic-only ChatGPT
+// public client. No arbitrary callback hosts, wildcard URIs, remote metadata
+// fetches or service credentials.
 function loopback(uri:unknown):boolean {
   if(typeof uri!=='string'||uri.length>2048) return false;
   try {
@@ -66,8 +73,9 @@ function authorizationServer(config:AccessConfig,env:OAuthEnv) {
       const uris=clientMetadata.redirect_uris;
       if(!Array.isArray(uris)||uris.length<1||uris.length>4||
           !((env.MCP_ENABLED==='true'&&uris.every(loopback))||
-            (env.NATIVE_ENABLED==='true'&&uris.length===1&&uris[0]===nativeCallback))||
-          clientMetadata.token_endpoint_auth_method!=='none') return {description:'Only the registered local or native public clients are supported.'};
+            (env.NATIVE_ENABLED==='true'&&uris.length===1&&uris[0]===nativeCallback)||
+            (chatgptEnabled(env)&&uris.length===1&&uris[0]===chatgptCallback))||
+          clientMetadata.token_endpoint_auth_method!=='none') return {description:'Only the enabled, registered public clients are supported.'};
     },
     tokenExchangeCallback({userId,resource,props,requestedScope}) {
       const allowed=resourceScopes(config,env,resource);
@@ -86,7 +94,7 @@ function grantProof(config:AccessConfig,resource:string,answer:ValidatedAccessTo
   const props=answer.props as OwnerProps|undefined;
   const proof=providerProof.safeParse({issuer:props?.issuer,subject:props?.subject,resource:answer.audience,
     expiresAtSeconds:answer.expiresAt,scopes:answer.scope});
-  const allowed=native?[nativeRead,nativeCreate,'offline_access']:[scopeRead,scopeCreate,'offline_access'];
+  const allowed=native?[nativeRead,nativeCreate,'offline_access']:[scopeRead,scopeCreate,scopeAnalytics,'offline_access'];
   if(!proof.success||props?.resource!==resource||proof.data.issuer!==config.issuer||proof.data.subject!==config.ownerSubject||
     !proof.data.scopes.some(s=>s===allowed[0])||!proof.data.scopes.every(s=>allowed.includes(s))||
     !current(proof.data.expiresAtSeconds)) return null;
@@ -95,22 +103,27 @@ function grantProof(config:AccessConfig,resource:string,answer:ValidatedAccessTo
 function validGrantRequest(config:AccessConfig,env:OAuthEnv,r:AuthRequest) {
   if(!r.resource||r.responseType!=='code'||r.codeChallengeMethod!=='S256'||!r.codeChallenge)return false;
   const allowed=resourceScopes(config,env,r.resource);
-  return allowed.length>0&&r.scope.includes(allowed[0]!)&&r.scope.every(s=>allowed.includes(s))&&
-    (r.resource===config.origin+API?r.redirectUri===nativeCallback:loopback(r.redirectUri));
+  const validScopes=allowed.length>0&&r.scope.includes(allowed[0]!)&&r.scope.every(s=>allowed.includes(s));
+  if(!validScopes)return false;
+  if(r.resource===config.origin+API)return r.redirectUri===nativeCallback;
+  if(r.redirectUri===chatgptCallback)return chatgptEnabled(env)&&r.scope.every(s=>chatgptScopes.includes(s));
+  return loopback(r.redirectUri);
 }
 // A browser enforces form-action across the consent POST's OAuth redirect.
 // The library already verifies the exact registered URI and we additionally
-// accept only the canonical loopback origin or the one approved native scheme.
+// accept only the canonical loopback origin, approved native scheme or exact
+// approved ChatGPT callback's origin.
 // Never interpolate a caller-supplied path, query, fragment or arbitrary origin.
 function consentHeaders(output:Headers,redirectUri:string) {
   const source=redirectUri===nativeCallback?'org.shoug.link.staging:':
-    loopback(redirectUri)?new URL(redirectUri).origin:null;
+    redirectUri===chatgptCallback?'https://chatgpt.com':loopback(redirectUri)?new URL(redirectUri).origin:null;
   if(!source) throw Error('Invalid consent redirect');
   for(const [name,value] of Object.entries(headers))output.set(name,value);
   output.set('Content-Security-Policy',headers['Content-Security-Policy'].replace("form-action 'self'","form-action 'self' "+source));
 }
 function consentPage(d:ConsentDescription,handle:string,origin:string) {
   const names:Record<string,string>={[scopeRead]:'リンクを検索・閲覧・QR表示',[scopeCreate]:'本人の明示依頼に応じて短縮リンクを発行',
+    [scopeAnalytics]:'アクセス分析の集計結果を確認',
     [nativeRead]:'iPhoneからリンクを検索・閲覧',[nativeCreate]:'iPhoneから短縮リンクを発行',
     offline_access:'最大7日間、再認証せずに接続を更新'};
   const environment=origin==='https://mcp.link.shoug.org'?'本番':
@@ -201,7 +214,8 @@ function secureResource(config:AccessConfig,auth:OAuthAuthorizationServer<OAuthE
     handler:{fetch(request,env,ctx){
       // Creation is hidden unless explicitly enabled and granted. The Admin
       // boundary independently validates the same credential and scope.
-      const scopedEnv={...env,MCP_CREATE_ENABLED:env.MCP_CREATE_ENABLED==='true'&&ctx.auth.scope.includes(scopeCreate)?'true':'false'};
+      const scopedEnv={...env,MCP_CREATE_ENABLED:env.MCP_CREATE_ENABLED==='true'&&ctx.auth.scope.includes(scopeCreate)?'true':'false',
+        MCP_ANALYTICS_ENABLED:env.MCP_ANALYTICS_ENABLED==='true'&&ctx.auth.scope.includes(scopeAnalytics)?'true':'false'};
       const exp=ctx.auth.expiresAt;
       return serveAuthorized(request,scopedEnv,{oauthToken:ctx.auth.token},()=>typeof exp==='number'&&current(exp));
     }},
@@ -274,7 +288,33 @@ export default {
         url.pathname==='/.well-known/oauth-protected-resource')) {
         if(url.pathname==='/mcp'&&(request.headers.has('cookie')||request.headers.has('cf-access-client-id')||
             request.headers.has('cf-access-client-secret')||url.search)) return deny(403);
-        return secureResource(config,auth).fetch(request,env,ctx);
+        const resourceServer=secureResource(config,auth);
+        if(chatgptEnabled(env)){
+          // Only static schema discovery is available without an OAuth grant.
+          // Never route unauthenticated tools/call or resource reads through it.
+          if(url.pathname==='/mcp'&&!request.headers.has('authorization')&&!request.headers.has('cf-access-jwt-assertion')){
+            const discovery=await servePublicDiscovery(request,env);
+            if(discovery)return discovery;
+          }
+          if(request.method==='GET'&&!url.search&&url.pathname.startsWith('/.well-known/oauth-protected-resource')){
+            // The library serves RFC 9728's resource-specific path; also
+            // answer the conventional root discovery URI with exactly the
+            // same canonical metadata for ChatGPT's initial scan.
+            const metadataRequest=url.pathname==='/.well-known/oauth-protected-resource'?
+              new Request(config.origin+'/.well-known/oauth-protected-resource/mcp',request):request;
+            const result=await resourceServer.fetch(metadataRequest,env,ctx);
+            if(result.status===200){
+              const metadata=await result.json<Record<string,unknown>>();
+              // The PRM is advisory; advertise the least privilege needed
+              // for this connection, not native or management-write scopes.
+              // The resource server and Admin independently retain required
+              // read scope, resource/audience and per-operation checks.
+              return Response.json({...metadata,scopes_supported:chatgptScopes},{headers:{...headers}});
+            }
+            return result;
+          }
+        }
+        return resourceServer.fetch(request,env,ctx);
       }
       // Standard protocol-owned endpoints only. Reject unneeded browser routes,
       // cookies and oversized POSTs before invoking the official provider.

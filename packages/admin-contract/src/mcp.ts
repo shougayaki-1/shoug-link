@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createInput,isPublicShortUrl,linkId,versionSummary } from './links.js';
 import { ruleContext } from './rules.js';
+import {analyticsToolInputs,analyticsToolOutputs,isAnalyticsTool} from './mcp-analytics.js';
 
 const safeText=z.string().max(512).regex(/^[^\u0000-\u001f\u007f]*$/);
 const limit=z.number().int().min(1).max(20).optional();
@@ -29,6 +30,7 @@ export const toolInputs={
   create_short_link:oneCreate,
   create_short_links:z.strictObject({items:oneCreate.array().min(1).max(10)
     .refine(rows=>new Set(rows.map(row=>row.idempotencyKey)).size===rows.length)}),
+  ...analyticsToolInputs,
 };
 export type ToolName=keyof typeof toolInputs;
 export type Command={ [K in ToolName]:{tool:K;args:z.output<typeof toolInputs[K]>} }[ToolName];
@@ -36,9 +38,10 @@ export const toolNames=Object.keys(toolInputs) as ToolName[];
 export function isTool(value:string):value is ToolName {
   return Object.hasOwn(toolInputs,value);
 }
-export function allowedTool(tool:ToolName,options:{MCP_CREATE_ENABLED?:string;MCP_RULES_ENABLED?:string}) {
+export function allowedTool(tool:ToolName,options:{MCP_CREATE_ENABLED?:string;MCP_RULES_ENABLED?:string;MCP_ANALYTICS_ENABLED?:string}) {
   if (tool==='create_short_link' || tool==='create_short_links') return options.MCP_CREATE_ENABLED==='true';
   if (tool==='evaluate_redirect_rules') return options.MCP_RULES_ENABLED==='true';
+  if(isAnalyticsTool(tool))return options.MCP_ANALYTICS_ENABLED==='true';
   return true;
 }
 export const invocation=z.strictObject({
@@ -54,12 +57,12 @@ export const providerInvocation=z.strictObject({
   tool:z.string().max(64),
   args:z.record(z.string(),z.unknown()),
 });
-export const providerScope=z.enum(['mcp:read','mcp:create','native:read','native:create','offline_access']);
-export const providerConsent=z.strictObject({assertion:z.string().min(1).max(8192),resource:z.string().max(300),scopes:providerScope.array().min(1).max(3)});
+export const providerScope=z.enum(['mcp:read','mcp:create','mcp:analytics','native:read','native:create','offline_access']);
+export const providerConsent=z.strictObject({assertion:z.string().min(1).max(8192),resource:z.string().max(300),scopes:providerScope.array().min(1).max(4)});
 export const providerProof=z.strictObject({
   issuer:z.string().max(253),subject:z.string().regex(/^[\w-]{1,128}$/),
   resource:z.string().max(300),expiresAtSeconds:z.number().int().positive(),
-  scopes:providerScope.array().min(1).max(3),
+  scopes:providerScope.array().min(1).max(4),
 });
 export type ProviderProof=z.output<typeof providerProof>;
 export type McpGrantValidator={validate:(token:string)=>Promise<unknown>;validateNative?:(token:string)=>Promise<unknown>};
@@ -100,6 +103,7 @@ export const toolOutputs={
   generate_qr_code:short,
   create_short_link:created,
   create_short_links:z.strictObject({items:z.union([created,failed]).array().min(1).max(10)}),
+  ...analyticsToolOutputs,
 } satisfies Record<ToolName,z.ZodType>;
 
 export type Failure=z.output<typeof failed>;
