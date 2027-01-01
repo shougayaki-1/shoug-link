@@ -54,15 +54,26 @@ export const providerInvocation=z.strictObject({
   tool:z.string().max(64),
   args:z.record(z.string(),z.unknown()),
 });
-export const providerScope=z.enum(['mcp:read','mcp:create','offline_access']);
-export const providerConsent=z.strictObject({assertion:z.string().min(1).max(8192),scopes:providerScope.array().min(1).max(3)});
+export const providerScope=z.enum(['mcp:read','mcp:create','native:read','native:create','offline_access']);
+export const providerConsent=z.strictObject({assertion:z.string().min(1).max(8192),resource:z.string().max(300),scopes:providerScope.array().min(1).max(3)});
 export const providerProof=z.strictObject({
   issuer:z.string().max(253),subject:z.string().regex(/^[\w-]{1,128}$/),
   resource:z.string().max(300),expiresAtSeconds:z.number().int().positive(),
   scopes:providerScope.array().min(1).max(3),
 });
 export type ProviderProof=z.output<typeof providerProof>;
-export type McpGrantValidator={validate:(token:string)=>Promise<unknown>};
+export type McpGrantValidator={validate:(token:string)=>Promise<unknown>;validateNative?:(token:string)=>Promise<unknown>};
+const nativeToken=providerToken;
+const nativeCreate=createInput.pick({destinationUrl:true,slug:true,title:true});
+export const nativeInvocation=z.discriminatedUnion('operation',[
+  z.strictObject({operation:z.literal('session'),oauthToken:nativeToken}),
+  z.strictObject({operation:z.literal('list'),oauthToken:nativeToken,query:z.string().max(2048)}),
+  z.strictObject({operation:z.literal('get'),oauthToken:nativeToken,id:linkId}),
+  z.strictObject({operation:z.literal('create'),oauthToken:nativeToken,body:nativeCreate,
+    idempotencyKey:z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/)}),
+]);
+export type NativeInvocation=z.output<typeof nativeInvocation>;
+
 export function parseCommand(tool:string,input:unknown):Command|undefined {
   if (!isTool(tool)) return;
   const result=toolInputs[tool].safeParse(input);

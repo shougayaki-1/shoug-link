@@ -136,11 +136,16 @@ async function execute(db:AdminD1,owner:AccessOwner,actorId:string,requestId:str
  * a new grant. The authorization UI supplies the original Access assertion,
  * not an unverified caller ID. This is a private RPC method only. */
 export async function checkMcpConsent(env:McpAdminEnv,input:unknown,getKey?:JWTVerifyGetKey):Promise<boolean> {
-  const config=mcpAccess(env),db=env.CORE_DB,parsed=providerConsent.safeParse(input);
-  if (!config||!db||env.MCP_AUTH_MODE!=='oauth-provider'||!env.MCP_GRANTS||
-      !parsed.success||!parsed.data.scopes.includes('mcp:read')) return false;
-  const write=parsed.data.scopes.includes('mcp:create');
-  if (write&&env.MCP_CREATE_ENABLED!=='true') return false;
+  const config=mcpAccess({...env,MCP_ENABLED:'true'}),db=env.CORE_DB,parsed=providerConsent.safeParse(input);
+  if (!config||!db||env.MCP_AUTH_MODE!=='oauth-provider'||!env.MCP_GRANTS||!parsed.success) return false;
+  const native=parsed.data.resource===config.origin+'/api/v1';
+  if(!native&&parsed.data.resource!==config.origin+'/mcp')return false;
+  const readScope=native?'native:read':'mcp:read',writeScope=native?'native:create':'mcp:create';
+  if((native?env.NATIVE_ENABLED:env.MCP_ENABLED)!=='true'||
+      !parsed.data.scopes.includes(readScope)||
+      !parsed.data.scopes.every(s=>[readScope,writeScope,'offline_access'].includes(s))) return false;
+  const write=parsed.data.scopes.includes(writeScope);
+  if (write&&(native?env.NATIVE_CREATE_ENABLED:env.MCP_CREATE_ENABLED)!=='true') return false;
   try {
     const owner=await verifyOwnerAssertion(parsed.data.assertion,config,getKey??accessKeys(config.issuer));
     if (!owner||!accessOwnerCurrent(owner)) return false;
@@ -174,7 +179,7 @@ export async function invokeMcp(env:McpAdminEnv,input:unknown,getKey?:JWTVerifyG
         if (!answer.success) return null;
         const {issuer,subject,resource,expiresAtSeconds,scopes}=answer.data;
         if (issuer!==config.issuer||subject!==config.ownerSubject||resource!==config.origin+'/mcp'||
-            !scopes.includes('mcp:read')||(write&&!scopes.includes('mcp:create'))) return null;
+            !scopes.includes('mcp:read')||scopes.some(s=>!['mcp:read','mcp:create','offline_access'].includes(s))||(write&&!scopes.includes('mcp:create'))) return null;
         const candidate={issuer,subject,expiresAtSeconds};
         return accessOwnerCurrent(candidate)?candidate:null;
       }

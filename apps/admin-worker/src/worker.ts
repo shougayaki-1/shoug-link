@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import {invokeNativeApi} from './index.js';
 import { checkMcpConsent,invokeMcp,type McpAdminEnv } from './mcp.js';
 
 // The public fetch handler exposes no RPC route. A private Service Binding
@@ -11,5 +12,12 @@ export class McpAdmin extends WorkerEntrypoint<McpAdminEnv> {
   }
   async invoke(input:unknown) {
     return invokeMcp(this.env,input);
+  }
+}
+
+// Dedicated native OAuth audience; only the private named service can call this.
+export class NativeAdmin extends WorkerEntrypoint<McpAdminEnv> {
+  async invoke(input:unknown) {
+    return invokeNativeApi(this.env,input);
   }
 }

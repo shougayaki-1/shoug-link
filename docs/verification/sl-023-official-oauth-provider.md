@@ -5,9 +5,9 @@
 Cloudflare Access Managed OAuthを既存Worker入口でそのまま使うと、正規OAuth接続のBearerがoriginへ転送されず、厳格なCookie拒否/Bearer確認と両立しなかった（[実測](sl-023-mcp.md)）。既存認証条件を削除せず、専用MCPにCloudflare公式 `@cloudflare/workers-oauth-provider` 1.5.0のOAuthAuthorizationServer/OAuthResourceServerを導入する。認可サーバーとresourceは同じ専用Workerに収め、別サービスを増やさない。既存Web/APIの認証は変更しない。
 
 - `/authorize` は本人専用Cloudflare Accessで保護し、実行contextの専用AUDと固定issuer・subject・署名・期限で本人を検証。Adminの私設RPC `checkConsent` が同じ原本の署名と現行DB主体/読取（発行同意では発行）権限を独立検証する。公式Providerのブラウザ同意UIではクライアント名・callbackホスト・要求scopeを明示し、CSRF対策付きの一回だけの承認を行う。認可情報専用KVには公式ライブラリのgrant記録を保存する。Access JWTやWeb Cookieを保存しない。
-- `/mcp` は正規OAuthの対象resourceであり、公式のresource serverがそのresource専用のBearerを要求する。Cookieのみ・サービス資格情報は認可されない。MCPのDB直結はない。resource URLは固定され、別origin/audience・外部CIMD・私用scheme・token exchangeは既定禁止。今回はローカルCodexの127.0.0.1 callbackだけにDCRを限定する。
+- `/mcp` は正規OAuthの対象resourceであり、公式のresource serverがそのresource専用のBearerを要求する。Cookieのみ・サービス資格情報は認可されない。MCPのDB直結はない。resource URLは固定され、別origin/audience・外部CIMD・私用scheme・token exchangeは既定禁止。MCPはローカルCodexの127.0.0.1 callback、iOSは専用private-use callbackだけを許可し、resourceに応じて登録・同意・交換を分離する。
 - MCPの操作RPCは既存の閉じた命令を使う。OAuth ProviderモードのAdminは専用Worker内の `McpGrantValidator` 名前付きService Bindingに改めて照会し、resource、固定issuer・subject、期限、read/create scopeを確認する。さらに従来どおりDBの主体/権限・操作結果返却直前の失効を確認する。OAuth access tokenはこの同一アカウント内の限定RPC以外へ転送しない。HTTPの汎用操作・検証RPCルートはない。旧Access assertionとProvider tokenは混在できない。
-- アクセストークン15分、refresh grant30分（固定期限）、DCR登録1日。公式Providerによるtoken失効とDB主体/権限撤回を使用する。Cloudflare Access側のログアウト/失効を、新たなProvider grantへ自動的に伝播させる保証はない。既発行grantの緊急停止は両WorkerのMCPフラグOFF、Provider revoke、DB主体/権限解除で行える。実Cloudflare KVの失効が地域間に反映される時間は未計測。Webのセッション期限は変えない。
+- アクセストークン15分、refresh grant30分（固定期限）、DCR登録365日（公開client IDは資格情報ではない）。公式Providerによるtoken失効とDB主体/権限撤回を使用する。Cloudflare Access側のログアウト/失効を、新たなProvider grantへ自動的に伝播させる保証はない。既発行grantの緊急停止は両WorkerのMCPフラグOFF、Provider revoke、DB主体/権限解除で行える。実Cloudflare KVの失効が地域間に反映される時間は未計測。Webのセッション期限は変えない。
 
 ## 受入と配備の準備
 
@@ -30,6 +30,11 @@ node apps/mcp-worker/test/provider-rpc.mjs "$MINIFLARE_ENTRY" "$proof"
 5. 匿名 /mcp が401と正規メタデータ、/authorizeがAccess本人認証、CookieだけではMCP操作不可、別resource/主体が拒否になることを確認。その後は既存Mac上の隔離Codexで**新しいProviderの** OAuthログインを行い、本人が必要な同意だけ行う。旧Managed OAuth grantを新Providerへ持ち込まない。read scopeで合成対象の読取・QRを確認し、発行は別途両側フラグと明示同意・合成1件で確認する。
 6. 異常時はまず作成停止・MCP停止。元のAccessアプリの全ホスト保護と設定を先に戻す。共有Adminを以前のversionへ戻して逆binding依存を外し、最後に専用MCP Worker旧versionへ切り戻す。元の設定とversionを再取得する。DB/既存リンクを巻き戻さない。OAuth KVを削除/再利用しない限り実dataには触れない。
 
-## iOSへの将来展開（今回の承認対象外）
+## 同一基盤のiOS対応（追加承認範囲）
 
-同じv1 `OAuthAuthorizationServer` は複数の正規resourceを別audienceで扱える。将来iOSに適用する際はAPIだけの別resource、scope、厳密なcallback登録、別の本人許可を定義し、既存MCP grantと相互利用できないようにする。現在はMCP一つだけを登録し、既存iOS/外部Admin APIの入口やクライアント認証を変更しない。公式の[resource serverパターン](https://github.com/cloudflare/workers-oauth-provider/blob/main/docs/resource-servers.md)を再利用し、別の自作認可エンジンは追加しない。
+同じ公式認可サーバーを使用し、MCP /mcp とiOS /api/v1 を完全に別のresourceとして登録する。iOSの登録は org.shoug.link.staging:/oauth/callback 完全一致の公開client、scope は native:read, native:create, offline_access。MCPのloopback callbackと混在させない。既存 link-dev 側のWeb/API認証入口はそのまま維持する。Native用新resourceは同じ専用OAuth Worker上に追加する。Adminの新しい名前付き NativeAdmin は、session/一覧/詳細/通常発行の閉じたRPCだけを受け付け、既存のHono業務処理を再利用する。MCPとNativeは別々のトークン検証メソッドで独立照合する。追加の専用DBや別認可サービスは不要。
+
+- MCP Worker: NATIVE_ADMIN -> Staging Admin:NativeAdmin のService Bindingを追加。既存MCP bindingと認可KV一つを共有する。NATIVE_ENABLED / NATIVE_CREATE_ENABLED はNativeの独立フラグ。
+- Admin Worker: Web同梱entryにも NativeAdmin を名前付きexportし、既存 McpAdmin を維持。MCP_GRANTS bindingのvalidatorはresourceごとの異なるメソッドを持つ。Native grantだけでMCP側の操作はできず、逆も同じ。Adminの公開HTTP入口にnative RPCルートは追加しない。
+- iOS API契約: GET /api/v1/session は200 {"ok":true}。GET /api/v1/links、GET /api/v1/links/{id}、POST /api/v1/links は既存のレスポンス契約と同一。発行は目的URL・slug・titleに限定し、別の冪等名前空間を使用する。
+- ローカルworkerd統合: MCP/Nativeの相互resourceトークン拒否、nativeの固定callback同意、本人API session、read-only発行拒否、明示的な発行→再送1件→一覧・詳細照合→公開302、token失効を実測。実端末・Cloudflareでの最終確認は別途必要。
