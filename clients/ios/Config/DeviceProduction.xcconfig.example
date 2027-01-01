@@ -1,0 +1,10 @@
+// Copy to DeviceProduction.local.xcconfig (ignored); existing owner-only app.
+// Separate production public client. Never reuse staging or MCP client IDs.
+SL_AUTH_MODE = native-provider-production
+SL_ISSUER_HOST = mcp.link.shoug.org
+SL_PUBLIC_CLIENT_ID = <registered-production-native-public-client-id>
+SL_RESOURCE_PATH = /api/v1
+SL_AUTHORIZATION_PATH = /authorize
+SL_TOKEN_PATH = /oauth/token
+SL_REVOCATION_PATH = /oauth/token
+CODE_SIGN_STYLE = Manual

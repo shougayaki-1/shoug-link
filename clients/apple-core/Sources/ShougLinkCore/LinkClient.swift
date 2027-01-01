@@ -4,6 +4,9 @@ public enum Connection: Sendable { case signedOut, connected, expired }
 
 /// One actor per app. The extension can read only an existing, unexpired access token.
 public actor LinkClient {
+    public nonisolated let isProduction: Bool
+    public nonisolated let automaticSessionRefresh: Bool
+    public nonisolated let managementURL: URL
     private let oauth: OAuth
     private let store: any CredentialStore
     private let role: ClientRole
@@ -13,6 +16,9 @@ public actor LinkClient {
 
     public init(profile: PublicClient, role: ClientRole, store: any CredentialStore,
                 transport: any HTTPTransport = PrivateHTTP()) {
+        isProduction = profile.production
+        automaticSessionRefresh = profile.nativeProvider
+        managementURL = profile.managementURL
         oauth = OAuth(client: profile, transport: transport)
         self.store = store
         self.role = role
@@ -20,7 +26,7 @@ public actor LinkClient {
 
     public func connection() throws -> Connection {
         guard let value = try store.read() else { return .signedOut }
-        guard value.valid else { throw LinkError.storage }
+        guard value.valid(for: oauth.client) else { throw LinkError.storage }
         return value.expires.timeIntervalSinceNow > 5 ? .connected : .expired
     }
 
@@ -33,9 +39,12 @@ public actor LinkClient {
         let flow = try Authorization(client: oauth.client)
         let callback: URL
         do { callback = try await open(flow.url) }
-        catch { throw LinkError.callback }
+        catch { throw oauth.client.nativeProvider ? LinkError.browserCallback : LinkError.callback }
         guard epoch == generation else { throw LinkError.signIn }
-        let credentials = try await oauth.exchange(flow.exchange(callback))
+        let grant: [String: String]
+        do { grant = try flow.exchange(callback) }
+        catch { throw oauth.client.nativeProvider ? LinkError.callbackRejected : LinkError.callback }
+        let credentials = try await oauth.exchange(grant)
         guard epoch == generation, try store.read() == nil else { throw LinkError.signIn }
         try store.save(credentials)
         generation = UUID()
@@ -55,15 +64,27 @@ public actor LinkClient {
         return await oauth.revoke(previous)
     }
 
+    /// When the owner opens the app, refresh just before the short bearer expires.
+    /// No refresh credential or refresh request is available to the extension.
+    public func prepareForForeground() async throws -> Connection {
+        guard role == .app else { throw LinkError.signIn }
+        let local = try connection()
+        guard oauth.client.nativeProvider, local != .signedOut,
+              let current = try store.read(), current.valid(for: oauth.client),
+              current.expires.timeIntervalSinceNow <= 60, current.refresh != nil else { return local }
+        _ = try await renew(current, generation)
+        return try connection()
+    }
+
     public func restoreConnection() async throws {
-        guard let current = try store.read(), current.valid else { throw LinkError.signIn }
+        guard let current = try store.read(), current.valid(for: oauth.client) else { throw LinkError.signIn }
         if current.expires.timeIntervalSinceNow <= 5 {
             _ = try await renew(current, generation)
         }
     }
 
     private func renew(_ previous: Credentials, _ epoch: UUID) async throws -> Credentials {
-        guard role == .app, epoch == generation, let current = try store.read(), current.valid else {
+        guard role == .app, epoch == generation, let current = try store.read(), current.valid(for: oauth.client) else {
             throw LinkError.signIn
         }
         if previous != current {
@@ -85,7 +106,7 @@ public actor LinkClient {
 
     private func send(_ input: URLRequest, created: Bool = false) async throws -> Reply {
         let epoch = generation
-        guard var credential = try store.read(), credential.valid else { throw LinkError.signIn }
+        guard var credential = try store.read(), credential.valid(for: oauth.client) else { throw LinkError.signIn }
         var rotated = false
         if credential.expires.timeIntervalSinceNow <= 5 || renewing != nil {
             credential = try await renew(credential, epoch)
@@ -101,6 +122,9 @@ public actor LinkClient {
             guard epoch == generation, let latest = try store.read(),
                   role == .app || latest == credential else { throw LinkError.signIn }
             if reply.status == 401 && !rotated {
+                if oauth.client.nativeProvider && role == .extensionReader {
+                    throw LinkError.serverAuthentication
+                }
                 credential = try await renew(credential, epoch)
                 rotated = true
                 continue
@@ -108,7 +132,7 @@ public actor LinkClient {
             if reply.status == (created ? 201 : 200) { return reply }
             switch reply.status {
             case 400, 413, 422: throw LinkError.input
-            case 401: throw LinkError.signIn
+            case 401: throw oauth.client.nativeProvider ? LinkError.serverAuthentication : LinkError.signIn
             case 403: throw LinkError.refused
             case 409: throw LinkError.conflict
             case 429: throw LinkError.limited
@@ -117,7 +141,17 @@ public actor LinkClient {
         }
     }
 
-    private var endpoint: URL { PublicClient.origin.appending(path: "api/v1/links") }
+    private var endpoint: URL { oauth.client.apiBase.appending(path: "links") }
+
+    /// A locally readable token is not proof that the native API accepts it.
+    /// Called by the containing app, never by the share extension.
+    public func confirmConnection() async throws {
+        guard role == .app else { throw LinkError.signIn }
+        guard oauth.client.nativeProvider else { return }
+        struct Session: Decodable { let ok: Bool }
+        let reply = try await send(request(oauth.client.apiBase.appending(path: "session")))
+        guard try reply.decode(Session.self).ok else { throw LinkError.serverAuthentication }
+    }
 
     private func single(_ reply: Reply, createdFor input: CreateLink? = nil) throws -> ShortLink {
         let row = try reply.decode(LinkResponse.self)

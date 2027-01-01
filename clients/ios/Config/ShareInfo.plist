@@ -22,6 +22,8 @@
 	<string>$(AppIdentifierPrefix)</string>
 	<key>PublicOAuth</key>
 	<dict>
+		<key>authMode</key>
+		<string>$(SL_AUTH_MODE)</string>
 		<key>issuerHost</key>
 		<string>$(SL_ISSUER_HOST)</string>
 		<key>clientID</key>

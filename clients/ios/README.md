@@ -19,7 +19,7 @@ iOS 18 以降向けの検証用プロジェクト。標準の ShougLink スキ�
 
 本体・共有拡張では、転送先のパラメータ（`?`）や位置指定（`#`）を外してから短縮できる。何も選ばなければURLはそのまま。両方あるときは「転送先URLを整える」で選び、表示されたURLを確認する。商品や検索結果、ページ内の位置が変わる場合は「URLの変更を取り消す」で戻せる。選ぶだけでは送信せず、名前やスラッグは変わらない。ショートカットも「転送先URLの調整」の既定は「そのまま」で、調整後の転送先を確認してから作成する。
 
-共有拡張は Web URL を1件受け取って確認画面を表示する。転送先を手で書き換えたときは「元の URL に戻す」で共有元のURLに戻せる。名前、スラッグ、転送先も編集できる。未接続・期限切れの場合は一度閉じ、本体の接続画面から更新またはログアウトして再接続する。拡張内での OAuth とトークン更新は行わない。
+共有拡張は Web URL を1件受け取って確認画面を表示する。「短縮URLを発行」後に「コピーして完了」で短縮 URL だけを端末内へコピーし、元のアプリに戻る。上部の「完了」ではコピーしない。別の未確認入力や書きかけがある場合は「コピー」で画面を開いたままにする。転送先を手で書き換えたときは「元の URL に戻す」で共有元のURLに戻せる。名前、スラッグ、転送先も編集できる。未接続・期限切れの場合は一度閉じ、本体の接続画面から更新またはログアウトして再接続する。拡張内での OAuth とトークン更新は行わない。
 
 App Intents は作成・検索・URL 取得・コピー・PNG QR 生成・管理画面を開く操作に対応する。作成時は転送先と指定した名前・スラッグを確認し、検索時はお気に入りに絞り込める。すべての操作に端末の認証を求める。検索結果として Siri やショートカットに渡すのは短縮 URL と識別子だけ。
 
@@ -58,8 +58,12 @@ xcodebuild -project ShougLink.xcodeproj -scheme OfflineUITests \
 
 ## 実機検証の前提
 
+[本人の iPhone に検証版を入れる手順と合格条件](DEVICE-STAGING.md)。通常ビルドは引き続き未接続。
+
 #2 の専用 OAuth アプリと本人限定の権限、iOS のコールバック許可、Access の実際の検証、両ターゲットの署名と Keychain グループを承認後に確認する。既定のプロジェクトでは署名を無効にしている。署名・課金・配布・外部設定はこの手順で行わない。
 
-接続する場合の公開ビルド設定は SL_ISSUER_HOST、SL_PUBLIC_CLIENT_ID、SL_RESOURCE_PATH、SL_AUTHORIZATION_PATH、SL_TOKEN_PATH、必要な場合は SL_REVOCATION_PATH。両ターゲットで同じ公開値を使う。検証用の管理 API と同一チームの Access 発行元、登録した `org.shoug.link.staging:/oauth/callback` に限定する。値は Info.plist に入る。秘密鍵、トークン、client secret は設定しない。署名済みの AppIdentifierPrefix がない場合も接続を無効にする。
+接続する場合の公開ビルド設定は SL_AUTH_MODE、SL_ISSUER_HOST、SL_PUBLIC_CLIENT_ID、SL_RESOURCE_PATH、SL_AUTHORIZATION_PATH、SL_TOKEN_PATH、必要な場合は SL_REVOCATION_PATH。両ターゲットで同じ公開値を使う。公式 Provider モード（SL_AUTH_MODE=native-provider）は `https://mcp-dev.link.shoug.org/api/v1` の native 専用リソースに固定し、本体ではサーバーの接続確認が成功してから使用可能とする。従来モードは検証用の管理 API と同一チームの Access 発行元に限定する。いずれも登録した `org.shoug.link.staging:/oauth/callback` に限定する。値は Info.plist に入る。秘密鍵、トークン、client secret は設定しない。署名済みの AppIdentifierPrefix がない場合も接続を無効にする。
 
 実測と未確認事項は [本体と共有の検証記録](../../docs/verification/sl-025-ios.md) と [検索・再利用の検証記録](../../docs/verification/sl-025-reuse.md) を参照。
+
+本人のiPhoneを本番接続へ更新する場合は [本番接続版の署名と受入](DEVICE-PRODUCTION.md) を参照する。接続先と資格情報はステージングから分離する。

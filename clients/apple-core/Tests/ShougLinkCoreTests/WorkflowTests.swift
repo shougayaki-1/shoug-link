@@ -904,3 +904,204 @@ private func periodInList(_ settings: String) async throws -> PublicationPeriod 
         #expect(throws: LinkError.invalid) { try ShortLink(row) }
     }
 }
+
+private let nativeMetadata = [
+    "authMode":"native-provider", "issuerHost":"mcp-dev.link.shoug.org", "clientID":"synthetic-ios",
+    "resourcePath":"/api/v1", "authorizationPath":"/authorize",
+    "tokenPath":"/oauth/token", "revocationPath":"/oauth/token",
+]
+private let nativeGrant = #"{"access_token":"synthetic:grant:access","refresh_token":"synthetic:grant:refresh","token_type":"Bearer","expires_in":900,"scope":"native:read native:create offline_access"}"#
+
+@Test func nativeProviderPinnedProfileAndGrant() async throws {
+    let phone = try PublicClient(nativeMetadata)
+    #expect(phone.resource == "https://mcp-dev.link.shoug.org/api/v1")
+    #expect(phone.apiBase.absoluteString == phone.resource)
+    #expect(phone.revocation == phone.token)
+    #expect(phone.account != (try PublicClient(metadata)).account)
+    #expect(throws: LinkError.unconfigured) { try PublicClient(nativeMetadata, application: .macOS) }
+    for (key, value) in [
+        ("issuerHost", "example.test"), ("resourcePath", "/mcp"), ("authMode","other"),
+        ("authorizationPath","/other"), ("tokenPath","/other"), ("revocationPath",""),
+    ] {
+        var changed = nativeMetadata
+        changed[key] = value
+        #expect(throws: LinkError.unconfigured) { try PublicClient(changed) }
+    }
+    let flow = try Authorization(client: phone)
+    let values = URLComponents(url: flow.url, resolvingAgainstBaseURL: false)!.queryItems!
+    let params = Dictionary(uniqueKeysWithValues: values.map { ($0.name, $0.value ?? "") })
+    #expect(params["resource"] == phone.resource)
+    #expect(params["scope"] == "native:read native:create offline_access")
+    #expect(params["redirect_uri"] == PublicClient.redirect)
+    #expect(params["code_challenge_method"] == "S256")
+    let current = Credentials(access: "synthetic:grant:access", refresh: nil, expires: .distantFuture)
+    #expect(current.valid(for: phone) && !current.valid)
+    #expect(!Credentials(access: "not \r\n valid", refresh: nil, expires: .distantFuture).valid(for: phone))
+    for invalid in [
+        nativeGrant.replacingOccurrences(of: "native:create", with: "mcp:create"),
+        nativeGrant.replacingOccurrences(of: " native:create", with: ""),
+        nativeGrant.replacingOccurrences(of: #","scope":"native:read native:create offline_access""#, with: ""),
+        nativeGrant.replacingOccurrences(of: #""scope":"#, with: #""resource":"https://wrong.test/api/v1","scope":"#),
+    ] {
+        let oauth = OAuth(client: phone, transport: Fixture { _ in json(invalid) })
+        await #expect(throws: LinkError.authentication) {
+            try await oauth.exchange(["grant_type":"authorization_code","code":"synthetic"])
+        }
+    }
+}
+
+@MainActor
+@Test func nativeProviderSessionCreateReadAndUnavailableSharePreserveReceipt() async throws {
+    let phone = try PublicClient(nativeMetadata)
+    let store = Memory()
+    let transport = Fixture { req in
+        #expect(req.url?.host == "mcp-dev.link.shoug.org")
+        #expect(!req.httpShouldHandleCookies)
+        let path = req.url!.path
+        if path == "/oauth/token" {
+            #expect(req.value(forHTTPHeaderField: "Authorization") == nil)
+            if fields(req)["token"] != nil { return json("{}") }
+            #expect(fields(req)["resource"] == phone.resource)
+            return json(nativeGrant)
+        }
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic:grant:access")
+        if path == "/api/v1/session" { return json(#"{"ok":true}"#) }
+        if path == "/api/v1/links" && req.httpMethod == "POST" {
+            #expect(req.value(forHTTPHeaderField: "Idempotency-Key") != nil)
+            return json(autoBody, status: 201)
+        }
+        if path == "/api/v1/links/\(id)" { return json(autoBody) }
+        #expect(path == "/api/v1/links" && req.httpMethod == "GET")
+        return json(#"{"items":["# + listBody + #"],"nextCursor":"opaque"}"#)
+    }
+    let client = LinkClient(profile: phone, role: .app, store: store, transport: transport)
+    try await client.signIn { url in
+        let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+        let state = fields.first { $0.name == "state" }!.value!
+        return URL(string: PublicClient.redirect + "?code=synthetic&state=" + state)!
+    }
+    #expect(try await client.connection() == .connected)
+    try await client.confirmConnection()
+    let shared = try #require(store.read()).shared
+    #expect(shared.refresh == nil)
+    let mirror = Memory(shared)
+    let reader = LinkClient(profile: phone, role: .extensionReader, store: mirror, transport: transport)
+    #expect(try await reader.connection() == .connected)
+    let form = CreationForm(try CreateLink(destination: "https://site.test/path?private"))
+    await form.submit(using: reader)
+    let receipt = try #require(form.result)
+    #expect(receipt.shortURL.absoluteString == "https://short.test/demo01")
+    #expect(try await client.get(id: id) == receipt)
+    #expect(try await client.list().links.first?.shortURL == receipt.shortURL)
+    #expect(try await client.signOut())
+
+    let reject = Fixture { _ in json("{}", status: 401) }
+    let rejectedReader = LinkClient(profile: phone, role: .extensionReader, store: mirror, transport: reject)
+    let retry = CreationForm(try CreateLink(destination: "https://site.test/path?private"))
+    #expect(try await rejectedReader.connection() == .connected)
+    await retry.submit(using: rejectedReader)
+    #expect(retry.error == .serverAuthentication && retry.retrying && retry.result == nil)
+    await retry.submit(using: rejectedReader)
+    let attempts = await reject.requests
+    #expect(attempts.count == 2 && attempts.allSatisfy { $0.url?.path == "/api/v1/links" })
+    #expect(Set(attempts.compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }).count == 1)
+    #expect(mirror.read() == shared)
+}
+
+@Test func nativeProviderRejectsLocalConnectionWithoutServerApproval() async throws {
+    let phone = try PublicClient(nativeMetadata)
+    let credential = Credentials(access: "sample:access", refresh: "sample:refresh", expires: .distantFuture)
+    let transport = Fixture { _ in json(#"{"ok":false}"#) }
+    let client = LinkClient(profile: phone, role: .app, store: Memory(credential), transport: transport)
+    #expect(try await client.connection() == .connected)
+    await #expect(throws: LinkError.serverAuthentication) { try await client.confirmConnection() }
+    #expect(await transport.requests.count == 1)
+}
+
+@Test func nativeBrowserReturnStagesDoNotExchangeUnverifiedCallback() async throws {
+    let profile = try PublicClient(nativeMetadata)
+    let transport = Fixture { _ in json("{}", status: 400) }
+    let store = Memory()
+    let client = LinkClient(profile: profile, role: .app, store: store, transport: transport)
+    // Do not turn a browser cancellation/start failure into a state mismatch.
+    await #expect(throws: LinkError.browserCallback) {
+        try await client.signIn { _ in throw LinkError.callback }
+    }
+    // A callback supplied by the browser is still not trusted until validated.
+    await #expect(throws: LinkError.callbackRejected) {
+        try await client.signIn { _ in URL(string: PublicClient.redirect + "?state=not-the-state&code=synthetic")! }
+    }
+    #expect(await transport.requests.isEmpty && store.read() == nil)
+    // Authorization callback validated, but the token server rejected exchange.
+    await #expect(throws: LinkError.authentication) {
+        try await client.signIn { url in
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+            let state = items.first { $0.name == "state" }!.value!
+            return URL(string: PublicClient.redirect + "?state=" + state + "&code=synthetic")!
+        }
+    }
+    #expect(await transport.requests.count == 1 && store.read() == nil)
+}
+
+@Test func nativeForegroundRefreshesNearExpiryBeforeShareWithoutRepeatedLogin() async throws {
+    let profile = try PublicClient(nativeMetadata)
+    let nearlyExpired = Credentials(access: "sample:old:token", refresh: "sample:granted:refresh",
+                                    expires: Date().addingTimeInterval(30))
+    let store = Memory(nearlyExpired)
+    let transport = Fixture { request in
+        #expect(request.url == profile.token)
+        let params = fields(request)
+        #expect(params["grant_type"] == "refresh_token")
+        #expect(params["refresh_token"] == nearlyExpired.refresh)
+        #expect(params["resource"] == profile.resource)
+        return json(nativeGrant)
+    }
+    let app = LinkClient(profile: profile, role: .app, store: store, transport: transport)
+    #expect(try await app.prepareForForeground() == .connected)
+    #expect(store.read()?.access == "synthetic:grant:access")
+    #expect(store.read()?.shared.refresh == nil)
+    #expect(try await app.prepareForForeground() == .connected)
+    #expect(await transport.requests.count == 1)
+    let extensionStore = Memory(try #require(store.read()).shared)
+    let reader = LinkClient(profile: profile, role: .extensionReader, store: extensionStore, transport: transport)
+    await #expect(throws: LinkError.signIn) { try await reader.prepareForForeground() }
+    #expect(await transport.requests.count == 1)
+    #expect(extensionStore.read()?.refresh == nil)
+}
+
+@Test func productionProviderStaysSeparateFromStageAndLegacyClients() async throws {
+    let stage = try PublicClient(nativeMetadata)
+    var prodSettings = nativeMetadata
+    prodSettings["authMode"] = "native-provider-production"
+    prodSettings["issuerHost"] = "mcp.link.shoug.org"
+    let prod = try PublicClient(prodSettings)
+    #expect(prod.resource == "https://mcp.link.shoug.org/api/v1")
+    #expect(prod.apiBase.absoluteString == prod.resource)
+    #expect(prod.issuer == "https://mcp.link.shoug.org")
+    #expect(prod.managementURL.absoluteString == "https://link.shoug.org")
+    #expect(stage.managementURL.absoluteString == "https://link-dev.shoug.org")
+    #expect(prod.account != stage.account && prod.callback == stage.callback)
+    #expect(throws: LinkError.unconfigured) { try PublicClient(prodSettings, application: .macOS) }
+    var crossed = prodSettings
+    crossed["issuerHost"] = "mcp-dev.link.shoug.org"
+    #expect(throws: LinkError.unconfigured) { try PublicClient(crossed) }
+    crossed = nativeMetadata
+    crossed["issuerHost"] = "mcp.link.shoug.org"
+    #expect(throws: LinkError.unconfigured) { try PublicClient(crossed) }
+    let flow = try Authorization(client: prod)
+    let params = URLComponents(url: flow.url, resolvingAgainstBaseURL: false)!.queryItems!
+    #expect(params.first { $0.name == "resource" }?.value == prod.resource)
+    #expect(params.first { $0.name == "scope" }?.value == "native:read native:create offline_access")
+    let staleStageCallback = URL(string: prod.callback+"?state="+flow.state+"&code=synthetic&iss=https%3A%2F%2Fmcp-dev.link.shoug.org")!
+    #expect(throws: LinkError.callback) { try flow.exchange(staleStageCallback) }
+
+    let valid = Credentials(access:"sample:prod:token",refresh:"sample:prod:refresh",expires:.distantFuture)
+    let transport = Fixture { request in
+        #expect(request.url?.absoluteString == "https://mcp.link.shoug.org/api/v1/session")
+        return json(#"{"ok":true}"#)
+    }
+    let client = LinkClient(profile:prod,role:.app,store:Memory(valid),transport:transport)
+    #expect(client.isProduction && client.managementURL.absoluteString == "https://link.shoug.org")
+    try await client.confirmConnection()
+    #expect(await transport.requests.count == 1)
+}

@@ -9,6 +9,7 @@ struct HomeView: View {
     let copy: (URL) -> Void
     @State private var connection: Connection?
     @State private var busy = false
+    @State private var reloading = false
     @State private var error = ""
     @State private var warning = ""
     @State private var form = CreationForm()
@@ -25,11 +26,11 @@ struct HomeView: View {
                     TabView(selection: $page) {
                         Tab("短縮", systemImage: "link", value: Page.create) {
                             NavigationStack {
-                                ComposeView(client: client, form: form, sharing: false, copy: copy) {
+                                ComposeView(client: client, form: form, sharing: false, copy: copy, showRecent: {
                                     // An old query, favorites filter or detail must not hide a new link.
                                     searchSession = UUID()
                                     page = .search
-                                }
+                                })
                             }
                         }
                         Tab("検索", systemImage: "magnifyingglass", value: Page.search) {
@@ -39,13 +40,13 @@ struct HomeView: View {
                         Tab("接続", systemImage: "person.crop.circle", value: Page.account) {
                             NavigationStack { account(client) }
                         }
-                    }.disabled(busy)
+                    }.disabled(busy || reloading)
                 } else {
                     NavigationStack { account(client) }
                 }
             } else {
                 ContentUnavailableView("接続設定がありません", systemImage: "lock.shield",
-                                       description: Text("承認済みの検証版が必要です。"))
+                                       description: Text("承認済みの接続設定が必要です。"))
             }
         }
         .tint(Color(red: 0.03, green: 0.44, blue: 0.45))
@@ -73,7 +74,7 @@ struct HomeView: View {
         Form {
             Section {
                 Label("shoug-link", systemImage: "link.circle.fill").font(.title.bold())
-                Text("検証用のリンク管理に接続します。認証はシステムのブラウザで行います。")
+                Text(client.isProduction ? "本番のリンク管理に接続します。" : "ステージング（検証用）のリンク管理に接続します。")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -89,7 +90,10 @@ struct HomeView: View {
                     }
                     if connection == .connected {
                         Label("接続済み", systemImage: "checkmark.circle")
-                        Link("管理画面を開く", destination: PublicClient.origin)
+                        Link("管理画面を開く", destination: client.managementURL)
+                    }
+                    if connection == nil && !error.isEmpty {
+                        Button("接続を確認") { run {} }.accessibilityIdentifier("checkConnection")
                     }
                     if connection != nil || !error.isEmpty {
                         Button("ログアウト", role: .destructive) {
@@ -98,22 +102,29 @@ struct HomeView: View {
                         }.accessibilityIdentifier("signOut").disabled(form.sending)
                     }
                 }
-                if busy { ProgressView("処理中") }
+                if busy || reloading { ProgressView("処理中") }
                 if !error.isEmpty { Label(error, systemImage: "exclamationmark.triangle") }
                 if !warning.isEmpty { Text(warning) }
-            }.disabled(busy)
+            }.disabled(busy || reloading)
         }.navigationTitle("接続")
     }
 
-    private func reload() async {
+    private func reload(automaticallyRenew: Bool = true) async {
+        guard !reloading else { return }
+        reloading = true
+        defer { reloading = false }
+        var local: Connection?
         do {
-            connection = try await client?.connection()
+            local = try await client?.connection()
+            if automaticallyRenew { local = try await client?.prepareForForeground() }
+            if local == .connected { try await client?.confirmConnection() }
+            connection = local
             if connection == .signedOut {
                 form = CreationForm()
                 page = .create
             }
         }
-        catch { connection = nil; self.error = LinkError.message(error) }
+        catch { connection = local == .expired ? .expired : nil; self.error = LinkError.message(error) }
     }
 
     private func signOut(_ client: LinkClient) {
@@ -133,7 +144,8 @@ struct HomeView: View {
         Task {
             do { try await action() }
             catch { self.error = LinkError.message(error) }
-            await reload()
+            // A user-triggered action that already attempted renewal must not repeat it.
+            await reload(automaticallyRenew: false)
             busy = false
         }
     }

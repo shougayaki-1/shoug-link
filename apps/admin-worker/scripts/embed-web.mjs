@@ -67,7 +67,7 @@ if (import.meta.main) {
   rmSync(output, {force:true});
   const assets = readWebAssets(fileURLToPath(new URL('../../admin-web/dist/', import.meta.url)));
   const source = "import { createDirectWorker } from './direct-assets.js';\n" +
-    "export { McpAdmin } from './worker.js';\n" +
+    "export { McpAdmin, NativeAdmin } from './worker.js';\n" +
     'export default createDirectWorker(new Map(' + JSON.stringify([...assets]) + '));\n';
   const bytes = Buffer.byteLength(source);
   if (bytes > budget) throw new Error('Generated Web module exceeds the local review budget');

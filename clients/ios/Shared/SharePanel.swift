@@ -18,7 +18,7 @@ struct SharePanel: View {
                     ContentUnavailableView("短縮できません", systemImage: "lock.shield", description: Text(message))
                 } else if let form, let client {
                     ComposeView(client: client, form: form, sharing: true, copy: copy,
-                                originalDestination: originalDestination)
+                                originalDestination: originalDestination, finishAfterCopy: finish)
                 } else {
                     ProgressView("共有されたリンクを確認中")
                 }
@@ -42,7 +42,9 @@ struct SharePanel: View {
         .task {
             guard let client else { message = LinkError.unconfigured.localizedDescription; return }
             guard (try? await client.connection()) == .connected else {
-                message = "shoug-link 本体で接続を確認し、もう一度共有してください。"
+                message = client.automaticSessionRefresh
+                    ? "shoug-link 本体を一度開いてから、もう一度共有してください。有効期間内なら自動更新され、再ログインは不要です。"
+                    : "shoug-link 本体で接続を確認し、もう一度共有してください。"
                 return
             }
             guard form == nil else { return }

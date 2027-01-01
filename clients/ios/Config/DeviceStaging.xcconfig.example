@@ -1,0 +1,12 @@
+// Copy to DeviceStaging.local.xcconfig (ignored); for ShougLink scheme only.
+// Registered public native client, never use a Web/MCP client or a client secret.
+SL_AUTH_MODE = native-provider
+SL_ISSUER_HOST = mcp-dev.link.shoug.org
+SL_PUBLIC_CLIENT_ID = <registered-native-public-client-id>
+SL_RESOURCE_PATH = /api/v1
+SL_AUTHORIZATION_PATH = /authorize
+SL_TOKEN_PATH = /oauth/token
+SL_REVOCATION_PATH = /oauth/token
+// Use the approved existing signing team; this file is never committed with IDs.
+DEVELOPMENT_TEAM = <approved-development-team>
+CODE_SIGN_STYLE = Automatic
