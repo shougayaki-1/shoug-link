@@ -3,6 +3,7 @@ import {validAccessConfig,type AccessConfig} from './index.js';
 export interface McpSettings {
   MCP_ENABLED?:string;
   MCP_AUTH_MODE?:string;
+  ADMIN_API_ENABLED?:string;
   NATIVE_ENABLED?:string;
   NATIVE_CREATE_ENABLED?:string;
   MCP_ORIGIN?:string;
@@ -21,12 +22,20 @@ export interface McpSettings {
 export function mcpAccess(env:McpSettings):AccessConfig|null {
   const {MCP_ORIGIN:origin,ADMIN_ORIGIN:admin,ACCESS_ISSUER:issuer,
     MCP_ACCESS_AUDIENCE:audience,ACCESS_OWNER_SUBJECT:ownerSubject}=env;
+  // The dedicated Provider Worker does not need a placeholder application
+  // audience for an explicitly disabled legacy external API. The Admin
+  // Worker retains its existing API audience, if configured, and all present
+  // audiences must still be valid and distinct. Legacy/unknown modes retain
+  // the original three-audience requirement.
+  const apiOptional=env.MCP_AUTH_MODE==='oauth-provider' && env.ADMIN_API_ENABLED==='false';
+  const audiences=[env.ACCESS_AUDIENCE,env.WEB_ACCESS_AUDIENCE,audience]
+    .filter(value=>value!==undefined);
   if (env.MCP_ENABLED!=='true' || !origin || !admin || !issuer || !audience || !ownerSubject ||
-      !env.ACCESS_AUDIENCE || !env.WEB_ACCESS_AUDIENCE || admin===origin ||
-      new Set([env.ACCESS_AUDIENCE,env.WEB_ACCESS_AUDIENCE,audience]).size!==3) return null;
+      (!apiOptional&&!env.ACCESS_AUDIENCE) || !env.WEB_ACCESS_AUDIENCE || admin===origin ||
+      new Set(audiences).size!==audiences.length) return null;
   const config={issuer,audience,origin,ownerSubject};
   if (!validAccessConfig(config) ||
-      !validAccessConfig({...config,origin:admin,audience:env.ACCESS_AUDIENCE}) ||
+      (env.ACCESS_AUDIENCE!==undefined && !validAccessConfig({...config,origin:admin,audience:env.ACCESS_AUDIENCE})) ||
       !validAccessConfig({...config,origin:admin,audience:env.WEB_ACCESS_AUDIENCE})) return null;
   for (const site of [origin,admin]) {
     const host=new URL(site).hostname;

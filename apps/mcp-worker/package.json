@@ -6,6 +6,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.json",
     "test": "node --test test/*.test.mjs",
+    "test:provider": "node test/run-provider-rpc.mjs",
     "bundle": "tsc -p tsconfig.json && esbuild dist/index.js --bundle --minify --format=esm --platform=browser --conditions=workerd,worker,browser --target=es2022 --external:cloudflare:workers --outfile=dist/worker.mjs",
     "bundle:oauth": "tsc -p tsconfig.json && esbuild dist/oauth-worker.js --bundle --minify --format=esm --platform=browser --conditions=workerd,worker,browser --target=es2022 --external:cloudflare:workers --outfile=dist/oauth-worker.mjs"
   },
@@ -22,6 +23,7 @@
     "@modelcontextprotocol/client": "2.6.0",
     "@shoug-link/admin-worker": "workspace:*",
     "esbuild": "0.28.2",
-    "jsqr": "1.4.0"
+    "jsqr": "1.4.0",
+    "miniflare": "4.20260205.0"
   }
 }

@@ -1,0 +1,29 @@
+// Reproduce the actual OAuth Provider and named Worker RPC acceptance in CI.
+// Only newly generated, in-memory synthetic DB/KV and loopback networking.
+import {mkdtemp,cp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createRequire} from 'node:module';
+import {execFileSync} from 'node:child_process';
+import {build} from 'esbuild';
+
+const root=fileURLToPath(new URL('../../../',import.meta.url));
+const entry=createRequire(import.meta.url).resolve('miniflare');
+const proof=await mkdtemp(join(tmpdir(),'shoug-link-provider-ci-'));
+const bundle=(input,output)=>build({entryPoints:[join(root,input)],outfile:join(proof,output),
+  bundle:true,minify:true,format:'esm',platform:'browser',target:'es2022',conditions:['workerd','worker','browser'],
+  external:['cloudflare:workers']});
+try {
+  await cp(join(root,'packages/core-db/migrations'),join(proof,'migrations'),{recursive:true});
+  // The standard workspace build has already produced the Web assets and
+  // worker JS; embed the same Web shell as the deployment entrypoint.
+  execFileSync(process.execPath,['apps/admin-worker/scripts/embed-web.mjs'],{cwd:root,stdio:'inherit'});
+  await Promise.all([
+    bundle('apps/mcp-worker/dist/oauth-worker.js','mcp.js'),
+    bundle('apps/admin-worker/dist/direct-entry.js','direct.js'),
+    bundle('apps/redirect-worker/dist/index.js','redirect.js'),
+  ]);
+  execFileSync(process.execPath,['apps/mcp-worker/test/provider-rpc.mjs',entry,proof,'--with-web'],
+    {cwd:root,stdio:'inherit',timeout:120_000});
+} finally {await rm(proof,{recursive:true,force:true});}

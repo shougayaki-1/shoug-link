@@ -5,6 +5,7 @@ import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client
 import {config,alternate,assertion,getKey,secretFree,setup,signed} from '../../admin-worker/test/fixture.mjs';
 import {invokeMcp} from '../../admin-worker/dist/mcp.js';
 import {serve} from '../dist/index.js';
+import {mcpAccess} from '@shoug-link/access/mcp';
 
 const aud='c'.repeat(64);
 const origin='https://tools.test',url=origin+'/mcp';
@@ -19,6 +20,21 @@ const writes={MCP_CREATE_ENABLED:'true'};
 const item={...secretFree,slug:'demo',title:'Synthetic link',idempotencyKey:'demo-0001'};
 const auth={authorization:'Bearer oauth:synthetic.opaque','cf-access-jwt-assertion':token};
 const keys=['assertion','args','tool'];
+
+test('the disabled legacy API needs no invented audience only in explicit Provider mode',()=>{
+  const {ACCESS_AUDIENCE:api,...withoutApi}=settings;
+  assert.equal(mcpAccess(withoutApi),null);
+  assert.equal(mcpAccess({...withoutApi,ADMIN_API_ENABLED:'false'}),null);
+  assert.equal(mcpAccess({...withoutApi,MCP_AUTH_MODE:'oauth-provider'}),null);
+  assert.equal(mcpAccess({...withoutApi,MCP_AUTH_MODE:'oauth-provider',ADMIN_API_ENABLED:'true'}),null);
+  const provider={...withoutApi,MCP_AUTH_MODE:'oauth-provider',ADMIN_API_ENABLED:'false'};
+  assert.equal(mcpAccess(provider)?.audience,aud);
+  assert.equal(mcpAccess({...provider,WEB_ACCESS_AUDIENCE:aud}),null);
+  assert.equal(mcpAccess({...provider,WEB_ACCESS_AUDIENCE:undefined}),null);
+  assert.equal(mcpAccess({...provider,ACCESS_AUDIENCE:aud}),null);
+  assert.equal(mcpAccess({...provider,ACCESS_AUDIENCE:''}),null);
+  assert.equal(mcpAccess({...provider,ACCESS_AUDIENCE:api})?.audience,aud);
+});
 
 const makeRequest=({headers={},path=url,body,method='POST'}={})=>new Request(path,{
   method,headers:{...auth,accept:'application/json, text/event-stream','content-type':'application/json',...headers},
