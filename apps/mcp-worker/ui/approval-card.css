@@ -1,0 +1,41 @@
+:root{color-scheme:light dark;--bg:var(--color-background-primary,#fff);--fg:var(--color-text-primary,#192331);--line:var(--color-border-secondary,#d6dfe9);--muted:var(--color-text-secondary,#59677a);--accent:#156ed0;--soft:#e8f2ff;--ok:#116a44;--ok-bg:#e6f6eb;--warn:#835507;--warn-bg:#fff5dc;--bad:#b4232a;--bad-bg:#fcebed}
+:root[data-theme="dark"]{--bg:var(--color-background-primary,#202329);--fg:var(--color-text-primary,#f2f5fa);--line:var(--color-border-secondary,#46525e);--muted:var(--color-text-secondary,#b2bdcb);--accent:#83c0ff;--soft:#29465e;--ok:#8ee1b2;--ok-bg:#1b4430;--warn:#ffdf9c;--warn-bg:#3b301b;--bad:#ffc5cc;--bad-bg:#48252b}
+@media(prefers-color-scheme:dark){:root:not([data-theme]){--bg:#202329;--fg:#f2f5fa;--line:#46525e;--muted:#b2bdcb;--accent:#83c0ff;--soft:#29465e;--ok:#8ee1b2;--ok-bg:#1b4430;--warn:#ffdf9c;--warn-bg:#3b301b;--bad:#ffc5cc;--bad-bg:#48252b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,sans-serif}
+main{margin:0 auto;max-width:690px;padding:16px 18px 18px;min-width:0}
+h1,h2,p{margin:0}h1{font-size:22px;letter-spacing:-.02em}h2{font-size:16px;font-weight:650}
+.head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:5px}
+.brand{font-size:13px;font-weight:700;color:var(--accent)}
+.badge{font-size:12px;font-weight:650;padding:4px 8px;border-radius:7px;color:var(--warn);background:var(--warn-bg)}
+.badge[data-status="applied"]{color:var(--ok);background:var(--ok-bg)}
+.badge[data-status="rejected"],.badge[data-status="expired"],.badge[data-status="stale"]{color:var(--muted);background:var(--soft)}
+.muted{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+#target{margin:12px 0;padding:11px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.short{font-weight:600;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;margin:2px 0}
+#link-title{font-weight:700;overflow-wrap:anywhere}
+#change-list{display:grid;gap:11px;padding:12px 0}
+.change{padding-bottom:11px;border-bottom:1px solid var(--line)}
+.changes{display:grid;grid-template-columns:minmax(0,1fr) 24px minmax(0,1fr);align-items:center;gap:7px;margin-top:7px}
+.before,.after{border-radius:8px;padding:9px 11px;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.before{background:transparent;border:1px solid var(--line);color:var(--muted)}
+.after{background:var(--soft);font-weight:650}
+.arrow{text-align:center;color:var(--muted)}
+.label{display:block;font-size:12px;color:var(--muted);font-weight:500;margin-bottom:3px}
+.note{margin-top:7px;color:var(--muted);font-size:13px}
+button,input{font:inherit;min-height:44px}
+button{font-weight:650;border-radius:8px;padding:8px 13px;cursor:pointer;color:var(--fg);background:var(--bg);border:1px solid var(--line)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme="dark"] button.primary{color:#142333}
+button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:3px}button:disabled{opacity:.55;cursor:default}
+.actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin:14px 0 7px}
+#outcome{padding:11px;border-radius:8px;background:var(--ok-bg);color:var(--ok);font-weight:650;margin:12px 0}
+#outcome[data-status="rejected"],#outcome[data-status="expired"],#outcome[data-status="stale"]{background:var(--soft);color:var(--muted)}
+#message:not(:empty){margin:10px 0;font-size:13px;color:var(--muted)}
+#message[data-error="true"]{color:var(--bad);background:var(--bad-bg);padding:10px;border-radius:7px}
+#fallback{margin-top:10px}
+#fallback label{font-size:13px;color:var(--muted);display:block}
+#approval-url{border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);width:100%;padding:8px;font-size:13px}
+[hidden]{display:none!important}
+@media(max-width:480px){.change.long-value .changes{grid-template-columns:1fr}.change.long-value .arrow{transform:rotate(90deg)}}
+@media(max-width:360px){main{padding:12px}.actions button{flex:1 1 120px}.changes{grid-template-columns:1fr}.arrow{transform:rotate(90deg)}}
