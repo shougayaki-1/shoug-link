@@ -38,3 +38,12 @@ node apps/mcp-worker/test/provider-rpc.mjs "$MINIFLARE_ENTRY" "$proof"
 - Admin Worker: Web同梱entryにも NativeAdmin を名前付きexportし、既存 McpAdmin を維持。MCP_GRANTS bindingのvalidatorはresourceごとの異なるメソッドを持つ。Native grantだけでMCP側の操作はできず、逆も同じ。Adminの公開HTTP入口にnative RPCルートは追加しない。
 - iOS API契約: GET /api/v1/session は200 {"ok":true}。GET /api/v1/links、GET /api/v1/links/{id}、POST /api/v1/links は既存のレスポンス契約と同一。発行は目的URL・slug・titleに限定し、別の冪等名前空間を使用する。
 - ローカルworkerd統合: MCP/Nativeの相互resourceトークン拒否、nativeの固定callback同意、本人API session、read-only発行拒否、明示的な発行→再送1件→一覧・詳細照合→公開302、token失効を実測。実端末・Cloudflareでの最終確認は別途必要。
+
+## 2027-01-01 専用Stagingの実受入記録
+
+- Accessの本人限定policy・app ID/audienceと既存Web/APIを保全し、専用ホストの `/authorize` だけをAccessで保護、MCP/nativeは公式Providerのresource tokenで保護する構成へ移行。匿名MCP・nativeは401、認可入口は302、別resourceの公開メタデータとPKCE S256を確認した。
+- 公式Codex CLIで本人が読み取りscopeに同意し、Codex app-serverの正式MCP接続で7個の読み取りツールを確認した。iPhone実機から発行した合成リンク1件をMCPから検索・詳細取得し、PNGのQRを復号して短縮URLが一致した。実機→DB→MCPの同一対象の照合済み。
+- iPhone実機のOAuth接続・合成短縮リンク発行は成功。ステージングに1件・revision 1・転送条件302が保存された。公開短縮URLの実転送についてMacからのGETは403だったため、HTTP転送の実受入は未完了とし、保存された転送条件のみをもって成功扱いにしない。
+- 同意画面のブラウザ互換性修正: 公式Providerが登録済みcallbackを厳密検証する前提で、CSP `form-action` に当該loopback originまたは許可済みnative schemeだけを追加し、既存のform先・frame拒否・その他のCSPを維持。HTMLのReferrer-Policyをstrict-originにすることで、Chromium/WebKitがフォームPOSTに正規Originを送り、exact Origin/CSRFの検証を保持する。URLのpath・queryは送らない。303と明示的HTML Content-Typeで同意完了後のcallbackを返す。合成実ブラウザと実Mac/iPhoneで確認した。
+- MCPの発行フラグは共有Adminと専用Workerの双方でのみONにする。既存read-onlyのOAuth grantは昇格しない（切替後も正式クライアントから7ツールのみを確認）。発行scopeは別のclientで本人が明示同意した。新しい正式Codex MCP接続の9ツールを確認し、example.com宛の合成短縮リンクを1件発行、同一idempotency keyで再送して同一結果、検索・詳細・PNG QR復号まで照合した。ルール評価はOFFを維持。
+- 本番、既存Web/APIの認証、実利用リンク、追加課金、外部DBコピーは変更していない。本人識別子、OAuthトークン、実クライアントの鍵・コードは証跡へ記載しない。
