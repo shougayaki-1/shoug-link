@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<title>変更の確認（合成試作）</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#192331;--line:#d6dfe9;--muted:#59677a;--accent:#156ed0;--soft:#e8f2ff;--ok:#116a44;--ok-bg:#e6f6eb;--warn:#835507;--warn-bg:#fff5dc}
+:root[data-theme="dark"]{--bg:#202329;--fg:#f2f5fa;--line:#46525e;--muted:#b2bdcb;--accent:#83c0ff;--soft:#29465e;--ok:#8ee1b2;--ok-bg:#1b4430;--warn:#ffdf9c;--warn-bg:#3b301b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,sans-serif}
+main{margin:0 auto;max-width:690px;padding:18px;min-width:0}
+h1,h2,p{margin:0}h1{font-size:23px;letter-spacing:-.02em}h2{font-size:16px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{font-size:13px;font-weight:700;color:var(--accent)}.demo{font-size:12px;font-weight:650;padding:3px 8px;border-radius:6px;color:var(--warn);background:var(--warn-bg)}
+.muted{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+#target{margin:14px 0;padding:13px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+#short-url{font-weight:700;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;margin-top:4px}
+#change-list{display:grid;gap:14px;padding:14px 0}
+.change{padding-bottom:12px;border-bottom:1px solid var(--line)}.changes{display:grid;grid-template-columns:minmax(0,1fr) 26px minmax(0,1fr);align-items:center;gap:6px;margin-top:7px}
+.old,.new{border-radius:8px;padding:10px 12px;min-width:0;overflow-wrap:anywhere}
+.old{background:transparent;border:1px solid var(--line);color:var(--muted)}.new{background:var(--soft);font-weight:650}
+.arrow{text-align:center;color:var(--muted)}.label{display:block;font-size:12px;color:var(--muted);font-weight:500;margin-bottom:3px}
+button{font:inherit;font-weight:650;min-height:44px;border-radius:8px;padding:9px 13px;cursor:pointer;color:var(--fg);background:var(--bg);border:1px solid var(--line)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme="dark"] button.primary{color:#142333}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:3px}button:disabled{opacity:.55;cursor:default}
+.actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;padding-top:12px}
+.hint{font-size:13px;color:var(--muted);margin-top:10px}
+#result{padding:12px;border-radius:8px;background:var(--ok-bg);color:var(--ok);font-weight:650}
+[hidden]{display:none!important}
+@media(max-width:480px){.change.long-value .changes{grid-template-columns:1fr}.change.long-value .arrow{transform:rotate(90deg)}}
+@media(max-width:360px){main{padding:12px}.changes{grid-template-columns:1fr}.arrow{transform:rotate(90deg)}.actions button{flex:1 1 120px}}
+</style>
+</head>
+<body>
+<main>
+ <div class="head"><span class="brand">Shoug Link</span><span class="demo">合成UI試作</span></div>
+ <h1>変更内容を確認</h1>
+ <p class="muted">次の変更を承認しますか？</p>
+ <div id="target"><span class="muted">対象リンク</span><p id="short-url"></p><p id="revision" class="muted"></p></div>
+ <h2>変更前 → 変更後</h2>
+ <div id="change-list"></div>
+ <p id="expiry" class="muted"></p>
+ <div id="result" role="status" hidden></div>
+ <div class="actions"><button type="button" id="cancel" disabled>キャンセル</button><button type="button" class="primary" id="approve" disabled>承認する</button></div>
+ <p class="hint">操作感を試すためのデモです。実データは変更されません。実運用では管理Webで本人確認・正確な差分確認後に実行します。</p>
+</main>
+<script>/* js */</script>
+</body></html>

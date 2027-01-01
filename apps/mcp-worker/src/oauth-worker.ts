@@ -2,7 +2,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import {OAuthAuthorizationServer,OAuthResourceServer,OAuthError,type AuthRequest,type ConsentDescription,type ValidatedAccessToken} from '@cloudflare/workers-oauth-provider';
 import {accessKeys,verifyOwnerAssertion,type AccessConfig} from '@shoug-link/access';
 import {accessOwnerCurrent} from '@shoug-link/access/owner';
-import {mcpAccess} from '@shoug-link/access/mcp';
+import {mcpAccess,mcpManagementResource} from '@shoug-link/access/mcp';
 import {nativeInvocation,providerProof,providerToken,type ProviderProof} from '@shoug-link/admin-contract/mcp';
 import {serveAuthorized,servePublicDiscovery,type McpEnv} from './index.js';
 
@@ -12,7 +12,7 @@ export interface OAuthEnv extends McpEnv {
 }
 type OwnerProps={issuer:string;subject:string;resource:string};
 type AccessCtx=ExecutionContext&{access?:{aud?:string}};
-const scopeRead='mcp:read',scopeCreate='mcp:create',scopeAnalytics='mcp:analytics',nativeRead='native:read',nativeCreate='native:create';
+const scopeRead='mcp:read',scopeCreate='mcp:create',scopePropose='mcp:propose',scopeMetadata='mcp:metadata',scopeAnalytics='mcp:analytics',nativeRead='native:read',nativeCreate='native:create';
 const grantLifetime=7*24*60*60;
 const nativeCallback='org.shoug.link.staging:/oauth/callback';
 // OpenAI's fixed callback for OAuth servers completing RFC 9207 issuer
@@ -21,6 +21,8 @@ const chatgptCallback='https://chatgpt.com/connector_platform_oauth_redirect';
 const chatgptScopes=[scopeRead,scopeAnalytics,'offline_access'];
 const chatgptEnabled=(env:OAuthEnv)=>env.MCP_CHATGPT_ENABLED==='true'&&['https://mcp-dev.link.shoug.org','https://mcp.link.shoug.org'].includes(env.MCP_ORIGIN??'')&&
   env.MCP_ENABLED==='true'&&env.MCP_ANALYTICS_ENABLED==='true';
+const managementPath='/mcp/manage';
+const managementResource=(env:OAuthEnv)=>chatgptEnabled(env)?mcpManagementResource(env):null;
 const API='/api/v1';
 const headers={
   'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
@@ -37,13 +39,14 @@ function configFor(env:OAuthEnv) {
 function resources(config:AccessConfig,env:OAuthEnv) {
   return [
     ...(env.MCP_ENABLED==='true'?[config.origin+'/mcp']:[]),
+    ...(managementResource(env)?[managementResource(env)!]:[]),
     ...(env.NATIVE_ENABLED==='true'&&env.NATIVE_ADMIN?[config.origin+API]:[]),
   ];
 }
 function resourceScopes(config:AccessConfig,env:OAuthEnv,resource:string):string[] {
-  if(resource===config.origin+'/mcp'&&env.MCP_ENABLED==='true') return [
+  if((resource===config.origin+'/mcp'||resource===managementResource(env))&&env.MCP_ENABLED==='true') return [
     scopeRead,...(env.MCP_CREATE_ENABLED==='true'?[scopeCreate]:[]),
-    ...(env.MCP_ANALYTICS_ENABLED==='true'?[scopeAnalytics]:[]),'offline_access'];
+    ...(env.MCP_APPROVALS_ENABLED==='true'?[scopePropose]:[]),...(env.MCP_METADATA_ENABLED==='true'?[scopeMetadata]:[]),...(env.MCP_ANALYTICS_ENABLED==='true'?[scopeAnalytics]:[]),'offline_access'];
   if(resource===config.origin+API&&env.NATIVE_ENABLED==='true'&&env.NATIVE_ADMIN) return [
     nativeRead,...(env.NATIVE_CREATE_ENABLED==='true'?[nativeCreate]:[]),'offline_access'];
   return [];
@@ -89,12 +92,12 @@ function authorizationServer(config:AccessConfig,env:OAuthEnv) {
 }
 function grantProof(config:AccessConfig,resource:string,answer:ValidatedAccessToken<unknown>|null):ProviderProof|null {
   const native=resource===config.origin+API;
-  if(!answer||(!native&&resource!==config.origin+'/mcp')||
+  if(!answer||(!native&&resource!==config.origin+'/mcp'&&resource!==config.origin+managementPath)||
       answer.audience!==resource||answer.userId!==config.ownerSubject) return null;
   const props=answer.props as OwnerProps|undefined;
   const proof=providerProof.safeParse({issuer:props?.issuer,subject:props?.subject,resource:answer.audience,
     expiresAtSeconds:answer.expiresAt,scopes:answer.scope});
-  const allowed=native?[nativeRead,nativeCreate,'offline_access']:[scopeRead,scopeCreate,scopeAnalytics,'offline_access'];
+  const allowed=native?[nativeRead,nativeCreate,'offline_access']:[scopeRead,scopeCreate,scopePropose,scopeMetadata,scopeAnalytics,'offline_access'];
   if(!proof.success||props?.resource!==resource||proof.data.issuer!==config.issuer||proof.data.subject!==config.ownerSubject||
     !proof.data.scopes.some(s=>s===allowed[0])||!proof.data.scopes.every(s=>allowed.includes(s))||
     !current(proof.data.expiresAtSeconds)) return null;
@@ -106,6 +109,7 @@ function validGrantRequest(config:AccessConfig,env:OAuthEnv,r:AuthRequest) {
   const validScopes=allowed.length>0&&r.scope.includes(allowed[0]!)&&r.scope.every(s=>allowed.includes(s));
   if(!validScopes)return false;
   if(r.resource===config.origin+API)return r.redirectUri===nativeCallback;
+  if(r.resource===managementResource(env))return r.redirectUri===chatgptCallback;
   if(r.redirectUri===chatgptCallback)return chatgptEnabled(env)&&r.scope.every(s=>chatgptScopes.includes(s));
   return loopback(r.redirectUri);
 }
@@ -123,6 +127,8 @@ function consentHeaders(output:Headers,redirectUri:string) {
 }
 function consentPage(d:ConsentDescription,handle:string,origin:string) {
   const names:Record<string,string>={[scopeRead]:'リンクを検索・閲覧・QR表示',[scopeCreate]:'本人の明示依頼に応じて短縮リンクを発行',
+    [scopePropose]:'設定・ごみ箱を確認し、変更を提案（実行には本人が管理画面で承認）',
+    [scopeMetadata]:'本人の明示依頼に応じて名前・お気に入り・フォルダ・タグだけを直接変更（管理画面での再承認不要）',
     [scopeAnalytics]:'アクセス分析の集計結果を確認',
     [nativeRead]:'iPhoneからリンクを検索・閲覧',[nativeCreate]:'iPhoneから短縮リンクを発行',
     offline_access:'最大7日間、再認証せずに接続を更新'};
@@ -202,12 +208,12 @@ async function boundedBody(request:Request,limit:number):Promise<string|null> {
     return new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,size));
   }catch{return null;}finally{reader.releaseLock();}
 }
-function secureResource(config:AccessConfig,auth:OAuthAuthorizationServer<OAuthEnv>) {
+function secureResource(config:AccessConfig,auth:OAuthAuthorizationServer<OAuthEnv>,resource:string=config.origin+'/mcp') {
   return new OAuthResourceServer<OAuthEnv,unknown>({
-    resourceMetadata:{resource:config.origin+'/mcp',authorization_servers:[config.origin],resource_name:'Shoug Link'},
+    resourceMetadata:{resource,authorization_servers:[config.origin],resource_name:resource===config.origin+managementPath?'Shoug Link 管理':'Shoug Link'},
     requiredScopes:[scopeRead],
-    validateToken:(env)=>async(resource,token)=> {
-      if(resource!==config.origin+'/mcp'||!providerToken.safeParse(token).success) return null;
+    validateToken:(env)=>async(audience,token)=> {
+      if(audience!==resource||!providerToken.safeParse(token).success||(resource!==config.origin+'/mcp'&&resource!==managementResource(env))) return null;
       const result=await auth.validateToken<unknown>(resource,token,env);
       return grantProof(config,resource,result)?result:null;
     },
@@ -215,9 +221,11 @@ function secureResource(config:AccessConfig,auth:OAuthAuthorizationServer<OAuthE
       // Creation is hidden unless explicitly enabled and granted. The Admin
       // boundary independently validates the same credential and scope.
       const scopedEnv={...env,MCP_CREATE_ENABLED:env.MCP_CREATE_ENABLED==='true'&&ctx.auth.scope.includes(scopeCreate)?'true':'false',
+        MCP_METADATA_ENABLED:env.MCP_METADATA_ENABLED==='true'&&ctx.auth.scope.includes(scopeMetadata)?'true':'false',
+        MCP_APPROVALS_ENABLED:env.MCP_APPROVALS_ENABLED==='true'&&ctx.auth.scope.includes(scopePropose)?'true':'false',
         MCP_ANALYTICS_ENABLED:env.MCP_ANALYTICS_ENABLED==='true'&&ctx.auth.scope.includes(scopeAnalytics)?'true':'false'};
       const exp=ctx.auth.expiresAt;
-      return serveAuthorized(request,scopedEnv,{oauthToken:ctx.auth.token},()=>typeof exp==='number'&&current(exp));
+      return serveAuthorized(request,scopedEnv,{oauthToken:ctx.auth.token},()=>typeof exp==='number'&&current(exp),resource);
     }},
   });
 }
@@ -284,16 +292,18 @@ export default {
            url.pathname==='/.well-known/oauth-protected-resource'+API)) {
         return secureNativeResource(config,auth).fetch(request,env,ctx);
       }
-      if(env.MCP_ENABLED==='true'&&(url.pathname==='/mcp'||url.pathname==='/.well-known/oauth-protected-resource/mcp'||
+      const manages=managementResource(env)!==null&&(url.pathname===managementPath||url.pathname==='/.well-known/oauth-protected-resource'+managementPath);
+      if(env.MCP_ENABLED==='true'&&(manages||url.pathname==='/mcp'||url.pathname==='/.well-known/oauth-protected-resource/mcp'||
         url.pathname==='/.well-known/oauth-protected-resource')) {
-        if(url.pathname==='/mcp'&&(request.headers.has('cookie')||request.headers.has('cf-access-client-id')||
+        const path=manages?managementPath:'/mcp',resource=config.origin+path;
+        if(url.pathname===path&&(request.headers.has('cookie')||request.headers.has('cf-access-client-id')||
             request.headers.has('cf-access-client-secret')||url.search)) return deny(403);
-        const resourceServer=secureResource(config,auth);
+        const resourceServer=secureResource(config,auth,resource);
         if(chatgptEnabled(env)){
           // Only static schema discovery is available without an OAuth grant.
           // Never route unauthenticated tools/call or resource reads through it.
-          if(url.pathname==='/mcp'&&!request.headers.has('authorization')&&!request.headers.has('cf-access-jwt-assertion')){
-            const discovery=await servePublicDiscovery(request,env);
+          if(url.pathname===path&&!request.headers.has('authorization')&&!request.headers.has('cf-access-jwt-assertion')){
+            const discovery=await servePublicDiscovery(request,env,resource);
             if(discovery)return discovery;
           }
           if(request.method==='GET'&&!url.search&&url.pathname.startsWith('/.well-known/oauth-protected-resource')){
@@ -309,7 +319,7 @@ export default {
               // for this connection, not native or management-write scopes.
               // The resource server and Admin independently retain required
               // read scope, resource/audience and per-operation checks.
-              return Response.json({...metadata,scopes_supported:chatgptScopes},{headers:{...headers}});
+              return Response.json({...metadata,scopes_supported:manages?resourceScopes(config,env,resource):chatgptScopes},{headers:{...headers}});
             }
             return result;
           }
@@ -337,8 +347,11 @@ export class McpGrantValidator extends WorkerEntrypoint<OAuthEnv> {
     const config=configFor(this.env),key=providerToken.safeParse(token);
     if(!config||this.env.MCP_ENABLED!=='true'||!key.success) return null;
     const auth=authorizationServer(config,this.env);
-    const answer=await auth.validateToken<unknown>(config.origin+'/mcp',key.data,this.env);
-    return grantProof(config,config.origin+'/mcp',answer);
+    const base=config.origin+'/mcp';
+    const proof=grantProof(config,base,await auth.validateToken<unknown>(base,key.data,this.env));
+    if(proof)return proof;
+    const managed=managementResource(this.env);
+    return managed?grantProof(config,managed,await auth.validateToken<unknown>(managed,key.data,this.env)):null;
   }
   async validateNative(token:unknown):Promise<ProviderProof|null> {
     const config=configFor(this.env),key=providerToken.safeParse(token);

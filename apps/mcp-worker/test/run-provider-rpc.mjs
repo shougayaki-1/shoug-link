@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
 import {build} from 'esbuild';
+import {writeEmbeddedWeb} from '../../admin-worker/scripts/embed-web.mjs';
 
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 const entry=createRequire(import.meta.url).resolve('miniflare');
@@ -17,9 +18,12 @@ const bundle=(input,output)=>build({entryPoints:[join(root,input)],outfile:join(
 try {
   await cp(join(root,'packages/core-db/migrations'),join(proof,'migrations'),{recursive:true});
   await cp(join(root,'packages/analytics-db/migrations'),join(proof,'analytics-migrations'),{recursive:true});
-  // The standard workspace build has already produced the Web assets and
-  // worker JS; embed the same Web shell as the deployment entrypoint.
-  execFileSync(process.execPath,['apps/admin-worker/scripts/embed-web.mjs'],{cwd:root,stdio:'inherit'});
+  // Use a separate enabled Web build for the approval route. Existing CI's
+  // default, disabled Web dist remains unchanged for its browser tests.
+  const web=join(proof,'web');
+  execFileSync('pnpm',['--filter','@shoug-link/admin-web','exec','vite','build','--outDir',web,'--emptyOutDir'],{
+    cwd:root,stdio:'inherit',env:{...process.env,VITE_WEB_API_ENABLED:'true',VITE_ANALYTICS_ENABLED:'true',VITE_MCP_APPROVALS_ENABLED:'true'}});
+  writeEmbeddedWeb(web);
   await Promise.all([
     bundle('apps/mcp-worker/dist/oauth-worker.js','mcp.js'),
     bundle('apps/admin-worker/dist/direct-entry.js','direct.js'),

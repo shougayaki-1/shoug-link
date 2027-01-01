@@ -39,7 +39,8 @@ export async function webMutation(path: string, method: 'PATCH'|'DELETE'|'POST'|
     (method==='POST' && /^\/internal\/api\/links\/[a-f0-9-]{36}\/rules\/evaluate$/.test(path));
   const catalog=method==='POST' && ['/internal/api/folders','/internal/api/tags'].includes(path);
   const links=method!=='PUT' && /^\/internal\/api\/links(?:\/[a-f0-9-]{36}(?:\/duplicate|(?:\/versions\/[1-9][0-9]*)?\/restore)?)?$/.test(path);
-  if (!webhook && !health && !catalogEdit && !aliasRoute && !usageRoute && !rules && !catalog && !links) throw Error('Invalid route');
+  const approval=method==='POST' && /^\/internal\/api\/approvals\/[a-f0-9-]{36}\/(?:approve|reject)$/.test(path);
+  if (!approval && !webhook && !health && !catalogEdit && !aliasRoute && !usageRoute && !rules && !catalog && !links) throw Error('Invalid route');
   const signal = AbortSignal.timeout(15000);
   const headers = {'X-Shoug-Web':'1'};
   let token: string;

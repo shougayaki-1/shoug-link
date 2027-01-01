@@ -320,3 +320,36 @@ test('provider mode independently checks canonical resource, owner, expiry and s
   assert.deepEqual(await call(read),{ok:false,reason:'denied'});
   assert.equal(checks,2);
 });
+
+test('the independent Admin RPC authorizes only a metadata-scoped closed edit, never a legacy or other grant',async t=>{
+  const f=app(t,{...writes,MCP_METADATA_ENABLED:'true'},{permissions:['links:read','links:create','links:update']});
+  const admin={...f.admin,MCP_AUTH_MODE:'oauth-provider'};
+  const owner={issuer:config.issuer,subject:config.ownerSubject,resource:url,
+    expiresAtSeconds:Math.floor(Date.now()/1000)+120,scopes:['mcp:read','mcp:create','mcp:propose','mcp:analytics','offline_access']};
+  admin.MCP_GRANTS={validate:async()=>owner};
+  const call=(tool,args,env=admin)=>invokeMcp(env,{oauthToken:'synthetic:metadata-grant',tool,args},getKey);
+  const made=await call('create_short_link',item);assert.ok(made.ok);
+  const id=made.data.link.id;
+  const edit={id,revision:1,idempotencyKey:'metadata-rpc-0001',patch:{title:'Direct metadata',isFavorite:true}};
+  assert.deepEqual(await call('update_link_metadata',edit),{ok:false,reason:'denied'});
+  assert.deepEqual(await f.rpc({assertion:token,tool:'update_link_metadata',args:edit}),{ok:false,reason:'denied'});
+  owner.scopes.push('mcp:metadata');
+  assert.deepEqual(await call('update_link_metadata',edit,{...admin,MCP_METADATA_ENABLED:'false'}),{ok:false,reason:'denied'});
+  for(const patch of [{title:'Mixed',destinationUrl:'https://destination.test/'},{status:'paused'},{slug:'other'},{expiresAt:null}]){
+    assert.deepEqual(await call('update_link_metadata',{...edit,patch}),{ok:false,reason:'invalid'});
+  }
+  assert.equal(f.db.prepare('SELECT revision FROM links WHERE id=?').get(id).revision,1);
+  const before=f.db.prepare('SELECT * FROM links WHERE id=?').get(id);
+  const result=await call('update_link_metadata',edit);assert.ok(result.ok);
+  assert.equal(result.data.revision,2);
+  assert.deepEqual(await call('update_link_metadata',edit),result);
+  const after=f.db.prepare('SELECT * FROM links WHERE id=?').get(id);
+  assert.equal(after.title,'Direct metadata');assert.equal(after.is_favorite,1);
+  for(const field of ['destination_url','status','starts_at','expires_at','redirect_status','query_policy','deleted_at'])assert.equal(after[field],before[field],field);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM link_versions WHERE link_id=?').get(id).n,2);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM audit_logs WHERE resource_id=?').get(id).n,2);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM outbox_events WHERE resource_id=?').get(id).n,2);
+  f.db.prepare("DELETE FROM principal_permissions WHERE permission='links:update'").run();
+  assert.deepEqual(await call('update_link_metadata',{...edit,revision:2,idempotencyKey:'metadata-rpc-0002'}),{ok:false,reason:'denied'});
+  assert.equal(f.db.prepare('SELECT revision FROM links WHERE id=?').get(id).revision,2);
+});

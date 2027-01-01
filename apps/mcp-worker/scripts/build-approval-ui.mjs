@@ -1,0 +1,11 @@
+import {build} from 'esbuild';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+const file=(path)=>fileURLToPath(new URL(path,import.meta.url));
+const built=await build({entryPoints:[file('../ui/approval-card.ts')],bundle:true,write:false,minify:true,platform:'browser',format:'iife',target:'es2022',legalComments:'inline'});
+const script=built.outputFiles[0].text.replace(/<\/script/gi,'<\\/script');
+const template=await readFile(file('../ui/approval-card.html'),'utf8');
+const css=await readFile(file('../ui/approval-card.css'),'utf8');
+const html=template.replace('/* css */',()=>css).replace('/* js */',()=>script);
+await mkdir(file('../dist'),{recursive:true});
+await writeFile(file('../dist/approval-card-html.js'),'export const approvalCardHtml='+JSON.stringify(html)+';\n');

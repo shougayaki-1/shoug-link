@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { createInput,isPublicShortUrl,linkId,versionSummary } from './links.js';
 import { ruleContext } from './rules.js';
+import {approvalReceipt,mcpSettings,proposalInput,trashPage,mcpEditPatch,mcpRevision} from './mcp-approval.js';
+import {approvalPreviewInput,approvalPreview} from './mcp-approval-preview.js';
 import {analyticsToolInputs,analyticsToolOutputs,isAnalyticsTool} from './mcp-analytics.js';
 
 const safeText=z.string().max(512).regex(/^[^\u0000-\u001f\u007f]*$/);
@@ -18,6 +20,15 @@ const create=createInput.pick({destinationUrl:true,slug:true,title:true}).extend
 const key=z.string().regex(/^[A-Za-z0-9._:-]{8,80}$/);
 const recent=z.strictObject({limit});
 const oneCreate=create.extend({idempotencyKey:key});
+// Direct writes deliberately contain no field that changes public routing,
+// URL identity, publication status or period. This schema rejects mixed
+// metadata-and-impacting edits before any operation is performed.
+const metadataPatch=z.strictObject({
+  title:mcpEditPatch.shape.title,isFavorite:mcpEditPatch.shape.isFavorite,
+  folderId:mcpEditPatch.shape.folderId,tagIds:mcpEditPatch.shape.tagIds,
+}).refine(p=>Object.keys(p).length>0);
+const metadataInput=z.strictObject({id:linkId,revision:mcpRevision.max(Number.MAX_SAFE_INTEGER-1),
+  idempotencyKey:key,patch:metadataPatch});
 export const toolInputs={
   search_links:z.strictObject({query:safeText.min(1).max(128).refine(v=>v.trim().length>0),limit}),
   get_link:byId,
@@ -30,6 +41,12 @@ export const toolInputs={
   create_short_link:oneCreate,
   create_short_links:z.strictObject({items:oneCreate.array().min(1).max(10)
     .refine(rows=>new Set(rows.map(row=>row.idempotencyKey)).size===rows.length)}),
+  update_link_metadata:metadataInput,
+  get_link_settings:byId,
+  list_trash:recent,
+  propose_link_change:proposalInput,
+  get_pending_action:z.strictObject({actionId:linkId}),
+  get_pending_action_preview:approvalPreviewInput,
   ...analyticsToolInputs,
 };
 export type ToolName=keyof typeof toolInputs;
@@ -38,9 +55,15 @@ export const toolNames=Object.keys(toolInputs) as ToolName[];
 export function isTool(value:string):value is ToolName {
   return Object.hasOwn(toolInputs,value);
 }
-export function allowedTool(tool:ToolName,options:{MCP_CREATE_ENABLED?:string;MCP_RULES_ENABLED?:string;MCP_ANALYTICS_ENABLED?:string}) {
+export function isMetadataTool(tool:ToolName) {return tool==='update_link_metadata';}
+export function isApprovalTool(tool:ToolName) {
+  return tool==='get_link_settings'||tool==='list_trash'||tool==='propose_link_change'||tool==='get_pending_action'||tool==='get_pending_action_preview';
+}
+export function allowedTool(tool:ToolName,options:{MCP_CREATE_ENABLED?:string;MCP_RULES_ENABLED?:string;MCP_APPROVALS_ENABLED?:string;MCP_ANALYTICS_ENABLED?:string;MCP_METADATA_ENABLED?:string}) {
   if (tool==='create_short_link' || tool==='create_short_links') return options.MCP_CREATE_ENABLED==='true';
   if (tool==='evaluate_redirect_rules') return options.MCP_RULES_ENABLED==='true';
+  if(isMetadataTool(tool))return options.MCP_METADATA_ENABLED==='true';
+  if(isApprovalTool(tool))return options.MCP_APPROVALS_ENABLED==='true';
   if(isAnalyticsTool(tool))return options.MCP_ANALYTICS_ENABLED==='true';
   return true;
 }
@@ -57,12 +80,12 @@ export const providerInvocation=z.strictObject({
   tool:z.string().max(64),
   args:z.record(z.string(),z.unknown()),
 });
-export const providerScope=z.enum(['mcp:read','mcp:create','mcp:analytics','native:read','native:create','offline_access']);
-export const providerConsent=z.strictObject({assertion:z.string().min(1).max(8192),resource:z.string().max(300),scopes:providerScope.array().min(1).max(4)});
+export const providerScope=z.enum(['mcp:read','mcp:create','mcp:propose','mcp:metadata','mcp:analytics','native:read','native:create','offline_access']);
+export const providerConsent=z.strictObject({assertion:z.string().min(1).max(8192),resource:z.string().max(300),scopes:providerScope.array().min(1).max(6)});
 export const providerProof=z.strictObject({
   issuer:z.string().max(253),subject:z.string().regex(/^[\w-]{1,128}$/),
   resource:z.string().max(300),expiresAtSeconds:z.number().int().positive(),
-  scopes:providerScope.array().min(1).max(4),
+  scopes:providerScope.array().min(1).max(6),
 });
 export type ProviderProof=z.output<typeof providerProof>;
 export type McpGrantValidator={validate:(token:string)=>Promise<unknown>;validateNative?:(token:string)=>Promise<unknown>};
@@ -103,6 +126,8 @@ export const toolOutputs={
   generate_qr_code:short,
   create_short_link:created,
   create_short_links:z.strictObject({items:z.union([created,failed]).array().min(1).max(10)}),
+  update_link_metadata:short.safeExtend({revision:mcpRevision,status:z.enum(['active','paused'])}),
+  get_link_settings:mcpSettings,list_trash:trashPage,propose_link_change:approvalReceipt,get_pending_action:approvalReceipt,get_pending_action_preview:approvalPreview,
   ...analyticsToolOutputs,
 } satisfies Record<ToolName,z.ZodType>;
 

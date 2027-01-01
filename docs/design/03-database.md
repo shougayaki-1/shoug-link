@@ -32,7 +32,7 @@ PK id TEXT unless indicated. created_at/updated_at integer for mutable records; 
 | outbox_events | id, event_type, resource_id, payload_json, created_at, published_at?. Important events durable. |
 | idempotency_keys | principal_id, operation, key, request_hash, response_json, expires_at; composite PK; no plaintext secrets. |
 | settings | key PK, value_json, updated_at. Schema-validated. |
-| pending_actions | id, actor_id, action, resource_id, payload_json, expected_revision, status, expires_at, approved_by?, approved_at?, executed_at?, created_at. Bind trusted audience/subject; single-use atomic consumption. |
+| pending_actions | id, actor_id, issuer/subject/resource, link_id, expected_revision, kind, intent_key/hash, payload_json, status, created/expires/resolved, applied_revision/version_id. One exact existing-link action, 10-minute expiry, owner-only approval; single-use consumption in the same mutation batch. Clear payload on terminal state. |
 | mcp_operation_logs | id, actor_id, tool_name, result, request_id, created_at. No secret payload. |
 
 Foreign key deletion policies explicit (restrict reservations/history; cascade only safe dependent associations). Rules conditions JSON v1 example:

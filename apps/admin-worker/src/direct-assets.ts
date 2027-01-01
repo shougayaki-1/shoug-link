@@ -33,8 +33,10 @@ export function createDirectWorker(assets: ReadonlyMap<string, Asset>, getKey?: 
     if (/^\/assets\/AnalyticsPage-[\w-]+\.js$/.test(file)) documents.add('/analytics');
     if (/^\/assets\/HealthPage-[\w-]+\.js$/.test(file)) documents.add('/health');
     if (/^\/assets\/WebhooksPage-[\w-]+\.js$/.test(file)) documents.add('/integrations/webhooks');
+    if (/^\/assets\/ApprovalPage-[\w-]+\.js$/.test(file)) documents.add('/approvals');
   }
   function isDocument(path: string) {
+    if(/^\/approvals\/[a-f0-9-]{36}$/.test(path))return documents.has('/approvals')&&linkId.safeParse(path.slice(11)).success;
     const detail = /^\/links\/([^/]+)\/(analytics|health)$/.exec(path);
     return detail ? documents.has('/'+detail[2]) && linkId.safeParse(detail[1]).success : documents.has(path);
   }

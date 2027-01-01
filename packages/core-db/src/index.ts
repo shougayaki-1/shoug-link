@@ -10,6 +10,7 @@ import { aliasPermissions, isPublicHostname, MAX_ALIASES, SNAPSHOT_ALIASES, type
 export type { AliasChange } from './aliases.js';
 
 import {catalogAccess, catalogTag, validParent, type CatalogItem, type CatalogRequest} from './catalog.js';
+import {pendingChange} from '@shoug-link/admin-contract/mcp-approval';
 type Value = string | number | null;
 export interface Statement {
   bind(...values: Value[]): Statement;
@@ -25,7 +26,10 @@ const requireCurrentOwner = (owner: AccessOwner) => {if(!accessOwnerCurrent(owne
 // Integer JWT NumericDate and SQLite's statement clock use the same unit.
 const CURRENT_DB_EXPIRY = "CAST(strftime('%s','now') AS INTEGER) < ?";
 export type Scope = { actorId: string; idempotencyKey: string; requestId?: string };
-export type AdminCreateScope = Scope & { accessOwner: AccessOwner };
+// Only the authenticated Web approval handler supplies this private context.
+// The public API request schema and MCP invocation cannot supply it.
+export type ApprovalContext={id:string;resource:string;payload:string};
+export type AdminCreateScope = Scope & { accessOwner: AccessOwner; approval?:ApprovalContext };
 type Assignment = {folderId?:string|null; tagIds?:string[]};
 export type EditLink = Assignment & { startsAt?:string|null; expiresAt?:string|null; isFavorite?: boolean; destinationUrl?: string; title?: string; description?: string | null; status?: 'active' | 'paused' };
 export type CreateLink = Assignment & { usageLimit?: UsageLimit; domainId?: string; destinationUrl: string; slug?: string; title?: string; description?: string };
@@ -154,11 +158,27 @@ export class CoreLinks {
     return this.s('DELETE FROM idempotency_keys WHERE principal_id=? AND operation=? AND key=? AND expires_at<=?',
       scope.actorId, operation, scope.idempotencyKey, now);
   }
+  private approvalGuard(scope:AdminCreateScope,kind:'edit'|'status'|'trash'|'restore',id:string,revision:number) {
+    const a=scope.approval;
+    if(!a)return {condition:'',args:[] as Value[]};
+    if(!RESOURCE_ID.test(a.id)||scope.idempotencyKey!=='mcp-approval/'+a.id)throw new CoreError('invalid-input');
+    // Exact proposal, principal and expiry are checked in the same D1 CAS as
+    // the actual link mutation. No caller can substitute another payload.
+    return {condition:` AND EXISTS(SELECT 1 FROM pending_actions p WHERE p.id=? AND p.actor_id=? AND p.issuer=? AND p.subject=?
+      AND p.resource=? AND p.link_id=? AND p.expected_revision=? AND p.kind=? AND p.payload_json=?
+      AND p.status='pending' AND CAST(strftime('%s','now') AS INTEGER)<p.expires_at)`,
+      args:[a.id,scope.actorId,scope.accessOwner.issuer,scope.accessOwner.subject,a.resource,id,revision,kind,a.payload] as Value[]};
+  }
+  private approvalIntent(scope:AdminCreateScope) {
+    if(!scope.approval)return undefined;
+    try{return pendingChange.parse(JSON.parse(scope.approval.payload));}catch{throw new CoreError('invalid-input');}
+  }
   private effects(scope: Scope, op: 'create' | 'edit' | 'delete' | 'restore', link: LinkResult, versionId: string, hash: string,
     now: number, restoredFrom: number | null, idempotencyOperation: string = op, cleanupExpired=false, tags:string|null=null,
     attachment?:{event:string;auditId:string;mutation:Statement;retainUsage?:boolean},rules?:RuleWrite) {
     const event = attachment?.event ?? 'link.' + op;
     const proof='accessOwner' in scope ? (scope as AdminCreateScope).accessOwner : undefined;
+    const approval='accessOwner' in scope ? (scope as AdminCreateScope).approval : undefined;
     // The final NOT NULL idempotency key is a transactional expiry fence. If
     // the signed assertion expires after the guarded mutation but before
     // completing its effects, a NULL key aborts the entire D1 batch. No
@@ -185,8 +205,18 @@ export class CoreLinks {
     ] : [];
     const rulesMatch=rules?' AND (SELECT '+RULES_JSON+' FROM links l WHERE l.id=?)=?':'';
     const tagsMatch=tags===null ? '' : ` AND (SELECT ${CURRENT_TAGS} FROM links l WHERE l.id=?)=?`;
-    const effectKey=proof?`CASE WHEN ${CURRENT_DB_EXPIRY}${tagsMatch}${rulesMatch} THEN ? ELSE NULL END`:'?';
-    const keyArgs=proof?[proof.expiresAtSeconds,...(tags===null?[]:[link.id,tags]),...(rules?[link.id,rules.json]:[]),scope.idempotencyKey]:[scope.idempotencyKey];
+    // The idempotency receipt is also a final transactional fence for the
+    // approval. A suppressed consumption (including expiry during the batch)
+    // must abort the entire link mutation, not become an applied link only.
+    const approvalMatch=approval?' AND EXISTS(SELECT 1 FROM pending_actions WHERE id=? AND actor_id=? AND status=\'applied\' AND applied_version_id=?)':'';
+    const effectKey=proof?`CASE WHEN ${CURRENT_DB_EXPIRY}${tagsMatch}${rulesMatch}${approvalMatch} THEN ? ELSE NULL END`:'?';
+    const keyArgs=proof?[proof.expiresAtSeconds,...(tags===null?[]:[link.id,tags]),...(rules?[link.id,rules.json]:[]),
+      ...(approval?[approval.id,scope.actorId,versionId]:[]),scope.idempotencyKey]:[scope.idempotencyKey];
+    const consumeApproval=approval&&proof?[this.s(`UPDATE pending_actions SET status='applied',payload_json=NULL,
+      resolved_at=CAST(strftime('%s','now') AS INTEGER),applied_revision=?,applied_version_id=?
+      WHERE id=? AND actor_id=? AND issuer=? AND subject=? AND resource=? AND link_id=? AND expected_revision=? AND payload_json=?
+      AND status='pending' AND CAST(strftime('%s','now') AS INTEGER)<expires_at AND EXISTS(SELECT 1 FROM link_versions WHERE id=?)`,
+      link.revision,versionId,approval.id,scope.actorId,proof.issuer,proof.subject,approval.resource,link.id,link.revision-1,approval.payload,versionId)]:[];
     // Related writes need their new settings in the snapshot. Use the audit ID
     // as an earlier, per-batch anchor. If its guarded mutation is suppressed,
     // the NOT NULL version ID aborts the batch, including the revision change.
@@ -210,6 +240,7 @@ export class CoreLinks {
         AND EXISTS (SELECT 1 FROM link_versions WHERE id=?)`,scope.actorId,idempotencyOperation,scope.idempotencyKey,now,versionId)] : []),
       ...tagWrites,
       ...ruleWrites,
+      ...consumeApproval,
       this.s(`INSERT INTO idempotency_keys(principal_id,operation,key,request_hash,response_json,expires_at)
         SELECT ?,?,${effectKey},?,?,? FROM link_versions WHERE id=?`,
       scope.actorId, idempotencyOperation, ...keyArgs, hash, JSON.stringify(link), now+DAY_MS, versionId),
@@ -754,6 +785,14 @@ export class CoreLinks {
   }
 
   async edit(scope: AdminCreateScope, id: string, revision: number, incoming: EditLink, restoredFrom?: number, restoreRules=false): Promise<LinkResult> {
+    const approved=this.approvalIntent(scope);
+    if(approved){
+      if(restoredFrom!==undefined||restoreRules||(approved.kind!=='edit'&&approved.kind!=='status'))throw new CoreError('invalid-input');
+      const expected=approved.kind==='edit'?approved.patch:{status:approved.status};
+      const same=JSON.stringify(Object.entries(incoming).sort(([a],[b])=>a.localeCompare(b)))===
+        JSON.stringify(Object.entries(expected).sort(([a],[b])=>a.localeCompare(b)));
+      if(!same)throw new CoreError('invalid-input');
+    }
     return this.updateSettings(scope,id,revision,incoming,restoredFrom===undefined?'admin-v1-edit':'admin-v1-version',restoredFrom,undefined,restoreRules);
   }
 
@@ -774,6 +813,9 @@ export class CoreLinks {
         (restoredFrom===undefined && !proposedRules && Object.keys(incoming).length === 0)) throw new CoreError('invalid-input');
     const now=Date.now();
     requireCurrentOwner(scope.accessOwner);
+    const approved=this.approvalIntent(scope);
+    if(approved&&(operation!=='admin-v1-edit'||(approved.kind!=='edit'&&approved.kind!=='status')))throw new CoreError('invalid-input');
+    const approvalGuard=this.approvalGuard(scope,approved?.kind??'edit',id,revision);
     const accessCondition=`a.id=? AND a.enabled=1 AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)
       AND EXISTS (SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission='links:read')`;
@@ -888,13 +930,14 @@ export class CoreLinks {
               AND d.id=? AND d.hostname=? AND (?='paused' OR (d.status='active' AND d.verified_at IS NOT NULL)))
           AND NOT EXISTS (SELECT 1 FROM domains WHERE hostname=?)
           AND ${VALID_ASSIGNMENT} ${ruleWrite?'AND '+NO_RULE_LOOPS:''}
-          ${proposedRules?.length?'AND '+NO_CAPTURE_RESTRICTIONS:''}`,destination??null,title??null,description!==undefined?1:0,
+          ${proposedRules?.length?'AND '+NO_CAPTURE_RESTRICTIONS:''}${approvalGuard.condition}`,destination??null,title??null,description!==undefined?1:0,
           description??null,favorite === undefined ? null : Number(favorite),assignment.folderId===undefined?0:1,assignment.folderId??null,
           startsAt,expiresAt,link.status,now,id,revision,...accessValues,old.id,old.domain_id,old.hostname,link.status,host,
-          ...assignment.guard,...(ruleWrite?[ruleWrite.hosts]:[])),
+          ...assignment.guard,...(ruleWrite?[ruleWrite.hosts]:[]),...approvalGuard.args),
         ...this.effects(scope,restoredFrom===undefined?'edit':'restore',link,uuidV7(now),hash,now,restoredFrom??null,operation,true,assignment.tags,
           undefined,ruleWrite),
-      ],0,[1,2,3,(assignment.tags===null?5:7)+(ruleWrite?2:0)]);
+      ],0,[1,2,3,...(scope.approval?[(assignment.tags===null?5:7)+(ruleWrite?2:0)]:[]),
+        (assignment.tags===null?5:7)+(ruleWrite?2:0)+(scope.approval?1:0)]);
       requireCurrentOwner(scope.accessOwner);
       if (!changed) {
         if (!await authorized()) throw new CoreError('forbidden');
@@ -925,6 +968,9 @@ export class CoreLinks {
        (op!=='delete'&&op!=='restore'))throw new CoreError('invalid-input');
     const now=Date.now(),operation=op==='delete'?'admin-v1-delete':'admin-v1-restore';
     const deleting=op==='delete';
+    const approved=this.approvalIntent(scope);
+    if(approved&&approved.kind!==(deleting?'trash':'restore'))throw new CoreError('invalid-input');
+    const approvalGuard=this.approvalGuard(scope,deleting?'trash':'restore',id,revision);
     const permission=deleting?'links:delete':'links:restore';
     const accessCondition=`a.id=? AND a.enabled=1 AND a.type='owner' AND a.external_issuer=? AND a.external_subject=? AND ${CURRENT_DB_EXPIRY}
       AND EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission=?)
@@ -971,12 +1017,12 @@ export class CoreLinks {
           AND EXISTS(SELECT 1 FROM public_urls p JOIN domains d ON d.id=p.domain_id
             WHERE p.link_id=links.id AND p.id=? AND p.is_primary=1 AND p.enabled=? AND p.deleted_at IS ?
               AND d.id=? AND d.hostname=? AND (?=1 OR (d.status='active' AND d.verified_at IS NOT NULL)))
-          AND (?=1 OR NOT EXISTS(SELECT 1 FROM domains WHERE hostname=?))`,
+          AND (?=1 OR NOT EXISTS(SELECT 1 FROM domains WHERE hostname=?))${approvalGuard.condition}`,
           deleting?1:0,link.status,deleting?now:null,now,id,revision,old.status,old.deleted_at,old.deleted_from_status,deleting?1:0,old.destination_url,
-          ...accessValues,old.id,old.enabled,old.primary_deleted_at,old.domain_id,old.hostname,deleting?1:0,deleting?1:0,host),
+          ...accessValues,old.id,old.enabled,old.primary_deleted_at,old.domain_id,old.hostname,deleting?1:0,deleting?1:0,host,...approvalGuard.args),
         this.s('UPDATE public_urls SET enabled=?,deleted_at=? WHERE id=? AND changes()=1',deleting?0:1,deleting?now:null,old.id),
         ...this.effects(scope,op,link,uuidV7(now),hash,now,null,operation,true),
-      ],0,[1,2,3,4,6]);
+      ],0,[1,2,3,4,...(scope.approval?[7,6]:[6])]);
       requireCurrentOwner(scope.accessOwner);
       if(!changed){
         if(!await authorized())throw new CoreError('forbidden');
