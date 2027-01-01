@@ -2,9 +2,9 @@
 
 開発用。普段の Web、本番 Worker、実データは変更しない。
 
-**接続の前提**：管理 API の本人限定 Access とネイティブ公開クライアントが必要。Web ログイン済みであることや、OAuth のコード交換だけでは接続成功としない。検証 API で実際に本人の読み取り、更新または再認証、失効後の拒否が確認できていなければ止める。Web Cookie・固定 API キー・MCP 専用のクライアントを流用しない。
+**接続の前提**：管理 API の本人限定 Access とネイティブ公開クライアントが必要。Web ログイン済みであることや、OAuth のコード交換だけでは接続成功としない。公式 Provider の native 専用 /api/v1/session で本人と read grant を受理できてから利用する。検証 API で実際に本人の読み取り、更新または再認証、失効後の拒否が確認できていなければ本番には接続しない。Web Cookie・固定 API キー・MCP 専用のクライアントを流用しない。
 
-1. 検証環境の専用クライアントに、戻り先 `org.shoug.link.staging:/oauth/callback`（スラッシュ1本）と PKCE S256 を登録。API は `https://link-dev.shoug.org/api/v1` に固定。発行元と認可・トークンのパスは当該 Access のメタデータから取り、リソースはサーバーの登録と一致させる（`SL_RESOURCE_PATH` は `/api/v1` または空）。この設定を行う人は、Cloudflare の変更承認があることを確認する。
+1. 検証環境の専用クライアントに、戻り先 `org.shoug.link.staging:/oauth/callback`（スラッシュ1本）と PKCE S256 を登録。公式 Provider の native API は `https://mcp-dev.link.shoug.org/api/v1` に固定。発行元は同じステージングホスト、認可 `/authorize`、トークン・失効 `/oauth/token`、resource `/api/v1`、権限 `native:read native:create offline_access`。本体からだけ資格更新を行う。MCP の public client は流用しない。この設定を行う人は、Cloudflare の変更承認があることを確認する。
 2. `Config/DeviceStaging.xcconfig.example` を `Config/DeviceStaging.local.xcconfig` にコピーし、承認済みの公開クライアント情報と Xcode の本人の開発チームを設定する。秘密・パスワード・トークンは含めない。アプリ本体と共有拡張には同じファイルを渡す。
 3. 本人の端末での開発用インストールを選んだ場合のみ、Mac の Xcode に本人の Apple Account でログインし、iPhone をペアリングして必要なら Developer Mode をオンにする。両ターゲットを同じチームで署名し、同じ Keychain プレフィックスを使う。本体の ID は `org.shoug.link.staging`、共有拡張は `org.shoug.link.staging.share`。更新用資格は本体のみ。署名できなければ設定を取り除いて回避しない。署名資格の新規作成、実機登録・管理設定変更は別途本人の承認が必要。
 4. 以下は **すでに対象端末・両ターゲットのプロファイルが準備できた場合のみ** の実行例。端末の識別子は Mac 上で選び、チャットや記録には貼らない。

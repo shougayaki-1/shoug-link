@@ -11,6 +11,7 @@ public enum ClientRole: Sendable { case app, extensionReader }
 
 /// The iOS mirror never contains a refresh credential. macOS has no shared item.
 public struct KeychainStore: CredentialStore {
+    private let profile: PublicClient
     private let role: ClientRole
     private let account: String
     private let mainGroup: String
@@ -21,6 +22,7 @@ public struct KeychainStore: CredentialStore {
         guard teamPrefix.matches(#"[A-Z0-9]{10}\."#), role == .app || profile.application == .iOS else {
             throw LinkError.unconfigured
         }
+        self.profile = profile
         self.role = role
         self.account = profile.account
         self.mainGroup = teamPrefix + profile.callbackScheme
@@ -49,7 +51,7 @@ public struct KeychainStore: CredentialStore {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = item as? Data,
               let result = try? JSONDecoder().decode(Credentials.self, from: data),
-              result.valid, role == .app || result.refresh == nil else { throw LinkError.storage }
+              result.valid(for: profile), role == .app || result.refresh == nil else { throw LinkError.storage }
         return result
     }
 
@@ -72,7 +74,7 @@ public struct KeychainStore: CredentialStore {
     }
 
     public func save(_ credentials: Credentials) throws {
-        guard role == .app && credentials.valid else { throw LinkError.storage }
+        guard role == .app && credentials.valid(for: profile) else { throw LinkError.storage }
         // Invalidate the old mirror before rotation. If writing fails, a stale extension session cannot survive.
         if let sharedGroup { try delete(sharedGroup) }
         try put(credentials, group: mainGroup)

@@ -90,6 +90,27 @@ final class FlowTests: XCTestCase {
     }
 
     @MainActor
+    func testNativeProviderRequiresServerConfirmedSession() {
+        let denied = launch("--native-provider-reject-session")
+        tap(denied.buttons["signIn"])
+        XCTAssertTrue(denied.buttons["checkConnection"].waitForExistence(timeout: 10))
+        XCTAssertFalse(denied.buttons["create"].exists)
+        XCTAssertTrue(denied.staticTexts["サーバーで接続が確認できません。本体の接続状態を確認してください。"].exists)
+        denied.terminate()
+
+        let connected = launch("--native-provider")
+        tap(connected.buttons["signIn"])
+        XCTAssertTrue(connected.buttons["create"].waitForExistence(timeout: 10))
+        tab("検索", in: connected)
+        tap(connected.buttons["shareFixture"])
+        tap(connected.buttons["shareCreate"])
+        XCTAssertTrue(connected.staticTexts["shortURL"].waitForExistence(timeout: 10))
+        XCTAssertEqual(connected.staticTexts["shortURL"].label, "https://short.test/demo01")
+        tap(connected.buttons["copy"])
+        XCTAssertEqual(connected.staticTexts["clipboard"].label, "https://short.test/demo01")
+    }
+
+    @MainActor
     func testShareCopiesConfirmedShortURLAndReturnsToSender() {
         let app = launch()
         tap(app.buttons["signIn"])

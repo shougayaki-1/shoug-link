@@ -5,6 +5,8 @@ import Security
 public struct PublicClient: Sendable {
     public enum Application: Sendable { case iOS, macOS }
     public static let origin = URL(string: "https://link-dev.shoug.org")!
+    private static let nativeProviderOrigin = URL(string: "https://mcp-dev.link.shoug.org")!
+    private static let nativeScopes = ["native:read", "native:create", "offline_access"]
     public static let scheme = "org.shoug.link.staging"
     public static let redirect = scheme + ":/oauth/callback"
     public static let macScheme = "org.shoug.link.macos.staging"
@@ -13,6 +15,9 @@ public struct PublicClient: Sendable {
     var callback: String { callbackScheme + ":/oauth/callback" }
     let issuer: String
     let resource: String
+    let nativeProvider: Bool
+    let apiBase: URL
+    var scopes: [String] { nativeProvider ? Self.nativeScopes : [] }
     let clientID: String
     let authorization: URL
     let token: URL
@@ -20,12 +25,23 @@ public struct PublicClient: Sendable {
 
     /// Non-secret, deployment-owned settings. No destination-derived discovery.
     public init(_ metadata: [String: String], application: Application = .iOS) throws {
-        let keys: Set<String> = ["issuerHost", "clientID", "resourcePath", "authorizationPath", "tokenPath", "revocationPath"]
-        guard Set(metadata.keys).isSubset(of: keys),
+        let keys: Set<String> = ["authMode", "issuerHost", "clientID", "resourcePath", "authorizationPath", "tokenPath", "revocationPath"]
+        let mode = metadata["authMode"] ?? ""
+        let native = mode == "native-provider"
+        guard Set(metadata.keys).isSubset(of: keys), mode.isEmpty || native,
               let host = metadata["issuerHost"],
-              host.matches(#"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com"#),
               let client = metadata["clientID"], client.matches("[A-Za-z0-9._~-]{1,512}"),
               let path = metadata["resourcePath"], ["","/api/v1"].contains(path) else { throw LinkError.unconfigured }
+        if native {
+            guard application == .iOS, host == Self.nativeProviderOrigin.host, path == "/api/v1",
+                  metadata["authorizationPath"] == "/authorize",
+                  metadata["tokenPath"] == "/oauth/token",
+                  metadata["revocationPath"] == "/oauth/token" else { throw LinkError.unconfigured }
+        } else {
+            guard host.matches(#"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com"#) else {
+                throw LinkError.unconfigured
+            }
+        }
         let issuer = "https://" + host
         func endpoint(_ key: String) throws -> URL {
             guard let value = metadata[key], value.matches("/[A-Za-z0-9/_-]{1,512}"),
@@ -37,18 +53,20 @@ public struct PublicClient: Sendable {
         let auth = try endpoint("authorizationPath")
         let token = try endpoint("tokenPath")
         let revoke = (metadata["revocationPath"] ?? "").isEmpty ? nil : try endpoint("revocationPath")
-        guard auth != token, auth != revoke, token != revoke else { throw LinkError.unconfigured }
+        guard auth != token, auth != revoke, native || token != revoke else { throw LinkError.unconfigured }
         self.application = application
         self.issuer = issuer
         self.clientID = client
-        self.resource = Self.origin.absoluteString + path
+        self.nativeProvider = native
+        self.apiBase = (native ? Self.nativeProviderOrigin : Self.origin).appending(path: "api/v1")
+        self.resource = (native ? Self.nativeProviderOrigin : Self.origin).absoluteString + path
         self.authorization = auth
         self.token = token
         self.revocation = revoke
     }
 
     public var account: String {
-        let scope = [issuer, clientID, resource, callback, token.absoluteString].joined(separator: "\n")
+        let scope = ([issuer, clientID, resource, callback, token.absoluteString] + scopes).joined(separator: "\n")
         return Data(SHA256.hash(data: Data(scope.utf8))).base64URL
     }
 }
@@ -82,11 +100,13 @@ struct Authorization {
             challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URL
         } while challenge.hasPrefix("-") || challenge.hasPrefix("_")
         let state = try random()
-        let query = try encodeFields([
+        var parameters = [
             "client_id": client.clientID, "response_type": "code", "resource": client.resource,
             "redirect_uri": client.callback, "code_challenge": challenge,
             "code_challenge_method": "S256", "state": state,
-        ])
+        ]
+        if !client.scopes.isEmpty { parameters["scope"] = client.scopes.joined(separator: " ") }
+        let query = try encodeFields(parameters)
         guard let url = URL(string: client.authorization.absoluteString + "?" + query) else { throw LinkError.authentication }
         self.issuer = client.issuer
         self.redirect = client.callback
@@ -122,6 +142,13 @@ public struct Credentials: Codable, Sendable, Equatable {
         access.utf8.count <= 8192 && access.matches("(?:oauth:)?[A-Za-z0-9._~+/-]+=*")
             && (refresh?.matches("[!-~]{1,8192}") ?? true)
     }
+    func valid(for client: PublicClient) -> Bool {
+        // The official OAuth Provider returns opaque bearer tokens with literal
+        // colons. Admit this format only on its exact, pinned native resource.
+        if !client.nativeProvider { return valid }
+        return access.utf8.count <= 8192 && access.matches("[A-Za-z0-9._~+/:=-]+")
+            && (refresh?.matches("[!-~]{1,8192}") ?? true)
+    }
     var shared: Credentials { Credentials(access: access, refresh: nil, expires: expires) }
 }
 
@@ -131,6 +158,7 @@ private struct Grant: Decodable {
     let token_type: String
     let expires_in: Int
     let resource: String?
+    let scope: String?
 }
 
 struct OAuth: Sendable {
@@ -157,9 +185,16 @@ struct OAuth: Sendable {
             let value = try reply.decode(Grant.self)
             guard value.token_type.lowercased() == "bearer", (1...86400).contains(value.expires_in),
                   value.resource == nil || value.resource == client.resource else { throw LinkError.authentication }
+            if client.nativeProvider {
+                guard let scope = value.scope else { throw LinkError.authentication }
+                let granted = scope.split(separator: " ").map(String.init)
+                guard Set(granted) == Set(client.scopes), granted.count == client.scopes.count else {
+                    throw LinkError.authentication
+                }
+            }
             let result = Credentials(access: value.access_token, refresh: value.refresh_token ?? fields["refresh_token"],
                                      expires: start.addingTimeInterval(TimeInterval(value.expires_in)))
-            guard result.valid else { throw LinkError.authentication }
+            guard result.valid(for: client) else { throw LinkError.authentication }
             return result
         } catch { throw LinkError.authentication }
     }

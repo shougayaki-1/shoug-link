@@ -62,6 +62,6 @@ xcodebuild -project ShougLink.xcodeproj -scheme OfflineUITests \
 
 #2 の専用 OAuth アプリと本人限定の権限、iOS のコールバック許可、Access の実際の検証、両ターゲットの署名と Keychain グループを承認後に確認する。既定のプロジェクトでは署名を無効にしている。署名・課金・配布・外部設定はこの手順で行わない。
 
-接続する場合の公開ビルド設定は SL_ISSUER_HOST、SL_PUBLIC_CLIENT_ID、SL_RESOURCE_PATH、SL_AUTHORIZATION_PATH、SL_TOKEN_PATH、必要な場合は SL_REVOCATION_PATH。両ターゲットで同じ公開値を使う。検証用の管理 API と同一チームの Access 発行元、登録した `org.shoug.link.staging:/oauth/callback` に限定する。値は Info.plist に入る。秘密鍵、トークン、client secret は設定しない。署名済みの AppIdentifierPrefix がない場合も接続を無効にする。
+接続する場合の公開ビルド設定は SL_AUTH_MODE、SL_ISSUER_HOST、SL_PUBLIC_CLIENT_ID、SL_RESOURCE_PATH、SL_AUTHORIZATION_PATH、SL_TOKEN_PATH、必要な場合は SL_REVOCATION_PATH。両ターゲットで同じ公開値を使う。公式 Provider モード（SL_AUTH_MODE=native-provider）は `https://mcp-dev.link.shoug.org/api/v1` の native 専用リソースに固定し、本体ではサーバーの接続確認が成功してから使用可能とする。従来モードは検証用の管理 API と同一チームの Access 発行元に限定する。いずれも登録した `org.shoug.link.staging:/oauth/callback` に限定する。値は Info.plist に入る。秘密鍵、トークン、client secret は設定しない。署名済みの AppIdentifierPrefix がない場合も接続を無効にする。
 
 実測と未確認事項は [本体と共有の検証記録](../../docs/verification/sl-025-ios.md) と [検索・再利用の検証記録](../../docs/verification/sl-025-reuse.md) を参照。
