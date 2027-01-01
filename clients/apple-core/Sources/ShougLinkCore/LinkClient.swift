@@ -4,6 +4,9 @@ public enum Connection: Sendable { case signedOut, connected, expired }
 
 /// One actor per app. The extension can read only an existing, unexpired access token.
 public actor LinkClient {
+    public nonisolated let isProduction: Bool
+    public nonisolated let automaticSessionRefresh: Bool
+    public nonisolated let managementURL: URL
     private let oauth: OAuth
     private let store: any CredentialStore
     private let role: ClientRole
@@ -13,6 +16,9 @@ public actor LinkClient {
 
     public init(profile: PublicClient, role: ClientRole, store: any CredentialStore,
                 transport: any HTTPTransport = PrivateHTTP()) {
+        isProduction = profile.production
+        automaticSessionRefresh = profile.nativeProvider
+        managementURL = profile.managementURL
         oauth = OAuth(client: profile, transport: transport)
         self.store = store
         self.role = role
@@ -56,6 +62,18 @@ public actor LinkClient {
         try store.clear()
         guard let previous else { return true }
         return await oauth.revoke(previous)
+    }
+
+    /// When the owner opens the app, refresh just before the short bearer expires.
+    /// No refresh credential or refresh request is available to the extension.
+    public func prepareForForeground() async throws -> Connection {
+        guard role == .app else { throw LinkError.signIn }
+        let local = try connection()
+        guard oauth.client.nativeProvider, local != .signedOut,
+              let current = try store.read(), current.valid(for: oauth.client),
+              current.expires.timeIntervalSinceNow <= 60, current.refresh != nil else { return local }
+        _ = try await renew(current, generation)
+        return try connection()
     }
 
     public func restoreConnection() async throws {

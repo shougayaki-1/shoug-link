@@ -50,12 +50,12 @@ struct SearchView: View {
             }
         }
         .contentMargins(.top, verticalSize == .compact ? 4 : nil, for: .scrollContent)
-        .navigationTitle("リンクを検索")
+        .navigationTitle(client.isProduction ? "リンクを検索" : "検証用リンクを検索")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $detail) { link in
-            Form { ResultSections(item: link, sharing: false, copy: copy) }
+            Form { ResultSections(item: link, sharing: false, copy: copy, managementURL: client.managementURL) }
                 .contentMargins(.top, verticalSize == .compact ? 4 : nil, for: .scrollContent)
-                .navigationTitle("リンク")
+                .navigationTitle(client.isProduction ? "リンク" : "検証用リンク")
         }
         .safeAreaInset(edge: .top) { searchBar }
         .refreshable { await load().value }

@@ -46,7 +46,7 @@ struct HomeView: View {
                 }
             } else {
                 ContentUnavailableView("接続設定がありません", systemImage: "lock.shield",
-                                       description: Text("承認済みの検証版が必要です。"))
+                                       description: Text("承認済みの接続設定が必要です。"))
             }
         }
         .tint(Color(red: 0.03, green: 0.44, blue: 0.45))
@@ -74,7 +74,7 @@ struct HomeView: View {
         Form {
             Section {
                 Label("shoug-link", systemImage: "link.circle.fill").font(.title.bold())
-                Text("検証用のリンク管理に接続します。認証はシステムのブラウザで行います。")
+                Text(client.isProduction ? "本番のリンク管理に接続します。" : "ステージング（検証用）のリンク管理に接続します。")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -90,7 +90,7 @@ struct HomeView: View {
                     }
                     if connection == .connected {
                         Label("接続済み", systemImage: "checkmark.circle")
-                        Link("管理画面を開く", destination: PublicClient.origin)
+                        Link("管理画面を開く", destination: client.managementURL)
                     }
                     if connection == nil && !error.isEmpty {
                         Button("接続を確認") { run {} }.accessibilityIdentifier("checkConnection")
@@ -109,12 +109,14 @@ struct HomeView: View {
         }.navigationTitle("接続")
     }
 
-    private func reload() async {
+    private func reload(automaticallyRenew: Bool = true) async {
         guard !reloading else { return }
         reloading = true
         defer { reloading = false }
+        var local: Connection?
         do {
-            let local = try await client?.connection()
+            local = try await client?.connection()
+            if automaticallyRenew { local = try await client?.prepareForForeground() }
             if local == .connected { try await client?.confirmConnection() }
             connection = local
             if connection == .signedOut {
@@ -122,7 +124,7 @@ struct HomeView: View {
                 page = .create
             }
         }
-        catch { connection = nil; self.error = LinkError.message(error) }
+        catch { connection = local == .expired ? .expired : nil; self.error = LinkError.message(error) }
     }
 
     private func signOut(_ client: LinkClient) {
@@ -142,7 +144,8 @@ struct HomeView: View {
         Task {
             do { try await action() }
             catch { self.error = LinkError.message(error) }
-            await reload()
+            // A user-triggered action that already attempted renewal must not repeat it.
+            await reload(automaticallyRenew: false)
             busy = false
         }
     }

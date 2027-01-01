@@ -16,7 +16,7 @@ struct ComposeView: View {
     var body: some View {
         Form {
             if let result = form.result {
-                ResultSections(item: result, sharing: sharing, copy: copy, name: .sent(form.sentTitle),
+                ResultSections(item: result, sharing: sharing, copy: copy, managementURL: client.managementURL, name: .sent(form.sentTitle),
                                finishAfterCopy: form.hasUnconfirmed || form.hasDraft ? nil : finishAfterCopy)
                 if !sharing && !form.hasDraft {
                     Section {
@@ -89,7 +89,7 @@ struct ComposeView: View {
         .safeAreaInset(edge: .bottom) {
             if form.result == nil { actions }
         }
-        .navigationTitle(form.result != nil ? "発行しました" : form.retryReview == nil ? "リンクを短縮" : "再試行")
+        .navigationTitle((client.isProduction ? "" : "検証版：") + (form.result != nil ? "発行しました" : form.retryReview == nil ? "リンクを短縮" : "再試行"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if form.unconfirmedCount > 1 {
@@ -208,6 +208,7 @@ struct ResultSections: View {
     let item: ShortLink
     let sharing: Bool
     let copy: (URL) -> Void
+    let managementURL: URL
     var name = Name.saved
     var finishAfterCopy: (() -> Void)?
     @State private var copied = false
@@ -248,7 +249,7 @@ struct ResultSections: View {
             }
             if !sharing {
                 ShareLink(item: item.shortURL) { Label("共有", systemImage: "square.and.arrow.up") }
-                Link("管理画面を開く", destination: PublicClient.origin)
+                Link("管理画面を開く", destination: managementURL)
             }
         }
         if case .saved = name, !item.title.isEmpty {

@@ -1042,3 +1042,66 @@ private let nativeGrant = #"{"access_token":"synthetic:grant:access","refresh_to
     }
     #expect(await transport.requests.count == 1 && store.read() == nil)
 }
+
+@Test func nativeForegroundRefreshesNearExpiryBeforeShareWithoutRepeatedLogin() async throws {
+    let profile = try PublicClient(nativeMetadata)
+    let nearlyExpired = Credentials(access: "sample:old:token", refresh: "sample:granted:refresh",
+                                    expires: Date().addingTimeInterval(30))
+    let store = Memory(nearlyExpired)
+    let transport = Fixture { request in
+        #expect(request.url == profile.token)
+        let params = fields(request)
+        #expect(params["grant_type"] == "refresh_token")
+        #expect(params["refresh_token"] == nearlyExpired.refresh)
+        #expect(params["resource"] == profile.resource)
+        return json(nativeGrant)
+    }
+    let app = LinkClient(profile: profile, role: .app, store: store, transport: transport)
+    #expect(try await app.prepareForForeground() == .connected)
+    #expect(store.read()?.access == "synthetic:grant:access")
+    #expect(store.read()?.shared.refresh == nil)
+    #expect(try await app.prepareForForeground() == .connected)
+    #expect(await transport.requests.count == 1)
+    let extensionStore = Memory(try #require(store.read()).shared)
+    let reader = LinkClient(profile: profile, role: .extensionReader, store: extensionStore, transport: transport)
+    await #expect(throws: LinkError.signIn) { try await reader.prepareForForeground() }
+    #expect(await transport.requests.count == 1)
+    #expect(extensionStore.read()?.refresh == nil)
+}
+
+@Test func productionProviderStaysSeparateFromStageAndLegacyClients() async throws {
+    let stage = try PublicClient(nativeMetadata)
+    var prodSettings = nativeMetadata
+    prodSettings["authMode"] = "native-provider-production"
+    prodSettings["issuerHost"] = "mcp.link.shoug.org"
+    let prod = try PublicClient(prodSettings)
+    #expect(prod.resource == "https://mcp.link.shoug.org/api/v1")
+    #expect(prod.apiBase.absoluteString == prod.resource)
+    #expect(prod.issuer == "https://mcp.link.shoug.org")
+    #expect(prod.managementURL.absoluteString == "https://link.shoug.org")
+    #expect(stage.managementURL.absoluteString == "https://link-dev.shoug.org")
+    #expect(prod.account != stage.account && prod.callback == stage.callback)
+    #expect(throws: LinkError.unconfigured) { try PublicClient(prodSettings, application: .macOS) }
+    var crossed = prodSettings
+    crossed["issuerHost"] = "mcp-dev.link.shoug.org"
+    #expect(throws: LinkError.unconfigured) { try PublicClient(crossed) }
+    crossed = nativeMetadata
+    crossed["issuerHost"] = "mcp.link.shoug.org"
+    #expect(throws: LinkError.unconfigured) { try PublicClient(crossed) }
+    let flow = try Authorization(client: prod)
+    let params = URLComponents(url: flow.url, resolvingAgainstBaseURL: false)!.queryItems!
+    #expect(params.first { $0.name == "resource" }?.value == prod.resource)
+    #expect(params.first { $0.name == "scope" }?.value == "native:read native:create offline_access")
+    let staleStageCallback = URL(string: prod.callback+"?state="+flow.state+"&code=synthetic&iss=https%3A%2F%2Fmcp-dev.link.shoug.org")!
+    #expect(throws: LinkError.callback) { try flow.exchange(staleStageCallback) }
+
+    let valid = Credentials(access:"sample:prod:token",refresh:"sample:prod:refresh",expires:.distantFuture)
+    let transport = Fixture { request in
+        #expect(request.url?.absoluteString == "https://mcp.link.shoug.org/api/v1/session")
+        return json(#"{"ok":true}"#)
+    }
+    let client = LinkClient(profile:prod,role:.app,store:Memory(valid),transport:transport)
+    #expect(client.isProduction && client.managementURL.absoluteString == "https://link.shoug.org")
+    try await client.confirmConnection()
+    #expect(await transport.requests.count == 1)
+}
