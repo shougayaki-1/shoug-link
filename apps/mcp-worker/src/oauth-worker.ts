@@ -93,6 +93,17 @@ function validGrantRequest(config:AccessConfig,env:OAuthEnv,r:AuthRequest) {
   return allowed.length>0&&r.scope.includes(allowed[0]!)&&r.scope.every(s=>allowed.includes(s))&&
     (r.resource===config.origin+API?r.redirectUri===nativeCallback:loopback(r.redirectUri));
 }
+// A browser enforces form-action across the consent POST's OAuth redirect.
+// The library already verifies the exact registered URI and we additionally
+// accept only the canonical loopback origin or the one approved native scheme.
+// Never interpolate a caller-supplied path, query, fragment or arbitrary origin.
+function consentHeaders(output:Headers,redirectUri:string) {
+  const source=redirectUri===nativeCallback?'org.shoug.link.staging:':
+    loopback(redirectUri)?new URL(redirectUri).origin:null;
+  if(!source) throw Error('Invalid consent redirect');
+  for(const [name,value] of Object.entries(headers))output.set(name,value);
+  output.set('Content-Security-Policy',headers['Content-Security-Policy'].replace("form-action 'self'","form-action 'self' "+source));
+}
 function consentPage(d:ConsentDescription,handle:string) {
   const names:Record<string,string>={[scopeRead]:'リンクを検索・閲覧・QR表示',[scopeCreate]:'本人の明示依頼に応じて短縮リンクを発行',
     [nativeRead]:'iPhoneからリンクを検索・閲覧',[nativeCreate]:'iPhoneから短縮リンクを発行',
@@ -121,7 +132,7 @@ async function authorize(request:Request,env:OAuthEnv,ctx:AccessCtx,config:Acces
       if(!validGrantRequest(config,env,r)) return deny(400);
       if(!await env.MCP_ADMIN?.checkConsent?.({assertion:jwt,resource:r.resource,scopes:r.scope})) return deny(403);
       const d=await oauth.describeConsent(r),tx=await oauth.beginConsent(r);
-      for(const [name,value] of Object.entries(headers)) tx.headers.set(name,value);
+      consentHeaders(tx.headers,r.redirectUri);
       tx.headers.set('Content-Type','text/html; charset=utf-8');
       return new Response(consentPage(d,tx.handle),{headers:tx.headers});
     }
@@ -138,7 +149,7 @@ async function authorize(request:Request,env:OAuthEnv,ctx:AccessCtx,config:Acces
         (decision!=='approve'&&decision!=='deny')) return deny(400);
     if(decision==='deny') {
       const result=await oauth.denyConsent(request,handle);
-      for(const [name,value] of Object.entries(headers)) result.headers.set(name,value);
+      consentHeaders(result.headers,result.request.redirectUri);
       return new Response(null,{status:302,headers:result.headers});
     }
     const approved=await oauth.approveConsent(request,handle);
@@ -146,7 +157,7 @@ async function authorize(request:Request,env:OAuthEnv,ctx:AccessCtx,config:Acces
     if(!await env.MCP_ADMIN?.checkConsent?.({assertion:jwt,resource:approved.request.resource,scopes:approved.request.scope})) return deny(403);
     const result=await oauth.completeAuthorization({request:approved.request,userId:owner.subject,
       metadata:{},scope:approved.request.scope,props:{issuer:owner.issuer,subject:owner.subject,resource:approved.request.resource}});
-    for(const [name,value] of Object.entries(headers)) approved.headers.set(name,value);
+    consentHeaders(approved.headers,approved.request.redirectUri);
     approved.headers.set('Location',result.redirectTo);
     return new Response(null,{status:302,headers:approved.headers});
   } catch {return deny(400);}

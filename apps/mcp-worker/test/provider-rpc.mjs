@@ -114,6 +114,8 @@ try {
   const page=await send(url,{headers:browser});
   assert.equal(page.status,consentStatus,'consent status');
   if(consentStatus!==200)return;
+  const allowedCallback=native?'org.shoug.link.staging:':new URL(redirect).origin;
+  assert.ok(page.headers.get('content-security-policy').includes("form-action 'self' "+allowedCallback+';'));
   const html=await page.text(),cookies=page.headers.getSetCookie().map(s=>s.split(';',1)[0]).join('; ');
   const handle=/<input type="hidden" name="handle" value="([^"]+)"/.exec(html)?.[1];
   assert.ok(handle&&cookies);
