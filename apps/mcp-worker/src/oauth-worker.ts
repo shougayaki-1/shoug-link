@@ -134,6 +134,10 @@ async function authorize(request:Request,env:OAuthEnv,ctx:AccessCtx,config:Acces
       const d=await oauth.describeConsent(r),tx=await oauth.beginConsent(r);
       consentHeaders(tx.headers,r.redirectUri);
       tx.headers.set('Content-Type','text/html; charset=utf-8');
+      // Fetch's non-CORS form POST under no-referrer serializes Origin as
+      // null (Chromium and WebKit). Send only the origin, never the consent
+      // URL/path/query, so the exact Origin CSRF check remains mandatory.
+      tx.headers.set('Referrer-Policy','strict-origin');
       return new Response(consentPage(d,tx.handle),{headers:tx.headers});
     }
     if(request.method!=='POST') return deny(405);
@@ -150,7 +154,8 @@ async function authorize(request:Request,env:OAuthEnv,ctx:AccessCtx,config:Acces
     if(decision==='deny') {
       const result=await oauth.denyConsent(request,handle);
       consentHeaders(result.headers,result.request.redirectUri);
-      return new Response(null,{status:302,headers:result.headers});
+      result.headers.set('Content-Type','text/html; charset=utf-8');
+      return new Response('接続を終了します。',{status:303,headers:result.headers});
     }
     const approved=await oauth.approveConsent(request,handle);
     if(!validGrantRequest(config,env,approved.request)||!accessOwnerCurrent(owner)) return deny(400);
@@ -159,7 +164,8 @@ async function authorize(request:Request,env:OAuthEnv,ctx:AccessCtx,config:Acces
       metadata:{},scope:approved.request.scope,props:{issuer:owner.issuer,subject:owner.subject,resource:approved.request.resource}});
     consentHeaders(approved.headers,approved.request.redirectUri);
     approved.headers.set('Location',result.redirectTo);
-    return new Response(null,{status:302,headers:approved.headers});
+    approved.headers.set('Content-Type','text/html; charset=utf-8');
+    return new Response('接続を完了しています。',{status:303,headers:approved.headers});
   } catch {return deny(400);}
 }
 async function boundedBody(request:Request,limit:number):Promise<string|null> {
@@ -245,7 +251,13 @@ export default {
     if(url.origin!==config.origin||(host&&host.toLowerCase()!==url.host)) return deny(404);
     try {
       const auth=authorizationServer(config,env);
-      if(url.pathname==='/authorize') return authorize(request,env,ctx,config,auth);
+      if(url.pathname==='/authorize') {
+        const result=await authorize(request,env,ctx,config,auth);
+        if(result.status>=400) return new Response('接続を完了できませんでした。アプリからもう一度接続してください。',{
+          status:result.status,headers:{...headers,'Content-Type':'text/plain; charset=utf-8'},
+        });
+        return result;
+      }
       if(env.NATIVE_ENABLED==='true'&&env.NATIVE_ADMIN&&
           (url.pathname.startsWith(API+'/')||url.pathname===API||
            url.pathname==='/.well-known/oauth-protected-resource'+API)) {

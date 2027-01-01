@@ -114,16 +114,20 @@ try {
   const page=await send(url,{headers:browser});
   assert.equal(page.status,consentStatus,'consent status');
   if(consentStatus!==200)return;
+  assert.equal(page.headers.get('referrer-policy'),'strict-origin');
   const allowedCallback=native?'org.shoug.link.staging:':new URL(redirect).origin;
   assert.ok(page.headers.get('content-security-policy').includes("form-action 'self' "+allowedCallback+';'));
   const html=await page.text(),cookies=page.headers.getSetCookie().map(s=>s.split(';',1)[0]).join('; ');
   const handle=/<input type="hidden" name="handle" value="([^"]+)"/.exec(html)?.[1];
   assert.ok(handle&&cookies);
   const approve=await post('/authorize',form({handle,decision:'approve'}),{...browser,cookie:cookies,origin});
-  assert.equal(approve.status,302,'approve status');
+  assert.equal(approve.status,303,'approve status');
+  assert.equal(approve.headers.get('content-type'),'text/html; charset=utf-8');
   const callback=new URL(approve.headers.get('location'));
   assert.equal(callback.href.split('?')[0],redirect);
   assert.equal(callback.searchParams.get('state'),state);
+  assert.equal(callback.hash,'');
+  assert.ok(callback.searchParams.get('iss')===null||callback.searchParams.get('iss')===origin);
   const code=callback.searchParams.get('code');assert.ok(code);
   const trade={grant_type:'authorization_code',code,client_id:c.client_id,redirect_uri:redirect,
     resource:target,code_verifier:verifier};
