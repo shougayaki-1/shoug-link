@@ -13,6 +13,7 @@ export interface OAuthEnv extends McpEnv {
 type OwnerProps={issuer:string;subject:string;resource:string};
 type AccessCtx=ExecutionContext&{access?:{aud?:string}};
 const scopeRead='mcp:read',scopeCreate='mcp:create',nativeRead='native:read',nativeCreate='native:create';
+const grantLifetime=7*24*60*60;
 const nativeCallback='org.shoug.link.staging:/oauth/callback';
 const API='/api/v1';
 const headers={
@@ -55,7 +56,10 @@ function authorizationServer(config:AccessConfig,env:OAuthEnv) {
   return new OAuthAuthorizationServer<OAuthEnv>({
     issuer:config.origin,resources:resources(config,env),defaultResource:resources(config,env)[0]!,
     authorizeEndpoint:'/authorize',tokenEndpoint:'/oauth/token',clientRegistrationEndpoint:'/oauth/register',
-    accessTokenTTL:900,refreshTokenTTL:1800,clientRegistrationTTL:31_536_000,
+    // Refresh is granted only with explicit offline_access. The official
+    // Provider supports a fixed, per-grant lifetime at initial code exchange.
+    // No idle/rolling extension is configured, so renewal cannot outlive it.
+    accessTokenTTL:900,refreshTokenTTL:0,clientRegistrationTTL:31_536_000,
     scopesSupported:[...new Set(resources(config,env).flatMap(r=>resourceScopes(config,env,r)))],
     allowTokenExchangeGrant:false,clientIdMetadataDocumentEnabled:false,allowPrivateUseRedirectUris:true,
     clientRegistrationCallback({clientMetadata}){
@@ -71,6 +75,7 @@ function authorizationServer(config:AccessConfig,env:OAuthEnv) {
          props?.issuer!==config.issuer||props?.subject!==config.ownerSubject||
          !allowed.length||!requestedScope.includes(allowed[0]!)||
          !requestedScope.every(s=>allowed.includes(s))) throw new OAuthError('invalid_grant',{description:'Grant is no longer available'});
+      return {refreshTokenTTL:requestedScope.includes('offline_access')?grantLifetime:0};
     },
   });
 }
@@ -104,12 +109,14 @@ function consentHeaders(output:Headers,redirectUri:string) {
   for(const [name,value] of Object.entries(headers))output.set(name,value);
   output.set('Content-Security-Policy',headers['Content-Security-Policy'].replace("form-action 'self'","form-action 'self' "+source));
 }
-function consentPage(d:ConsentDescription,handle:string) {
+function consentPage(d:ConsentDescription,handle:string,origin:string) {
   const names:Record<string,string>={[scopeRead]:'リンクを検索・閲覧・QR表示',[scopeCreate]:'本人の明示依頼に応じて短縮リンクを発行',
     [nativeRead]:'iPhoneからリンクを検索・閲覧',[nativeCreate]:'iPhoneから短縮リンクを発行',
-    offline_access:'短時間の再接続を許可'};
+    offline_access:'最大7日間、再認証せずに接続を更新'};
+  const environment=origin==='https://mcp.link.shoug.org'?'本番':
+    origin==='https://mcp-dev.link.shoug.org'?'ステージング':'テスト';
   return '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
-    '<title>Shoug Link 接続確認</title><h1>Shoug Link ステージングに接続</h1>'+
+    '<title>Shoug Link 接続確認</title><h1>Shoug Link '+environment+'に接続</h1>'+
     '<p>クライアント: '+esc(d.clientName)+'</p><p>接続先: '+esc(d.redirectHost)+'</p>'+
     '<p>クライアントの名前は自己申告です。今この端末から開始した接続の場合のみ許可してください。</p>'+
     '<ul>'+d.scope.map(s=>'<li>'+esc(names[s]??s)+'</li>').join('')+'</ul>'+
@@ -138,7 +145,7 @@ async function authorize(request:Request,env:OAuthEnv,ctx:AccessCtx,config:Acces
       // null (Chromium and WebKit). Send only the origin, never the consent
       // URL/path/query, so the exact Origin CSRF check remains mandatory.
       tx.headers.set('Referrer-Policy','strict-origin');
-      return new Response(consentPage(d,tx.handle),{headers:tx.headers});
+      return new Response(consentPage(d,tx.handle,config.origin),{headers:tx.headers});
     }
     if(request.method!=='POST') return deny(405);
     if(request.headers.get('origin')!==config.origin||request.headers.get('sec-fetch-site')==='cross-site'||

@@ -29,6 +29,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm check
+      - name: Exercise official OAuth Provider, MCP and iOS RPC end to end
+        run: pnpm --filter @shoug-link/mcp-worker test:provider
       - name: Install Chromium and WebKit for local browser tests
         run: pnpm --filter @shoug-link/admin-web exec playwright install --with-deps chromium webkit
       - name: Exercise desktop and mobile web flows
