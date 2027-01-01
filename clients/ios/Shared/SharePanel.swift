@@ -18,7 +18,7 @@ struct SharePanel: View {
                     ContentUnavailableView("短縮できません", systemImage: "lock.shield", description: Text(message))
                 } else if let form, let client {
                     ComposeView(client: client, form: form, sharing: true, copy: copy,
-                                originalDestination: originalDestination)
+                                originalDestination: originalDestination, finishAfterCopy: finish)
                 } else {
                     ProgressView("共有されたリンクを確認中")
                 }

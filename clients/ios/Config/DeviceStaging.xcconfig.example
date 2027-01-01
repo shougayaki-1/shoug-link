@@ -1,0 +1,12 @@
+// Copy to DeviceStaging.local.xcconfig (ignored); for ShougLink scheme only.
+// Use the public-client registration for this staging app, not a Web/MCP client.
+// Replace the markers; all values here are public in the compiled app.
+SL_ISSUER_HOST = <verified-staging-team>.cloudflareaccess.com
+SL_PUBLIC_CLIENT_ID = <registered-native-public-client-id>
+SL_RESOURCE_PATH = /api/v1
+SL_AUTHORIZATION_PATH = <path-from-provider-metadata>
+SL_TOKEN_PATH = <path-from-provider-metadata>
+SL_REVOCATION_PATH =
+// Set the Mac owner's approved team for on-device signing, not a certificate/secret.
+DEVELOPMENT_TEAM = <approved-development-team>
+CODE_SIGN_STYLE = Automatic

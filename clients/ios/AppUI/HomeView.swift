@@ -25,11 +25,11 @@ struct HomeView: View {
                     TabView(selection: $page) {
                         Tab("短縮", systemImage: "link", value: Page.create) {
                             NavigationStack {
-                                ComposeView(client: client, form: form, sharing: false, copy: copy) {
+                                ComposeView(client: client, form: form, sharing: false, copy: copy, showRecent: {
                                     // An old query, favorites filter or detail must not hide a new link.
                                     searchSession = UUID()
                                     page = .search
-                                }
+                                })
                             }
                         }
                         Tab("検索", systemImage: "magnifyingglass", value: Page.search) {
