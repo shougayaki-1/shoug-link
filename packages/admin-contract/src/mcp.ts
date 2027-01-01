@@ -46,6 +46,23 @@ export const invocation=z.strictObject({
   tool:z.string().max(64),
   args:z.record(z.string(),z.unknown()),
 });
+// Official OAuth Provider access tokens are opaque. Bound their size, never
+// interpret them as a JWT or accept a caller-supplied subject/permission.
+export const providerToken=z.string().min(1).max(8192).regex(/^[^\u0000-\u0020\u007f-\u009f]+$/);
+export const providerInvocation=z.strictObject({
+  oauthToken:providerToken,
+  tool:z.string().max(64),
+  args:z.record(z.string(),z.unknown()),
+});
+export const providerScope=z.enum(['mcp:read','mcp:create','offline_access']);
+export const providerConsent=z.strictObject({assertion:z.string().min(1).max(8192),scopes:providerScope.array().min(1).max(3)});
+export const providerProof=z.strictObject({
+  issuer:z.string().max(253),subject:z.string().regex(/^[\w-]{1,128}$/),
+  resource:z.string().max(300),expiresAtSeconds:z.number().int().positive(),
+  scopes:providerScope.array().min(1).max(3),
+});
+export type ProviderProof=z.output<typeof providerProof>;
+export type McpGrantValidator={validate:(token:string)=>Promise<unknown>};
 export function parseCommand(tool:string,input:unknown):Command|undefined {
   if (!isTool(tool)) return;
   const result=toolInputs[tool].safeParse(input);

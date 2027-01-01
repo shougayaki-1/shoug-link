@@ -274,3 +274,33 @@ test('a valid reply for a different ID, custom slug or incomplete batch is never
     assert.deepEqual(result.content,[{type:'text',text:'{"error":"unavailable"}'}]);
   }
 });
+
+test('provider mode independently checks canonical resource, owner, expiry and scope; legacy and provider credentials cannot mix',async t=>{
+  const f=app(t,writes,{permissions:['links:read','links:create']});
+  const admin={...f.admin,MCP_AUTH_MODE:'oauth-provider'};
+  const good={issuer:config.issuer,subject:config.ownerSubject,resource:url,
+    expiresAtSeconds:Math.floor(Date.now()/1000)+120,scopes:['mcp:read']};
+  const opaque='synthetic:opaque:resource-proof';
+  const call=(input)=>invokeMcp(admin,input,getKey);
+  const read={oauthToken:opaque,tool:'list_recent_links',args:{}};
+  assert.deepEqual(await call(read),{ok:false,reason:'denied'});
+  admin.MCP_GRANTS={validate:async value=>{assert.equal(value,opaque);return good}};
+  assert.deepEqual(await call({assertion:token,tool:'list_recent_links',args:{}}),{ok:false,reason:'invalid'});
+  assert.deepEqual(await f.rpc(read),{ok:false,reason:'invalid'});
+  for(const proof of [
+    {...good,resource:config.origin+'/mcp'},
+    {...good,subject:'other-owner'},
+    {...good,issuer:'https://other.cloudflareaccess.com'},
+    {...good,expiresAtSeconds:Math.floor(Date.now()/1000)-1},
+    {...good,scopes:['mcp:create']},
+  ]){
+    admin.MCP_GRANTS={validate:async()=>proof};
+    assert.deepEqual(await call(read),{ok:false,reason:'denied'});
+  }
+  admin.MCP_GRANTS={validate:async()=>good};
+  assert.deepEqual(await call({oauthToken:opaque,tool:'create_short_link',args:item}),{ok:false,reason:'denied'});
+  let checks=0;
+  admin.MCP_GRANTS={validate:async()=>{checks++;return checks===1?good:null;}};
+  assert.deepEqual(await call(read),{ok:false,reason:'denied'});
+  assert.equal(checks,2);
+});

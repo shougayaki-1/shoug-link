@@ -1,7 +1,7 @@
 import {accessKeys,verifyOwnerAssertion} from '@shoug-link/access';
 import {accessOwnerCurrent,type AccessOwner} from '@shoug-link/access/owner';
 import {mcpAccess,type McpSettings} from '@shoug-link/access/mcp';
-import {allowedTool,invocation,parseCommand,toolOutputs,type Command,type Failure,type McpReply} from '@shoug-link/admin-contract/mcp';
+import {allowedTool,invocation,providerConsent,providerInvocation,providerProof,parseCommand,toolOutputs,type McpGrantValidator,type Command,type Failure,type McpReply} from '@shoug-link/admin-contract/mcp';
 import {evaluateRules,savedRules} from '@shoug-link/admin-contract/rules';
 import {CoreError,CoreLinks,uuidV7} from '@shoug-link/core-db';
 import {RULES_JSON} from '@shoug-link/core-db/rules';
@@ -11,6 +11,7 @@ import type {AdminD1} from './index.js';
 export interface McpAdminEnv extends McpSettings {
   CORE_DB?:AdminD1;
   REDIRECT_RULES_ENABLED?:string;
+  MCP_GRANTS?:McpGrantValidator;
 }
 
 type Actor={id:string;permitted:number};
@@ -131,19 +132,56 @@ async function execute(db:AdminD1,owner:AccessOwner,actorId:string,requestId:str
   }
 }
 
+/** Require the same live DB owner and applicable permissions before minting
+ * a new grant. The authorization UI supplies the original Access assertion,
+ * not an unverified caller ID. This is a private RPC method only. */
+export async function checkMcpConsent(env:McpAdminEnv,input:unknown,getKey?:JWTVerifyGetKey):Promise<boolean> {
+  const config=mcpAccess(env),db=env.CORE_DB,parsed=providerConsent.safeParse(input);
+  if (!config||!db||env.MCP_AUTH_MODE!=='oauth-provider'||!env.MCP_GRANTS||
+      !parsed.success||!parsed.data.scopes.includes('mcp:read')) return false;
+  const write=parsed.data.scopes.includes('mcp:create');
+  if (write&&env.MCP_CREATE_ENABLED!=='true') return false;
+  try {
+    const owner=await verifyOwnerAssertion(parsed.data.assertion,config,getKey??accessKeys(config.issuer));
+    if (!owner||!accessOwnerCurrent(owner)) return false;
+    const row=await db.prepare(`SELECT a.id FROM principals a WHERE ${verified} AND ${granted} AND (?=0 OR ${granted})`)
+      .bind(owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read',write?1:0,'links:create').first<{id:string}>();
+    return !!row?.id&&accessOwnerCurrent(owner);
+  } catch {return false;}
+}
+
 /** Called by the named WorkerEntrypoint only. A test can inject local verification keys, never identity. */
 export async function invokeMcp(env:McpAdminEnv,input:unknown,getKey?:JWTVerifyGetKey):Promise<McpReply> {
   const config=mcpAccess(env),db=env.CORE_DB;
   if (!config || !db) return fail('unavailable');
-  const parsed=invocation.safeParse(input);
+  const provider=env.MCP_AUTH_MODE==='oauth-provider';
+  if (!provider && env.MCP_AUTH_MODE!==undefined) return fail('unavailable');
+  const parsed=provider?providerInvocation.safeParse(input):invocation.safeParse(input);
   if (!parsed.success) return fail('invalid');
-  const {assertion,tool,args}=parsed.data;
+  const {tool,args}=parsed.data;
   try {
-    const owner=await verifyOwnerAssertion(assertion,config,getKey??accessKeys(config.issuer));
-    if (!owner || !accessOwnerCurrent(owner)) return fail('denied');
     const command=parseCommand(tool,args);
     if (!command) return fail('invalid');
-    const permission=command.tool==='create_short_link'||command.tool==='create_short_links'?'links:create':'links:read';
+    const write=command.tool==='create_short_link'||command.tool==='create_short_links';
+    const permission=write?'links:create':'links:read';
+    // Provider credentials are accepted only in the explicit provider mode.
+    // Independently consult the private validator, never caller-supplied claims.
+    const validate=async():Promise<AccessOwner|null>=>{
+      if ('oauthToken' in parsed.data) {
+        if (!env.MCP_GRANTS) return null;
+        const raw=await env.MCP_GRANTS.validate(parsed.data.oauthToken);
+        const answer=providerProof.safeParse(raw);
+        if (!answer.success) return null;
+        const {issuer,subject,resource,expiresAtSeconds,scopes}=answer.data;
+        if (issuer!==config.issuer||subject!==config.ownerSubject||resource!==config.origin+'/mcp'||
+            !scopes.includes('mcp:read')||(write&&!scopes.includes('mcp:create'))) return null;
+        const candidate={issuer,subject,expiresAtSeconds};
+        return accessOwnerCurrent(candidate)?candidate:null;
+      }
+      return verifyOwnerAssertion(parsed.data.assertion,config,getKey??accessKeys(config.issuer));
+    };
+    const owner=await validate();
+    if (!owner || !accessOwnerCurrent(owner)) return fail('denied');
     const proof=[owner.issuer,owner.subject,owner.expiresAtSeconds];
     const actor=await db.prepare(`SELECT a.id,${granted} AS permitted FROM principals a WHERE ${verified}`)
       .bind(permission,...proof).first<Actor>();
@@ -166,6 +204,8 @@ export async function invokeMcp(env:McpAdminEnv,input:unknown,getKey?:JWTVerifyG
       SELECT ?,a.id,?,?,?,? FROM principals a WHERE a.id=? AND ${verified} AND (?='denied' OR ${granted})`)
       .bind(uuidV7(Date.now()),command.tool,status,requestId,Date.now(),actor.id,...proof,status,permission)]);
     if (!rows[0]?.success || rows[0].meta.changes!==1 || !accessOwnerCurrent(owner)) return fail('denied');
+    // Logout/revocation during the operation must not release a result.
+    if (provider && !(await validate())) return fail('denied');
     return result;
   } catch {return fail('unavailable');}
 }
