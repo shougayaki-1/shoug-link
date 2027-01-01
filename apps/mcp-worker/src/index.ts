@@ -14,6 +14,13 @@ export interface McpEnv extends McpSettings {
 type Edge={access?:{aud?:string}};
 type VerificationKey=Parameters<typeof verifyOwnerAssertion>[2];
 const maxBytes=16_384;
+// Titles are shown by MCP clients when the owner chooses a tool or approves a write.
+const titles:Record<ToolName,string>={
+  search_links:'リンクを検索', get_link:'リンクの詳細', list_recent_links:'最近のリンク',
+  list_folders:'フォルダ一覧', list_tags:'タグ一覧', get_link_history:'変更履歴',
+  evaluate_redirect_rules:'転送条件を確認', generate_qr_code:'QRコードを表示',
+  create_short_link:'短縮リンクを発行', create_short_links:'短縮リンクを一括発行',
+};
 const descriptions:Record<ToolName,string>={
   search_links:'Search titles and public slugs. Destination query strings and private notes are excluded.',
   get_link:'Get one link by ID, with its public URL, current status and revision.',
@@ -74,7 +81,7 @@ function serverFor(env:McpEnv,service:AdminService,assertion:string) {
         return {content,structuredContent:data};
       } catch {return failure('unavailable');}
     }
-    server.registerTool(tool,{description:descriptions[tool],inputSchema:toolInputs[tool],
+    server.registerTool(tool,{title:titles[tool],description:descriptions[tool],inputSchema:toolInputs[tool],outputSchema:toolOutputs[tool],
       annotations:{readOnlyHint:!write,destructiveHint:false,idempotentHint:true,openWorldHint:write}},call);
   }
   return server;

@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {inflateSync} from 'node:zlib';
+import {decodeQR} from './decode-qr.mjs';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
-import jsQR from 'jsqr';
 import {config,alternate,assertion,getKey,secretFree,setup,signed} from '../../admin-worker/test/fixture.mjs';
 import {invokeMcp} from '../../admin-worker/dist/mcp.js';
 import {serve} from '../dist/index.js';
@@ -59,6 +58,9 @@ test('official Streamable HTTP client negotiates a stateless, read-only by defau
   assert.deepEqual(tools.map(tool=>tool.name).sort(),['generate_qr_code','get_link','get_link_history','list_folders',
     'list_recent_links','list_tags','search_links']);
   assert.ok(tools.every(tool=>tool.annotations.readOnlyHint && !tool.annotations.destructiveHint));
+  assert.equal(tools.find(tool=>tool.name==='generate_qr_code').title,'QRコードを表示');
+  assert.deepEqual(Object.keys(tools.find(tool=>tool.name==='generate_qr_code').outputSchema.properties).sort(),
+    ['id','shortUrl','slug']);
   const result=await call('list_recent_links');
   assert.deepEqual(result.structuredContent,{items:[],more:false});
   assert.equal(f.requests.length,1);
@@ -177,29 +179,6 @@ test('live grants gate both execution and release, even after a read or a denied
   assert.deepEqual(await f.rpc(command),{ok:false,reason:'denied'});
   assert.equal(f.db.prepare('SELECT count(*) n FROM links').get().n,1);
 });
-
-function decodeQR(image) {
-  assert.equal(image.type,'image');
-  assert.equal(image.mimeType,'image/png');
-  const png=Buffer.from(image.data,'base64');
-  assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
-  const width=png.readUInt32BE(16);
-  assert.equal(width,png.readUInt32BE(20));
-  assert.equal(png[24],1);
-  const bytes=inflateSync(png.subarray(41,41+png.readUInt32BE(33)));
-  const scanline=1+width/8;
-  assert.equal(bytes.length,scanline*width);
-  const rgba=new Uint8ClampedArray(width*width*4).fill(255);
-  for(let y=0;y<width;y++) {
-    assert.equal(bytes[y*scanline],0);
-    for(let x=0;x<width;x++) {
-      const index=4*(y*width+x);
-      const white=bytes[y*scanline+1+(x>>3)]&(128>>(x%8));
-      if(!white) rgba.fill(0,index,index+3);
-    }
-  }
-  return jsQR(rgba,width,width)?.data;
-}
 
 test('2026 discovery supports bounded redacted history, lists, simulation and a decodable public QR without visits',async t=>{
   const f=app(t,{...writes,MCP_RULES_ENABLED:'true',REDIRECT_RULES_ENABLED:'true'});
