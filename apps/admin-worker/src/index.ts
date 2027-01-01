@@ -13,6 +13,9 @@ import { CoreError, CoreLinks, normalizeDestination, accessOwnerCurrent } from '
 import type { AccessOwner, CoreD1, Statement } from '@shoug-link/core-db';
 import type { AdminProblem } from '@shoug-link/admin-contract';
 import { accessKeys, externalAssertion, separateAudiences, validAccessConfig, verifyOwnerAssertion } from './access.js';
+import {mcpAccess} from '@shoug-link/access/mcp';
+import {nativeInvocation,providerProof} from '@shoug-link/admin-contract/mcp';
+import type {McpAdminEnv} from './mcp.js';
 import type { AccessConfig, AdminAudiences } from './access.js';
 import { versionSummary, createInput, storedSnapshot, linkId, listInput, openapi, updateInput } from './contracts.js';
 import type { AnalyticsD1 } from '@shoug-link/analytics-db';
@@ -163,7 +166,7 @@ export type AliasHelpers=typeof aliasHelpers;
 const principalFor = (db:AdminD1) => (owner: AccessOwner, action: OwnerAction) => db.prepare(
     `SELECT a.id FROM principals a WHERE ${principalFilter}`,
   ).bind(owner.issuer,owner.subject,owner.expiresAtSeconds,action).first<{id:string}>();
-async function createLink(c:Context<{Variables:ApiContext}>,db:AdminD1,core:CoreLinks,base:string) {
+async function createLink(c:Context<{Variables:ApiContext}>,db:AdminD1,core:CoreLinks,base:string,namespace='') {
     const principal = principalFor(db);
     const requestId = c.get('requestId');
     const accessOwner = c.get('owner');
@@ -187,7 +190,7 @@ async function createLink(c:Context<{Variables:ApiContext}>,db:AdminD1,core:Core
       return problem(requestId,'forbidden','links_create_denied');
     }
     const destination = normalizeDestination(input.data.destinationUrl);
-    const receipt = await core.create({actorId:actor.id,idempotencyKey,accessOwner,requestId},settings,enrollment);
+    const receipt = await core.create({actorId:actor.id,idempotencyKey:namespace+idempotencyKey,accessOwner,requestId},settings,enrollment);
     if (enrollment && !await db.prepare(`SELECT a.id FROM principals a WHERE ${principalFilter} AND a.id=?
       AND EXISTS(SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission='links:read')
       AND EXISTS(SELECT 1 FROM principal_permissions WHERE principal_id=a.id AND permission='links:create')`)
@@ -504,6 +507,63 @@ export function createExternalAdminApi(config: AdminConfig, db: AdminD1, getVeri
   app.onError(handleError);
   app.notFound(c => problem(c.get('requestId') ?? crypto.randomUUID(),'missing','not_found'));
   return app;
+}
+
+/** Native Provider resource. Only the separate named RPC entrypoint calls
+ * this function; the public Admin fetch handler never delegates here.
+ * Reuse the exact existing link handlers, with a closed RPC command set. */
+export async function invokeNativeApi(env:McpAdminEnv,input:unknown):Promise<Response> {
+  const requestId=crypto.randomUUID();
+  const config=mcpAccess({...env,MCP_ENABLED:'true'}),db=env.CORE_DB;
+  const parsed=nativeInvocation.safeParse(input);
+  if(env.MCP_AUTH_MODE!=='oauth-provider'||env.NATIVE_ENABLED!=='true'||!config||!db||!env.MCP_GRANTS?.validateNative) {
+    return problem(requestId,'unavailable','access_not_configured');
+  }
+  if(!parsed.success) return problem(requestId,'invalid','invalid_request');
+  const command=parsed.data,write=command.operation==='create';
+  const validate=async():Promise<AccessOwner|null>=>{
+    const checked=providerProof.safeParse(await env.MCP_GRANTS!.validateNative!(command.oauthToken));
+    if(!checked.success) return null;
+    const {issuer,subject,resource,expiresAtSeconds,scopes}=checked.data;
+    if(issuer!==config.issuer||subject!==config.ownerSubject||resource!==config.origin+'/api/v1'||
+      !scopes.includes('native:read')||scopes.some(s=>!['native:read','native:create','offline_access'].includes(s))||
+      (write&&!scopes.includes('native:create'))) return null;
+    const owner={issuer,subject,expiresAtSeconds};
+    return accessOwnerCurrent(owner)?owner:null;
+  };
+  try {
+    if(write&&env.NATIVE_CREATE_ENABLED!=='true')return problem(requestId,'forbidden','links_create_denied');
+    const owner=await validate();
+    if(!owner)return problem(requestId,'auth','access_required');
+    if(!await principalFor(db)(owner,'links:read'))return problem(requestId,'forbidden','links_read_denied');
+    const app=new Hono<{Variables:ApiContext}>();
+    app.use(`${API}/*`,async(c,next)=>{
+      c.set('owner',owner);c.set('requestId',requestId);
+      await next();
+    });
+    // No additional mutation routes. RPC schema limits reads to session,
+    // list and detail; all other registered read handlers are unreachable.
+    registerReads(app,db,API);
+    app.get(API+'/session',()=>Response.json({ok:true},{headers:safeHeaders}));
+    app.post(API+'/links',c=>createLink(c,db,new CoreLinks(db),API,'native-v1/'));
+    app.onError(handleError);
+    app.notFound(()=>problem(requestId,'missing','not_found'));
+    const path=command.operation==='session'?API+'/session':command.operation==='get'?API+'/links/'+command.id:
+      API+'/links'+(command.operation==='list'&&command.query?'?'+command.query:'');
+    const request=new Request(config.origin+path,command.operation==='create'?{
+      method:'POST',headers:{'content-type':'application/json','idempotency-key':command.idempotencyKey},
+      body:JSON.stringify(command.body),
+    }:{method:'GET'});
+    const result=await app.fetch(request);
+    // No business result leaves this boundary after grant revocation, expiry
+    // or loss of the applicable live DB permissions.
+    const finalOwner=await validate();
+    if(!finalOwner)return problem(requestId,'auth','access_required');
+    if(!await principalFor(db)(finalOwner,'links:read')||(write&&!await principalFor(db)(finalOwner,'links:create'))) {
+      return problem(requestId,'forbidden','permission_missing');
+    }
+    return result;
+  } catch {return problem(requestId,'unavailable','access_verification_unavailable');}
 }
 
 function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string,rulesEnabled:boolean) {

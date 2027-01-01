@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {inflateSync} from 'node:zlib';
+import {decodeQR} from './decode-qr.mjs';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
-import jsQR from 'jsqr';
 import {config,alternate,assertion,getKey,secretFree,setup,signed} from '../../admin-worker/test/fixture.mjs';
 import {invokeMcp} from '../../admin-worker/dist/mcp.js';
 import {serve} from '../dist/index.js';
@@ -59,6 +58,9 @@ test('official Streamable HTTP client negotiates a stateless, read-only by defau
   assert.deepEqual(tools.map(tool=>tool.name).sort(),['generate_qr_code','get_link','get_link_history','list_folders',
     'list_recent_links','list_tags','search_links']);
   assert.ok(tools.every(tool=>tool.annotations.readOnlyHint && !tool.annotations.destructiveHint));
+  assert.equal(tools.find(tool=>tool.name==='generate_qr_code').title,'QRコードを表示');
+  assert.deepEqual(Object.keys(tools.find(tool=>tool.name==='generate_qr_code').outputSchema.properties).sort(),
+    ['id','shortUrl','slug']);
   const result=await call('list_recent_links');
   assert.deepEqual(result.structuredContent,{items:[],more:false});
   assert.equal(f.requests.length,1);
@@ -178,29 +180,6 @@ test('live grants gate both execution and release, even after a read or a denied
   assert.equal(f.db.prepare('SELECT count(*) n FROM links').get().n,1);
 });
 
-function decodeQR(image) {
-  assert.equal(image.type,'image');
-  assert.equal(image.mimeType,'image/png');
-  const png=Buffer.from(image.data,'base64');
-  assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
-  const width=png.readUInt32BE(16);
-  assert.equal(width,png.readUInt32BE(20));
-  assert.equal(png[24],1);
-  const bytes=inflateSync(png.subarray(41,41+png.readUInt32BE(33)));
-  const scanline=1+width/8;
-  assert.equal(bytes.length,scanline*width);
-  const rgba=new Uint8ClampedArray(width*width*4).fill(255);
-  for(let y=0;y<width;y++) {
-    assert.equal(bytes[y*scanline],0);
-    for(let x=0;x<width;x++) {
-      const index=4*(y*width+x);
-      const white=bytes[y*scanline+1+(x>>3)]&(128>>(x%8));
-      if(!white) rgba.fill(0,index,index+3);
-    }
-  }
-  return jsQR(rgba,width,width)?.data;
-}
-
 test('2026 discovery supports bounded redacted history, lists, simulation and a decodable public QR without visits',async t=>{
   const f=app(t,{...writes,MCP_RULES_ENABLED:'true',REDIRECT_RULES_ENABLED:'true'});
   const {client,call}=await connect(t,f.env,{versionNegotiation:{mode:{pin:'2026-07-28'}}});
@@ -294,4 +273,34 @@ test('a valid reply for a different ID, custom slug or incomplete batch is never
     assert.equal(result.isError,true,tool);
     assert.deepEqual(result.content,[{type:'text',text:'{"error":"unavailable"}'}]);
   }
+});
+
+test('provider mode independently checks canonical resource, owner, expiry and scope; legacy and provider credentials cannot mix',async t=>{
+  const f=app(t,writes,{permissions:['links:read','links:create']});
+  const admin={...f.admin,MCP_AUTH_MODE:'oauth-provider'};
+  const good={issuer:config.issuer,subject:config.ownerSubject,resource:url,
+    expiresAtSeconds:Math.floor(Date.now()/1000)+120,scopes:['mcp:read']};
+  const opaque='synthetic:opaque:resource-proof';
+  const call=(input)=>invokeMcp(admin,input,getKey);
+  const read={oauthToken:opaque,tool:'list_recent_links',args:{}};
+  assert.deepEqual(await call(read),{ok:false,reason:'denied'});
+  admin.MCP_GRANTS={validate:async value=>{assert.equal(value,opaque);return good}};
+  assert.deepEqual(await call({assertion:token,tool:'list_recent_links',args:{}}),{ok:false,reason:'invalid'});
+  assert.deepEqual(await f.rpc(read),{ok:false,reason:'invalid'});
+  for(const proof of [
+    {...good,resource:config.origin+'/mcp'},
+    {...good,subject:'other-owner'},
+    {...good,issuer:'https://other.cloudflareaccess.com'},
+    {...good,expiresAtSeconds:Math.floor(Date.now()/1000)-1},
+    {...good,scopes:['mcp:create']},
+  ]){
+    admin.MCP_GRANTS={validate:async()=>proof};
+    assert.deepEqual(await call(read),{ok:false,reason:'denied'});
+  }
+  admin.MCP_GRANTS={validate:async()=>good};
+  assert.deepEqual(await call({oauthToken:opaque,tool:'create_short_link',args:item}),{ok:false,reason:'denied'});
+  let checks=0;
+  admin.MCP_GRANTS={validate:async()=>{checks++;return checks===1?good:null;}};
+  assert.deepEqual(await call(read),{ok:false,reason:'denied'});
+  assert.equal(checks,2);
 });

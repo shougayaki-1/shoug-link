@@ -2,6 +2,9 @@ import {validAccessConfig,type AccessConfig} from './index.js';
 
 export interface McpSettings {
   MCP_ENABLED?:string;
+  MCP_AUTH_MODE?:string;
+  NATIVE_ENABLED?:string;
+  NATIVE_CREATE_ENABLED?:string;
   MCP_ORIGIN?:string;
   MCP_ACCESS_AUDIENCE?:string;
   MCP_CREATE_ENABLED?:string;
