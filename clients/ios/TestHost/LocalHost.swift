@@ -89,11 +89,19 @@ private actor OfflineAPI: HTTPTransport {
                   data: try JSONSerialization.data(withJSONObject: object), etag: etag)
         }
         guard let url = request.url else { throw LinkError.invalid }
+        if url.path == "/oauth/token" {
+            return try json(["access_token":"local:grant:token","refresh_token":"local:grant:refresh",
+                             "token_type":"Bearer","expires_in":900,"scope":"native:read native:create offline_access"])
+        }
+        if url.path == "/api/v1/session" {
+            guard request.value(forHTTPHeaderField: "Authorization") == "Bearer local:grant:token" else { throw LinkError.refused }
+            return try json(["ok":!ProcessInfo.processInfo.arguments.contains("--native-provider-reject-session")])
+        }
         if url.path == "/token" {
             return try json(["access_token":"local-only","token_type":"Bearer","expires_in":900])
         }
         if url.path == "/revoke" { return try json([:]) }
-        guard url.path == "/api/v1/links", request.value(forHTTPHeaderField: "Authorization") == "Bearer local-only"
+        guard url.path == "/api/v1/links", ["Bearer local-only", "Bearer local:grant:token"].contains(request.value(forHTTPHeaderField: "Authorization") ?? "")
         else { throw LinkError.refused }
         if request.httpMethod == "POST" {
             guard let key = request.value(forHTTPHeaderField: "Idempotency-Key"), UUID(uuidString: key) != nil,
@@ -164,7 +172,12 @@ struct LocalHost: App {
     @State private var copied: URL?
 
     init() {
-        let profile = try! PublicClient([
+        let native = ProcessInfo.processInfo.arguments.contains("--native-provider") ||
+            ProcessInfo.processInfo.arguments.contains("--native-provider-reject-session")
+        let profile = try! PublicClient(native ? [
+            "authMode":"native-provider","issuerHost":"mcp-dev.link.shoug.org","resourcePath":"/api/v1","clientID":"synthetic",
+            "authorizationPath":"/authorize","tokenPath":"/oauth/token","revocationPath":"/oauth/token",
+        ] : [
             "issuerHost":"synthetic.cloudflareaccess.com","resourcePath":"/api/v1","clientID":"synthetic",
             "authorizationPath":"/authorize","tokenPath":"/token","revocationPath":"/revoke",
         ])

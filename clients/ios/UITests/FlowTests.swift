@@ -90,6 +90,47 @@ final class FlowTests: XCTestCase {
     }
 
     @MainActor
+    func testNativeProviderRequiresServerConfirmedSession() {
+        let denied = launch("--native-provider-reject-session")
+        tap(denied.buttons["signIn"])
+        XCTAssertTrue(denied.buttons["checkConnection"].waitForExistence(timeout: 10))
+        XCTAssertFalse(denied.buttons["create"].exists)
+        XCTAssertTrue(denied.staticTexts["サーバーで接続が確認できません。本体の接続状態を確認してください。"].exists)
+        denied.terminate()
+
+        let connected = launch("--native-provider")
+        tap(connected.buttons["signIn"])
+        XCTAssertTrue(connected.buttons["create"].waitForExistence(timeout: 10))
+        tab("検索", in: connected)
+        tap(connected.buttons["shareFixture"])
+        tap(connected.buttons["shareCreate"])
+        XCTAssertTrue(connected.staticTexts["shortURL"].waitForExistence(timeout: 10))
+        XCTAssertEqual(connected.staticTexts["shortURL"].label, "https://short.test/demo01")
+        tap(connected.buttons["copy"])
+        XCTAssertEqual(connected.staticTexts["clipboard"].label, "https://short.test/demo01")
+    }
+
+    @MainActor
+    func testShareCopiesConfirmedShortURLAndReturnsToSender() {
+        let app = launch()
+        tap(app.buttons["signIn"])
+        tab("検索", in: app)
+        tap(app.buttons["shareFixture"])
+        XCTAssertTrue(app.buttons["shareCreate"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["shortURL"].exists)
+        tap(app.buttons["shareCreate"])
+        XCTAssertTrue(app.staticTexts["shortURL"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["shortURL"].label, "https://short.test/demo01")
+        XCTAssertFalse(app.staticTexts["clipboard"].exists)
+        let button = app.buttons["copy"]
+        XCTAssertEqual(button.label, "コピーして完了")
+        tap(button)
+        XCTAssertTrue(app.textFields["search"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["finishShare"].exists)
+        XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/demo01")
+    }
+
+    @MainActor
     func testShareReviewsOptionalDestinationEditsBeforeCreating() {
         let app = launch("--share-url-parts")
         tap(app.buttons["signIn"])
@@ -190,7 +231,7 @@ final class FlowTests: XCTestCase {
         tab("短縮", in: app)
         tap(title)
         title.typeText("2")
-        XCTAssertEqual(app.buttons["create"].label, "別の内容で新規作成")
+        XCTAssertEqual(app.buttons["create"].label, "別の内容で新規発行")
         tap(app.buttons["restoreDraft"])
         XCTAssertEqual(app.staticTexts["retryName"].label, "名前　Newsletter")
         XCTAssertEqual(app.staticTexts["retrySlug"].label, "スラッグ　az-25")
@@ -307,6 +348,7 @@ final class FlowTests: XCTestCase {
         tap(create)
         XCTAssertTrue(app.staticTexts["shortURL"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.staticTexts["shortURL"].label, "https://short.test/plan")
+        XCTAssertEqual(app.buttons["copy"].label, "コピー") // Another unconfirmed write is still recoverable.
         tap(app.buttons["finishShare"])
         tap(app.alerts.buttons["確認に戻る"])
         if !app.buttons["restoreDraft"].isHittable { app.swipeUp() }
@@ -338,8 +380,8 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["送信した名前"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.staticTexts["fullName"].label, "Share guide")
         capture("Recovered shared name", in: app)
+        XCTAssertEqual(app.buttons["copy"].label, "コピーして完了")
         tap(app.buttons["copy"])
-        tap(app.buttons["finishShare"])
         XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/demo01")
     }
 

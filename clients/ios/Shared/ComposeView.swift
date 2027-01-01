@@ -7,6 +7,7 @@ struct ComposeView: View {
     let sharing: Bool
     let copy: (URL) -> Void
     var originalDestination: String?
+    var finishAfterCopy: (() -> Void)?
     var showRecent: (() -> Void)?
     @FocusState private var focused: Bool
     @State private var choosingInput = false
@@ -15,7 +16,8 @@ struct ComposeView: View {
     var body: some View {
         Form {
             if let result = form.result {
-                ResultSections(item: result, sharing: sharing, copy: copy, name: .sent(form.sentTitle))
+                ResultSections(item: result, sharing: sharing, copy: copy, name: .sent(form.sentTitle),
+                               finishAfterCopy: form.hasUnconfirmed || form.hasDraft ? nil : finishAfterCopy)
                 if !sharing && !form.hasDraft {
                     Section {
                         Button("別のURLを短縮") { form.another() }.accessibilityIdentifier("another")
@@ -87,7 +89,7 @@ struct ComposeView: View {
         .safeAreaInset(edge: .bottom) {
             if form.result == nil { actions }
         }
-        .navigationTitle(form.result != nil ? "作成しました" : form.retryReview == nil ? "リンクを短縮" : "再試行")
+        .navigationTitle(form.result != nil ? "発行しました" : form.retryReview == nil ? "リンクを短縮" : "再試行")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if form.unconfirmedCount > 1 {
@@ -172,9 +174,9 @@ struct ComposeView: View {
     }
 
     private var actionTitle: String {
-        if form.sending { return "作成中" }
+        if form.sending { return "発行中" }
         if form.retrying { return "同じ内容で再試行" }
-        return form.hasUnconfirmed ? "別の内容で新規作成" : "短縮URLを作成"
+        return form.hasUnconfirmed ? "別の内容で新規発行" : "短縮URLを発行"
     }
 }
 
@@ -207,6 +209,7 @@ struct ResultSections: View {
     let sharing: Bool
     let copy: (URL) -> Void
     var name = Name.saved
+    var finishAfterCopy: (() -> Void)?
     @State private var copied = false
     @State private var qrCopied = false
     @State private var code: Code?
@@ -261,9 +264,9 @@ struct ResultSections: View {
     private var copyButton: some View {
         Button {
             copy(item.shortURL)
-            copied = true
+            if let finishAfterCopy { finishAfterCopy() } else { copied = true }
         } label: {
-            Label(copied ? "コピーしました" : "コピー", systemImage: copied ? "checkmark" : "doc.on.doc")
+            Label(finishAfterCopy != nil ? "コピーして完了" : copied ? "コピーしました" : "コピー", systemImage: copied ? "checkmark" : "doc.on.doc")
                 .frame(minHeight: verticalSize == .compact ? 44 : nil)
         }
         .accessibilityIdentifier("copy")
