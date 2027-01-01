@@ -21,14 +21,14 @@ Single-owner high-function link management. Public redirects require no login by
 | FR-13 | Webhook events link.created/updated/deleted/expired/limit_reached/unhealthy/recovered/clicked. Click disabled by default, others durable outbox. HMAC signing, retry/dedup/logs/secret rotation; destination excluded by default. | #20 |
 | FR-14 | Ordered enabled rules, first match; AND/OR conditions for OS/device/language/country/region/day/time/period/query; percentage split per access, no tracking. Required default destination. Visual editor with simulation and warnings. | #17 |
 | FR-15 | Link password, strong salted adaptive hash, rate limit/distributed guessing defense, form CSRF, direct 303 after successful POST. No destination before auth; no long-lived grant initially. Protection covers short URL only. | #18 |
-| FR-16 | Remote MCP for search/get/list/analytics/create/QR; existing-link modifications require owner approval in admin web, high-risk operations absent. Dedicated Worker/Access audience; no direct DB access. | #23–24 |
+| FR-16 | Remote MCP for search/get/list/analytics/create/QR; a separate explicitly granted metadata scope permits only name, favorite and existing folder/tag assignment edits directly (2027-01-01 owner decision); changes to public routing, publication period, status and reversible logical trash/restore require owner approval in admin web; permanent deletion and high-risk operations absent. Dedicated Worker/Access audience; no direct DB access. | #23–24 |
 
 ## Core scenarios
 - Create: paste HTTP(S) destination, click create, receive short URL immediately; copy/share/QR. Metadata later. No mandatory folder/title/slug.
 - Manage: search by title/short code or destination, edit destination without breaking the published URL; pause and undo; trash restore and version comparison.
 - Distribute: print QR; later change destination; use start/end or limited usage if needed. Test protected links without leaking destination.
 - Analyze: choose period, compare links/tags/folders, inspect device/referrer and data quality; distinguish exact quota count from estimates.
-- Automate: CLI login without pasting API keys; share from mobile; MCP search/create and request approval for existing link update.
+- Automate: CLI login without pasting API keys; share from mobile; MCP search/create, direct metadata with a separate grant, and request approval for public-facing link changes.
 - Operate: automatic routine releases after verified gates, owner approves sensitive changes once, backup/restore practiced, no paid change without consent.
 
 ## Targets (not measured guarantees)

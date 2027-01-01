@@ -1,7 +1,7 @@
 import {accessKeys,verifyOwnerAssertion} from '@shoug-link/access';
 import {accessOwnerCurrent,type AccessOwner} from '@shoug-link/access/owner';
-import {mcpAccess,type McpSettings} from '@shoug-link/access/mcp';
-import {allowedTool,invocation,providerConsent,providerInvocation,providerProof,parseCommand,toolOutputs,type McpGrantValidator,type Command,type Failure,type McpReply} from '@shoug-link/admin-contract/mcp';
+import {mcpAccess,mcpManagementResource,type McpSettings} from '@shoug-link/access/mcp';
+import {allowedTool,isApprovalTool,isMetadataTool,invocation,providerConsent,providerInvocation,providerProof,parseCommand,toolOutputs,type McpGrantValidator,type Command,type Failure,type McpReply} from '@shoug-link/admin-contract/mcp';
 import {isAnalyticsTool,type AnalyticsCommand} from '@shoug-link/admin-contract/mcp-analytics';
 import {evaluateRules,savedRules} from '@shoug-link/admin-contract/rules';
 import {CoreError,CoreLinks,uuidV7} from '@shoug-link/core-db';
@@ -9,6 +9,7 @@ import {RULES_JSON} from '@shoug-link/core-db/rules';
 import type {JWTVerifyGetKey} from 'jose';
 import type {AdminD1} from './index.js';
 import {executeMcpAnalytics} from './mcp-analytics.js';
+import {changePermission,getMcpSettings,listMcpTrash,pendingStatus,proposeLinkChange,type ApprovalConfig} from './mcp-approvals.js';
 import type {AnalyticsD1} from '@shoug-link/analytics-db';
 
 export interface McpAdminEnv extends McpSettings {
@@ -69,7 +70,7 @@ async function createOne(db:AdminD1,owner:AccessOwner,actorId:string,requestId:s
 
 // This is a closed set of operations. No request URL, HTTP headers, SQL,
 // authorization hints, actor ID or generic Admin API methods come from MCP.
-async function execute(db:AdminD1,owner:AccessOwner,actorId:string,requestId:string,command:Command,env:McpAdminEnv):Promise<McpReply> {
+async function execute(db:AdminD1,owner:AccessOwner,actorId:string,requestId:string,command:Command,config:ApprovalConfig,env:McpAdminEnv):Promise<McpReply> {
   if(isAnalyticsTool(command.tool))return executeMcpAnalytics(db,env.ANALYTICS_API_ENABLED==='true'?env.ANALYTICS_DB:undefined,owner,actorId,command as AnalyticsCommand);
   const guard=`EXISTS(SELECT 1 FROM principals a WHERE a.id=? AND ${verified} AND ${granted})`;
   const proof=[actorId,owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read'];
@@ -136,6 +137,29 @@ async function execute(db:AdminD1,owner:AccessOwner,actorId:string,requestId:str
       }
       return {ok:true,data:{items}};
     }
+    case 'update_link_metadata':{
+      const {id,revision,idempotencyKey,patch}=command.args;
+      // The closed metadata schema has been parsed independently here.
+      // Give Core its own namespaced key and retain its normal CAS/permissions,
+      // idempotent receipt and atomic history/audit/outbox transaction.
+      const core=new CoreLinks(db);
+      try{
+        const result=await core.edit({actorId,accessOwner:owner,requestId,idempotencyKey:'mcp-metadata/'+idempotencyKey},id,revision,patch);
+        if(!result.domainHostname||result.revision!==revision+1)return fail('unavailable');
+        return {ok:true,data:toolOutputs.update_link_metadata.parse({id:result.id,slug:result.slug,
+          shortUrl:'https://'+result.domainHostname+'/'+result.slug,revision:result.revision,status:result.status})};
+      }catch(error){
+        if(error instanceof CoreError){
+          if(['stale','not-editable','ineligible'].includes(error.code))return fail('conflict');
+          if(error.code==='invalid-classification')return fail('invalid');
+        }
+        return reason(error);
+      }
+    }
+    case 'get_link_settings':return getMcpSettings(db,owner,actorId,command.args.id);
+    case 'list_trash':return listMcpTrash(db,owner,actorId,command.args.limit??10);
+    case 'propose_link_change':return proposeLinkChange(db,owner,actorId,config,command.args);
+    case 'get_pending_action':return pendingStatus(db,owner,actorId,config,command.args.actionId);
     default:return fail('invalid');
   }
 }
@@ -147,21 +171,24 @@ export async function checkMcpConsent(env:McpAdminEnv,input:unknown,getKey?:JWTV
   const config=mcpAccess({...env,MCP_ENABLED:'true'}),db=env.CORE_DB,parsed=providerConsent.safeParse(input);
   if (!config||!db||env.MCP_AUTH_MODE!=='oauth-provider'||!env.MCP_GRANTS||!parsed.success) return false;
   const native=parsed.data.resource===config.origin+'/api/v1';
-  if(!native&&parsed.data.resource!==config.origin+'/mcp')return false;
+  if(!native&&parsed.data.resource!==config.origin+'/mcp'&&parsed.data.resource!==mcpManagementResource(env))return false;
   const readScope=native?'native:read':'mcp:read',writeScope=native?'native:create':'mcp:create';
-  const scopeList=native?[readScope,writeScope,'offline_access']:[readScope,writeScope,'mcp:analytics','offline_access'];
+  const scopeList=native?[readScope,writeScope,'offline_access']:[readScope,writeScope,'mcp:propose','mcp:metadata','mcp:analytics','offline_access'];
   if((native?env.NATIVE_ENABLED:env.MCP_ENABLED)!=='true'||
       !parsed.data.scopes.includes(readScope)||
       !parsed.data.scopes.every(s=>scopeList.includes(s))) return false;
-  const write=parsed.data.scopes.includes(writeScope),analytics=parsed.data.scopes.includes('mcp:analytics');
+  const write=parsed.data.scopes.includes(writeScope),propose=parsed.data.scopes.includes('mcp:propose'),metadata=parsed.data.scopes.includes('mcp:metadata'),analytics=parsed.data.scopes.includes('mcp:analytics');
   if (write&&(native?env.NATIVE_CREATE_ENABLED:env.MCP_CREATE_ENABLED)!=='true') return false;
+  if(propose&&(native||env.MCP_APPROVALS_ENABLED!=='true'))return false;
+  if(metadata&&(native||env.MCP_METADATA_ENABLED!=='true'))return false;
   if(analytics&&(native||env.MCP_ANALYTICS_ENABLED!=='true'||env.ANALYTICS_API_ENABLED!=='true'||!env.ANALYTICS_DB))return false;
   try {
     const owner=await verifyOwnerAssertion(parsed.data.assertion,config,getKey??accessKeys(config.issuer));
     if (!owner||!accessOwnerCurrent(owner)) return false;
     const row=await db.prepare(`SELECT a.id FROM principals a WHERE ${verified} AND ${granted} AND (?=0 OR ${granted})
-      AND (?=0 OR ${granted})`)
-      .bind(owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read',write?1:0,'links:create',analytics?1:0,'analytics:read').first<{id:string}>();
+      AND (?=0 OR EXISTS(SELECT 1 FROM principal_permissions g WHERE g.principal_id=a.id AND g.permission IN ('links:update','links:delete','links:restore')))
+      AND (?=0 OR ${granted}) AND (?=0 OR ${granted})`)
+      .bind(owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read',write?1:0,'links:create',propose?1:0,metadata?1:0,'links:update',analytics?1:0,'analytics:read').first<{id:string}>();
     return !!row?.id&&accessOwnerCurrent(owner);
   } catch {return false;}
 }
@@ -179,29 +206,31 @@ export async function invokeMcp(env:McpAdminEnv,input:unknown,getKey?:JWTVerifyG
     const command=parseCommand(tool,args);
     if (!command) return fail('invalid');
     const write=command.tool==='create_short_link'||command.tool==='create_short_links';
-    const analytics=isAnalyticsTool(command.tool);
-    if(analytics&&!provider)return fail('denied');
-    const permission=analytics?'analytics:read':write?'links:create':'links:read';
-    const needsRead=analytics&&command.tool!=='get_analytics_overview';
+    const approvals=isApprovalTool(command.tool),metadata=isMetadataTool(command.tool),analytics=isAnalyticsTool(command.tool);
+    if((approvals||analytics||metadata)&&!provider)return fail('denied');
+    const permission=metadata?'links:update':analytics?'analytics:read':command.tool==='propose_link_change'?changePermission(command.args.change.kind):write?'links:create':'links:read';
+    const needsRead=(analytics&&command.tool!=='get_analytics_overview')||command.tool==='propose_link_change'||metadata;
     // Provider credentials are accepted only in the explicit provider mode.
     // Independently consult the private validator, never caller-supplied claims.
-    const validate=async():Promise<AccessOwner|null>=>{
+    const validate=async():Promise<{owner:AccessOwner;resource:string}|null>=>{
       if ('oauthToken' in parsed.data) {
         if (!env.MCP_GRANTS) return null;
         const raw=await env.MCP_GRANTS.validate(parsed.data.oauthToken);
         const answer=providerProof.safeParse(raw);
         if (!answer.success) return null;
         const {issuer,subject,resource,expiresAtSeconds,scopes}=answer.data;
-        if (issuer!==config.issuer||subject!==config.ownerSubject||resource!==config.origin+'/mcp'||
-            !scopes.includes('mcp:read')||scopes.some(s=>!['mcp:read','mcp:create','mcp:analytics','offline_access'].includes(s))||
-            (write&&!scopes.includes('mcp:create'))||(analytics&&!scopes.includes('mcp:analytics'))) return null;
+        if (issuer!==config.issuer||subject!==config.ownerSubject||(resource!==config.origin+'/mcp'&&resource!==mcpManagementResource(env))||
+            !scopes.includes('mcp:read')||scopes.some(s=>!['mcp:read','mcp:create','mcp:propose','mcp:metadata','mcp:analytics','offline_access'].includes(s))||
+            (write&&!scopes.includes('mcp:create'))||(approvals&&!scopes.includes('mcp:propose'))||(metadata&&!scopes.includes('mcp:metadata'))||(analytics&&!scopes.includes('mcp:analytics'))) return null;
         const candidate={issuer,subject,expiresAtSeconds};
-        return accessOwnerCurrent(candidate)?candidate:null;
+        return accessOwnerCurrent(candidate)?{owner:candidate,resource}:null;
       }
-      return verifyOwnerAssertion(parsed.data.assertion,config,getKey??accessKeys(config.issuer));
+      const owner=await verifyOwnerAssertion(parsed.data.assertion,config,getKey??accessKeys(config.issuer));
+      return owner?{owner,resource:config.origin+'/mcp'}:null;
     };
-    const owner=await validate();
-    if (!owner || !accessOwnerCurrent(owner)) return fail('denied');
+    const admitted=await validate();
+    if(!admitted||!accessOwnerCurrent(admitted.owner))return fail('denied');
+    const {owner,resource}=admitted;
     const proof=[owner.issuer,owner.subject,owner.expiresAtSeconds];
     const actor=await db.prepare(`SELECT a.id,(${granted} AND (?=0 OR ${liveRead})) AS permitted FROM principals a WHERE ${verified}`)
       .bind(permission,needsRead?1:0,...proof).first<Actor>();
@@ -211,7 +240,7 @@ export async function invokeMcp(env:McpAdminEnv,input:unknown,getKey?:JWTVerifyG
     if (actor.permitted===1 && allowedTool(command.tool,env) &&
         (command.tool!=='evaluate_redirect_rules'||env.REDIRECT_RULES_ENABLED==='true')) {
       try {
-        result=await execute(db,owner,actor.id,requestId,command,env);
+        result=await execute(db,owner,actor.id,requestId,command,{adminOrigin:env.ADMIN_ORIGIN!,resource},env);
         if (result.ok) result={ok:true,data:toolOutputs[command.tool].parse(result.data)};
       } catch (error) {result=reason(error);}
     }
@@ -225,7 +254,7 @@ export async function invokeMcp(env:McpAdminEnv,input:unknown,getKey?:JWTVerifyG
       .bind(uuidV7(Date.now()),command.tool,status,requestId,Date.now(),actor.id,...proof,status,permission,needsRead?1:0)]);
     if (!rows[0]?.success || rows[0].meta.changes!==1 || !accessOwnerCurrent(owner)) return fail('denied');
     // Logout/revocation during the operation must not release a result.
-    if (provider && !(await validate())) return fail('denied');
+    if(provider){const latest=await validate();if(!latest||latest.resource!==resource||latest.owner.subject!==owner.subject||latest.owner.issuer!==owner.issuer)return fail('denied');}
     return result;
   } catch {return fail('unavailable');}
 }

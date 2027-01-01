@@ -1,4 +1,4 @@
-// Offline only. Independently verify the target, migration journal (0001–0016),
+// Offline only. Independently verify the target, migration journal (0001–0017),
 // Access identity and hostname before preparing a seed. Never log bound values.
 type VerifiedSeed = {
   ownerId: string;
@@ -19,7 +19,7 @@ const otherTables = [
   'idempotency_keys', 'folders', 'tags', 'link_tags',
   'link_usage_limits', 'jobs', 'link_metadata', 'redirect_rules', 'link_health',
   'health_checks', 'link_credentials', 'mcp_operation_logs', 'webhooks',
-  'webhook_subscriptions', 'webhook_deliveries',
+  'webhook_subscriptions', 'webhook_deliveries', 'pending_actions',
 ];
 const seedTables = ['principals', 'principal_permissions', 'domains'];
 const allowedTables = [...seedTables, ...otherTables, 'd1_migrations', 'sqlite_sequence'];
@@ -46,6 +46,7 @@ const requiredMigrations = [
   // Query indexes also have to be present in the journal.
   '0015_metadata_releases.sql',
   '0016_link_list_order.sql',
+  '0017_mcp_pending_actions.sql',
 ];
 // Miniflare adds this internal table to an otherwise empty D1 database.
 // Pin the exact local DDL, including token boundaries. Unknown formats fail closed.

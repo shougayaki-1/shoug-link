@@ -31,6 +31,14 @@
       "types": "./src/mcp.ts",
       "default": "./dist/mcp.js"
     },
+    "./mcp-approval": {
+      "types": "./src/mcp-approval.ts",
+      "default": "./dist/mcp-approval.js"
+    },
+    "./mcp-analytics": {
+      "types": "./src/mcp-analytics.ts",
+      "default": "./dist/mcp-analytics.js"
+    },
     "./oauth": {
       "types": "./src/oauth.ts",
       "default": "./dist/oauth.js"
@@ -38,10 +46,6 @@
     "./no-eval": {
       "types": "./src/no-eval.ts",
       "default": "./dist/no-eval.js"
-    },
-    "./mcp-analytics": {
-      "types": "./src/mcp-analytics.ts",
-      "default": "./dist/mcp-analytics.js"
     }
   },
   "scripts": {

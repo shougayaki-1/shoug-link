@@ -25,6 +25,9 @@ const HealthPage = import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.met
 const WebhooksPage = import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_WEBHOOKS_ENABLED === 'true'
   ? lazy(() => import('./features/webhooks/WebhooksPage.tsx')) : null;
 
+const ApprovalPage = import.meta.env.VITE_WEB_API_ENABLED === 'true' && import.meta.env.VITE_MCP_APPROVALS_ENABLED === 'true'
+  ? lazy(() => import('./features/approvals/ApprovalPage.tsx')) : null;
+
 type Props = { listLinks?: ListLinks; createLink?: CreateLink; writeClipboard?: (text: string) => Promise<void> };
 
 function Links({ createLink: issue, listLinks, writeClipboard }: Props) {
@@ -82,7 +85,8 @@ export function AdminApp(props: Props) {
   const path = location.pathname;
   const Page = path === '/analytics' || /^\/links\/[^/]+\/analytics$/.test(path) ? AnalyticsPage
     : path === '/health' || /^\/links\/[^/]+\/health$/.test(path) ? HealthPage
-    : path === '/integrations/webhooks' ? WebhooksPage : null;
+    : path === '/integrations/webhooks' ? WebhooksPage
+    : /^\/approvals\/[a-f0-9-]{36}$/.test(path) ? ApprovalPage : null;
 
   return <ThemeProvider theme={theme} defaultMode="system" modeStorageKey="shoug-link-theme">
     <CssBaseline />

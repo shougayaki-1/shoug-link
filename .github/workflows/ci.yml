@@ -39,6 +39,10 @@ jobs:
         run: pnpm --filter @shoug-link/admin-web test:browser
       - name: Exercise WebKit signed mutation flow
         run: pnpm --filter @shoug-link/admin-web exec node --test test/webkit-origin.webkit.mjs
+      - name: Exercise WebKit owner approval
+        run: pnpm --filter @shoug-link/admin-web exec node --test test/mcp-approval.browser.mjs
+        env:
+          SHOUG_WORKSPACE_BROWSER: webkit
       - name: Exercise WebKit safe-area layout
         run: pnpm --filter @shoug-link/admin-web exec node --test test/safe-area.browser.mjs
         env:

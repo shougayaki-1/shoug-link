@@ -13,7 +13,7 @@ import { CoreError, CoreLinks, normalizeDestination, accessOwnerCurrent } from '
 import type { AccessOwner, CoreD1, Statement } from '@shoug-link/core-db';
 import type { AdminProblem } from '@shoug-link/admin-contract';
 import { accessKeys, externalAssertion, separateAudiences, validAccessConfig, verifyOwnerAssertion } from './access.js';
-import {mcpAccess} from '@shoug-link/access/mcp';
+import {mcpManagementResource,mcpAccess,type McpSettings} from '@shoug-link/access/mcp';
 import {nativeInvocation,providerProof} from '@shoug-link/admin-contract/mcp';
 import type {McpAdminEnv} from './mcp.js';
 import type { AccessConfig, AdminAudiences } from './access.js';
@@ -23,6 +23,7 @@ import { analyticsGet, registerAnalytics } from './analytics.js';
 import { healthGet, registerHealth, type HealthConfig } from './health.js';
 import { registerWebhooks, webhookGet } from './webhooks.js';
 import type { WebhookConfig } from '@shoug-link/webhooks';
+import {registerMcpApprovals,type ApprovalConfig} from './mcp-approvals.js';
 export { openapi };
 
 const API = '/api/v1';
@@ -32,7 +33,7 @@ const safeHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosnif
   'Referrer-Policy':'no-referrer','Content-Security-Policy':"frame-ancestors 'none'"};
 
 export type ApiContext = { passwordIntentSecret?: string; strictLimitsEnabled?: boolean; requestId: string; owner: AccessOwner };
-type AdminConfig = AccessConfig & PasswordConfig & HealthConfig & { webhooks?:WebhookConfig; strictLimitsEnabled?: boolean; rulesEnabled?: boolean };
+type AdminConfig = AccessConfig & PasswordConfig & HealthConfig & { webhooks?:WebhookConfig; strictLimitsEnabled?: boolean; rulesEnabled?: boolean; mcpApprovals?:ApprovalConfig };
 type OwnerAction = 'links:password' | `${'folders'|'tags'}:${'create'|'update'|'delete'}` | 'links:read' | 'links:create' | 'links:update' | 'links:delete' | 'links:restore';
 type AdminStatement = Omit<Statement,'bind'> & {bind(...values:(string|number|null)[]):AdminStatement;all<T>():Promise<{success:boolean;results:T[]}>};
 export type AdminD1 = Omit<CoreD1,'prepare'> & {prepare(sql:string):AdminStatement};
@@ -460,6 +461,7 @@ export function createInternalAdminApi(config: AdminConfig, db: AdminD1, secret:
   registerUsageRoutes(app,db,'/internal/api',aliasHelpers,config.strictLimitsEnabled === true);
   registerLinks(app,db,'/internal/api',config.rulesEnabled===true);
   registerAnalytics(app,db,'/internal/api',analytics,{problem,safeHeaders,principalFilter});
+  registerMcpApprovals(app,db,config.mcpApprovals,{problem,safeHeaders,hasEmptyBody});
   registerHealth(app,db,'/internal/api',config,{problem,safeHeaders,principalFilter,filterFingerprint});
   registerWebhooks(app,db,'/internal/api',config.webhooks,{...aliasHelpers,filterFingerprint});
   app.onError(handleError);
@@ -725,7 +727,7 @@ function registerLinks(app:Hono<{Variables:ApiContext}>,db:AdminD1,base:string,r
   app.post(`${base}/links/:id/restore`,c=>transition(c.req.raw,c.get('requestId'),c.get('owner'),c.req.param('id'),'restore'));
 }
 
-type WorkerEnv = AdminAudiences & {
+type WorkerEnv = AdminAudiences & McpSettings & {
   STAGING_IDENTITY_CHECK_ENABLED?: string;
   PASSWORD_PROTECTION_ENABLED?: string; PASSWORD_INTENT_SECRET?: string;
   REDIRECT_RULES_ENABLED?: string; STRICT_LIMITS_ENABLED?: string;
@@ -792,9 +794,11 @@ export default {
         return problem(crypto.randomUUID(),'unavailable','access_not_configured');
       }
       if (ctx?.access?.aud !== env.WEB_ACCESS_AUDIENCE) return problem(crypto.randomUUID(),'auth','access_required');
+      const approvalConfig=env.MCP_AUTH_MODE==='oauth-provider'&&env.MCP_APPROVALS_ENABLED==='true'?mcpAccess(env):null;
       return createInternalAdminApi({origin:env.ADMIN_ORIGIN,issuer:env.ACCESS_ISSUER,audience:env.WEB_ACCESS_AUDIENCE,
         passwordProtectionEnabled:env.PASSWORD_PROTECTION_ENABLED==='true',passwordIntentSecret:env.PASSWORD_INTENT_SECRET,
-        ownerSubject:env.ACCESS_OWNER_SUBJECT,rulesEnabled:env.REDIRECT_RULES_ENABLED==='true',strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true'},env.CORE_DB,env.WEB_CSRF_SECRET,undefined,analytics).fetch(request);
+        ownerSubject:env.ACCESS_OWNER_SUBJECT,rulesEnabled:env.REDIRECT_RULES_ENABLED==='true',strictLimitsEnabled:env.STRICT_LIMITS_ENABLED==='true',
+        ...(approvalConfig?{mcpApprovals:{adminOrigin:env.ADMIN_ORIGIN,resource:approvalConfig.origin+'/mcp',managementResource:mcpManagementResource(env)??undefined}}:{})},env.CORE_DB,env.WEB_CSRF_SECRET,undefined,analytics).fetch(request);
     }
     if (env.ADMIN_API_ENABLED !== 'true' || !env.CORE_DB || !env.ADMIN_ORIGIN || !env.ACCESS_ISSUER ||
       !env.ACCESS_AUDIENCE || !env.ACCESS_OWNER_SUBJECT || !separateAudiences(env)) {

@@ -10,6 +10,9 @@ export interface McpSettings {
   MCP_ACCESS_AUDIENCE?:string;
   MCP_CREATE_ENABLED?:string;
   MCP_RULES_ENABLED?:string;
+  MCP_APPROVALS_ENABLED?:string;
+  MCP_METADATA_ENABLED?:string;
+  MCP_CHATGPT_MANAGEMENT_ENABLED?:string;
   MCP_ANALYTICS_ENABLED?:string;
   WEB_ACCESS_AUDIENCE?:string;
   ACCESS_AUDIENCE?:string;
@@ -44,4 +47,13 @@ export function mcpAccess(env:McpSettings):AccessConfig|null {
         host.length>253 || host==='workers.dev' || host.endsWith('.pages.dev')) return null;
   }
   return config;
+}
+
+// Separate resource preserves the existing analytics-only ChatGPT connection.
+// Both Workers independently derive the exact allowed resource from bindings.
+export function mcpManagementResource(env:McpSettings):string|null {
+  if(env.MCP_CHATGPT_MANAGEMENT_ENABLED!=='true'||env.MCP_AUTH_MODE!=='oauth-provider')return null;
+  const config=mcpAccess(env);
+  return config&&['https://mcp-dev.link.shoug.org','https://mcp.link.shoug.org'].includes(config.origin)
+    ? config.origin+'/mcp/manage':null;
 }

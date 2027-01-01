@@ -31,7 +31,7 @@ export function readWebAssets(root) {
   const names = readdirSync(root);
   const chunks = readdirSync(join(root, 'assets')).sort();
   const modules = new Map(chunks.map(name =>
-    [/^(index|jsQR|AnalyticsPage|HealthPage|WebhooksPage)-[\w-]+\.js$/.exec(name)?.[1], name]));
+    [/^(index|jsQR|AnalyticsPage|HealthPage|WebhooksPage|ApprovalPage)-[\w-]+\.js$/.exec(name)?.[1], name]));
   const entry = modules.get('index');
   if (names.length !== types.size + 1 || names.some(name => name !== 'assets' && !types.has(name)) ||
       modules.has(undefined) || modules.size !== chunks.length || !entry || !modules.has('jsQR')) {
@@ -61,11 +61,11 @@ export function readWebAssets(root) {
   return entries;
 }
 
-if (import.meta.main) {
+export function writeEmbeddedWeb(webRoot=fileURLToPath(new URL('../../admin-web/dist/', import.meta.url))) {
   const output = new URL('../dist/direct-entry.js', import.meta.url);
   // A failed refresh must not leave an older entry deployable under this name.
   rmSync(output, {force:true});
-  const assets = readWebAssets(fileURLToPath(new URL('../../admin-web/dist/', import.meta.url)));
+  const assets = readWebAssets(webRoot);
   const source = "import { createDirectWorker } from './direct-assets.js';\n" +
     "export { McpAdmin, NativeAdmin } from './worker.js';\n" +
     'export default createDirectWorker(new Map(' + JSON.stringify([...assets]) + '));\n';
@@ -74,3 +74,4 @@ if (import.meta.main) {
   writeFileSync(output, source, {flag:'wx'});
   console.log(JSON.stringify({files:assets.size, bytes, gzipBytes:gzipSync(source).length}));
 }
+if (import.meta.main) writeEmbeddedWeb();
