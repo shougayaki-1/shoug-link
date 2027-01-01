@@ -1,0 +1,54 @@
+:root{color-scheme:light dark;--bg:var(--color-background-primary,#fff);--fg:var(--color-text-primary,#18212d);--muted:var(--color-text-secondary,#596779);--line:var(--color-border-secondary,#d6dfe9);--accent:#1574d1;--soft:#e9f3ff;--warn:#905c00;--warn-bg:#fff5df}
+:root[data-theme="dark"]{--bg:var(--color-background-primary,#202329);--fg:var(--color-text-primary,#f3f5fa);--muted:var(--color-text-secondary,#adb8c8);--line:var(--color-border-secondary,#46525e);--accent:#75b8ff;--soft:#203b53;--warn:#ffdf9c;--warn-bg:#3b301b}
+@media(prefers-color-scheme:dark){:root:not([data-theme]){--bg:#202329;--fg:#f3f5fa;--muted:#adb8c8;--line:#46525e;--accent:#75b8ff;--soft:#203b53;--warn:#ffdf9c;--warn-bg:#3b301b}}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,BlinkMacSystemFont,sans-serif;margin:0}
+main{max-width:860px;margin:0 auto;padding:14px 18px 22px;min-width:0}
+h1,h2,p{margin:0}
+h1{font-size:21px;font-weight:650;letter-spacing:-.02em}
+h2{font-size:16px;font-weight:650;margin-bottom:10px}
+header{padding-bottom:14px}
+.eyebrow{color:var(--accent);font-weight:700;font-size:13px;margin-bottom:3px;letter-spacing:.02em}
+.muted,#target{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.segmented{display:flex;gap:3px;align-items:center;background:var(--soft);border-radius:11px;padding:3px}
+button,input,summary{font:inherit;color:inherit}
+button{border:1px solid var(--line);border-radius:8px;background:var(--bg);min-height:42px;padding:6px 13px;cursor:pointer;white-space:normal;font-weight:550}
+button[data-days]{border-color:transparent;background:transparent;min-height:38px}
+button[data-days][aria-pressed="true"]{background:var(--bg);color:var(--accent);border:1px solid var(--line);box-shadow:0 1px 2px #0001}
+button:disabled{opacity:.55;cursor:default}
+button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#range{margin:8px 0 0}
+#message:not(:empty){color:var(--muted);padding:8px 0}
+#message[data-error="yes"]{color:var(--warn)}
+#custom{margin-top:6px;font-size:13px}
+summary{cursor:pointer;padding:8px 0;color:var(--muted)}
+form{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;padding:6px 0}
+label{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 125px}
+input{min-height:42px;border:1px solid var(--line);border-radius:8px;background:var(--bg);max-width:100%;min-width:0;padding:4px 6px}
+.hero{padding:18px 0 22px}
+.total{font-size:clamp(39px,8vw,54px);font-weight:720;line-height:1.2;letter-spacing:-.045em;overflow-wrap:anywhere;line-break:anywhere;font-variant-numeric:tabular-nums}
+.unit{font-size:.36em;letter-spacing:normal;margin-left:5px;color:var(--muted);font-weight:550}
+.quality{border-radius:7px;background:var(--warn-bg);color:var(--warn);font-size:13px;padding:8px 10px;margin-top:10px}
+.panel{border-top:1px solid var(--line);padding:16px 0}
+svg{display:block;width:100%;height:auto;color:var(--muted);font-size:12px}
+.grid{stroke:var(--line);stroke-width:1;stroke-dasharray:2 3}
+.bar{fill:var(--accent);opacity:.66}
+.bar.partial{opacity:.4}
+.line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.dot{fill:var(--accent)}
+.missing{fill:none;stroke:var(--muted);stroke-width:1.5}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;table-layout:fixed}
+th,td{text-align:right;padding:7px 3px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th:first-child,td:first-child{text-align:left}
+ol{padding:0;margin:5px 0 0;list-style:none;display:grid;gap:6px}
+li{min-width:0}
+.rank{font:inherit;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:8px 0;min-height:42px;width:100%;text-align:left;display:block;overflow-wrap:anywhere}
+.rank-head{display:flex;gap:12px;align-items:center}
+.rank-index{width:21px;flex:none;color:var(--muted);font-size:13px}
+.rank-slug{flex:1;min-width:0;overflow-wrap:anywhere}
+.rank-value{font-variant-numeric:tabular-nums;flex:none;font-weight:650}
+.rank-track{height:5px;background:var(--line);border-radius:3px;margin-top:8px}
+.rank-fill{display:block;height:5px;background:var(--accent);border-radius:3px}
+[hidden]{display:none!important}
+@media(max-width:360px){main{padding:10px 12px}button{padding-inline:8px}}

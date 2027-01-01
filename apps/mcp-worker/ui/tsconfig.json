@@ -1,0 +1,5 @@
+{
+  "extends":"../../../tsconfig.base.json",
+  "compilerOptions":{"lib":["ES2023","DOM","DOM.Iterable"],"types":[],"noEmit":true,"skipLibCheck":true},
+  "include":["./*.ts","../src/analytics-dashboard-model.ts"]
+}

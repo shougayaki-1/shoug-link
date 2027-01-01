@@ -10,6 +10,7 @@ export interface McpSettings {
   MCP_ACCESS_AUDIENCE?:string;
   MCP_CREATE_ENABLED?:string;
   MCP_RULES_ENABLED?:string;
+  MCP_ANALYTICS_ENABLED?:string;
   WEB_ACCESS_AUDIENCE?:string;
   ACCESS_AUDIENCE?:string;
   ACCESS_ISSUER?:string;

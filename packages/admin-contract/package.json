@@ -38,6 +38,10 @@
     "./no-eval": {
       "types": "./src/no-eval.ts",
       "default": "./dist/no-eval.js"
+    },
+    "./mcp-analytics": {
+      "types": "./src/mcp-analytics.ts",
+      "default": "./dist/mcp-analytics.js"
     }
   },
   "scripts": {
