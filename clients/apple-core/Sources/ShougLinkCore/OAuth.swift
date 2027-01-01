@@ -6,6 +6,8 @@ public struct PublicClient: Sendable {
     public enum Application: Sendable { case iOS, macOS }
     public static let origin = URL(string: "https://link-dev.shoug.org")!
     private static let nativeProviderOrigin = URL(string: "https://mcp-dev.link.shoug.org")!
+    private static let nativeProductionOrigin = URL(string: "https://mcp.link.shoug.org")!
+    private static let productionManager = URL(string: "https://link.shoug.org")!
     private static let nativeScopes = ["native:read", "native:create", "offline_access"]
     public static let scheme = "org.shoug.link.staging"
     public static let redirect = scheme + ":/oauth/callback"
@@ -16,6 +18,8 @@ public struct PublicClient: Sendable {
     let issuer: String
     let resource: String
     let nativeProvider: Bool
+    let production: Bool
+    let managementURL: URL
     let apiBase: URL
     var scopes: [String] { nativeProvider ? Self.nativeScopes : [] }
     let clientID: String
@@ -27,13 +31,15 @@ public struct PublicClient: Sendable {
     public init(_ metadata: [String: String], application: Application = .iOS) throws {
         let keys: Set<String> = ["authMode", "issuerHost", "clientID", "resourcePath", "authorizationPath", "tokenPath", "revocationPath"]
         let mode = metadata["authMode"] ?? ""
-        let native = mode == "native-provider"
+        let production = mode == "native-provider-production"
+        let native = mode == "native-provider" || production
+        let providerOrigin = production ? Self.nativeProductionOrigin : Self.nativeProviderOrigin
         guard Set(metadata.keys).isSubset(of: keys), mode.isEmpty || native,
               let host = metadata["issuerHost"],
               let client = metadata["clientID"], client.matches("[A-Za-z0-9._~-]{1,512}"),
               let path = metadata["resourcePath"], ["","/api/v1"].contains(path) else { throw LinkError.unconfigured }
         if native {
-            guard application == .iOS, host == Self.nativeProviderOrigin.host, path == "/api/v1",
+            guard application == .iOS, host == providerOrigin.host, path == "/api/v1",
                   metadata["authorizationPath"] == "/authorize",
                   metadata["tokenPath"] == "/oauth/token",
                   metadata["revocationPath"] == "/oauth/token" else { throw LinkError.unconfigured }
@@ -58,8 +64,10 @@ public struct PublicClient: Sendable {
         self.issuer = issuer
         self.clientID = client
         self.nativeProvider = native
-        self.apiBase = (native ? Self.nativeProviderOrigin : Self.origin).appending(path: "api/v1")
-        self.resource = (native ? Self.nativeProviderOrigin : Self.origin).absoluteString + path
+        self.production = production
+        self.managementURL = production ? Self.productionManager : Self.origin
+        self.apiBase = (native ? providerOrigin : Self.origin).appending(path: "api/v1")
+        self.resource = (native ? providerOrigin : Self.origin).absoluteString + path
         self.authorization = auth
         self.token = token
         self.revocation = revoke
