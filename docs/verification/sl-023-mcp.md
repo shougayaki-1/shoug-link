@@ -48,6 +48,15 @@ Codex用のリハーサルでは、正規のManaged OAuthと合成状態1件の�
 4. **発行の確認**：本人が発行を希望し、両Workerの `MCP_CREATE_ENABLED=true` と既存の `links:create` が承認範囲なら、Staging内の公開可能な試験用URLを1件発行する。同一入力・同一キーの再送で1件のままか、検索・詳細・QRから正しい転送応答かを確認する。編集・削除・設定変更・分析は今回の接続に含めない。
 5. **受入と停止**：実クライアントの再起動・更新・失効、許可したクライアント別の結果を記録する。CLIのループバックDCR成功をChatGPTのWebコールバック承認済みとは見なさない。問題時は作成を停止し、必要に応じて専用WorkerとAdminのMCPフラグ/バージョンを戻す。D1や既存Webは巻き戻さない。
 
+## 2027-01-01 実 Staging の受入結果
+
+- 承認済み専用 Staging の既設 Custom Domain・本人限定 Access・Managed OAuth（DCR/PKCE）を再利用。管理Web/APIと別のaudience、Staging Adminの名前付きMcpAdminへのService Bindingのみ。作成と条件シミュレーションはOFF。公開代替URLは作らず、本番・DNS・Accessポリシー・課金・DBデータは変更していない。
+- 実際のCodex CLI 0.172.0で本人がOAuthログインし、OSの資格情報保管先から公式クライアントが接続を試みた。トークン、認可コード、メールアドレス、JWT等は取得・表示・転記していない。
+- 同じStagingエンドポイント・同じOAuth資格での単発比較：従来リハーサル版はツール一覧1件と合成状態の読取1回成功。製品候補版は初期化段階で拒否し、製品ツール一覧・実リンクの読取・QR・発行は未達。
+- 認可条件を一切変更しない一時診断で、Accessの専用audience実行コンテキストと署名assertionの存在を通過するが、Managed OAuthの外側で利用したBearerヘッダーがWorkerに届かないため、製品側のBearer存在確認で拒否されることを確認した。診断は固定分類のみとし、終了後に元の候補版へ復帰、診断ログとトレースを停止した。
+- [Cloudflare Managed OAuth公式仕様](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/)のトークン形式の説明では、認証後のoriginはブラウザログインと同様に扱われる。[公式JWT検証資料](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)はブラウザCookieが常にoriginに届く保証もないとしている。専用audienceと署名検証だけではOAuth限定の証明にならないため、既存の拒否条件を削除していない。OAuth限定の条件を端から端まで証明できる公式構成の検証、または所有者が安全性と用途を理解した明示的な仕様再判断が必要。Cookie-only拒否、専用audience、本人固定、署名とDB権限を既定のまま維持する。
+- 外部Admin API（`apps/admin-worker/src/access.ts`）も同様にBearerの到達を前提とするため、ネイティブクライアントのManaged OAuthでも実際の入口検証を行う。ローカル合成試験だけでは認証実装の受入を完了扱いにしない。
+
 ## Web 同梱版との共存
 
 `node apps/admin-worker/scripts/embed-web.mjs` の生成物にも同じ名前付き `McpAdmin` を含める。バインディング設定と利用許可は別途必要で、HTTP から RPC を直接呼び出す経路は設けない。前記の手順で `bundle apps/admin-worker/dist/direct-entry.js "$proof/direct.js"` を行い、`node apps/mcp-worker/test/local-rpc.mjs "$MINIFLARE_ENTRY" --bundles="$proof" --with-web` を実行する。
