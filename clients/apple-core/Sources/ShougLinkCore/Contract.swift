@@ -3,7 +3,7 @@ import Network
 
 public enum LinkError: Error, LocalizedError, Equatable {
     case unconfigured, signIn, storage, authentication, callback, refused, input, unavailable, uncertain, conflict, limited, invalid, qr, busy
-    case retryExpired, repeatedCursor, serverAuthentication
+    case retryExpired, repeatedCursor, serverAuthentication, browserCallback, callbackRejected
 
     public var errorDescription: String? {
         switch self {
@@ -13,6 +13,8 @@ public enum LinkError: Error, LocalizedError, Equatable {
         case .storage: "資格情報を保存または取得できません。端末のロックと設定を確認してください。"
         case .authentication: "認証できませんでした。接続設定を確認してください。"
         case .callback: "認証を完了できませんでした。もう一度接続してください。"
+        case .browserCallback: "認証ブラウザからアプリへ戻れませんでした。"
+        case .callbackRejected: "認証の戻り先を確認できませんでした。"
         case .refused: "この操作は許可されていません。"
         case .input: "URL、名前、スラッグ、検索条件を確認してください。"
         case .unavailable: "接続できませんでした。しばらく待ってから再度お試しください。"

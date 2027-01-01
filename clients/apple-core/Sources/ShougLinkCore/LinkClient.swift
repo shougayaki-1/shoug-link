@@ -33,9 +33,12 @@ public actor LinkClient {
         let flow = try Authorization(client: oauth.client)
         let callback: URL
         do { callback = try await open(flow.url) }
-        catch { throw LinkError.callback }
+        catch { throw oauth.client.nativeProvider ? LinkError.browserCallback : LinkError.callback }
         guard epoch == generation else { throw LinkError.signIn }
-        let credentials = try await oauth.exchange(flow.exchange(callback))
+        let grant: [String: String]
+        do { grant = try flow.exchange(callback) }
+        catch { throw oauth.client.nativeProvider ? LinkError.callbackRejected : LinkError.callback }
+        let credentials = try await oauth.exchange(grant)
         guard epoch == generation, try store.read() == nil else { throw LinkError.signIn }
         try store.save(credentials)
         generation = UUID()

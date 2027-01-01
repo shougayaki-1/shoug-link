@@ -1017,3 +1017,28 @@ private let nativeGrant = #"{"access_token":"synthetic:grant:access","refresh_to
     await #expect(throws: LinkError.serverAuthentication) { try await client.confirmConnection() }
     #expect(await transport.requests.count == 1)
 }
+
+@Test func nativeBrowserReturnStagesDoNotExchangeUnverifiedCallback() async throws {
+    let profile = try PublicClient(nativeMetadata)
+    let transport = Fixture { _ in json("{}", status: 400) }
+    let store = Memory()
+    let client = LinkClient(profile: profile, role: .app, store: store, transport: transport)
+    // Do not turn a browser cancellation/start failure into a state mismatch.
+    await #expect(throws: LinkError.browserCallback) {
+        try await client.signIn { _ in throw LinkError.callback }
+    }
+    // A callback supplied by the browser is still not trusted until validated.
+    await #expect(throws: LinkError.callbackRejected) {
+        try await client.signIn { _ in URL(string: PublicClient.redirect + "?state=not-the-state&code=synthetic")! }
+    }
+    #expect(await transport.requests.isEmpty && store.read() == nil)
+    // Authorization callback validated, but the token server rejected exchange.
+    await #expect(throws: LinkError.authentication) {
+        try await client.signIn { url in
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+            let state = items.first { $0.name == "state" }!.value!
+            return URL(string: PublicClient.redirect + "?state=" + state + "&code=synthetic")!
+        }
+    }
+    #expect(await transport.requests.count == 1 && store.read() == nil)
+}
