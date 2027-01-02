@@ -3,7 +3,7 @@ import { fromLocation, listError, type ListLinks, type ListQuery } from './model
 import { findPrimary, primarySearch, type SearchPage, type SearchProgress } from './primary-search.ts';
 
 type Request = { filters: ListQuery; cursors: string[]; generation: number; pageRefresh: number; exact?: boolean; after?: SearchProgress };
-type Snapshot = { request: Request; listLinks: ListLinks; page?: SearchPage; failure?: string };
+type Snapshot = { request: Request; listLinks: ListLinks; page?: SearchPage; failure?: string; authenticationRequired?: boolean };
 
 export function useLinkPage(listLinks: ListLinks, generation: number, pageRefresh: number) {
   const [request, setRequest] = useState<Request>(() => ({ filters: fromLocation(), cursors: [], generation, pageRefresh }));
@@ -26,7 +26,7 @@ export function useLinkPage(listLinks: ListLinks, generation: number, pageRefres
       : listLinks({ ...request.filters, ...(cursor && { cursor }) }, controller.signal);
     read.then(
       page => { if (!controller.signal.aborted) setSnapshot({ request, listLinks, page }); },
-      error => { if (!controller.signal.aborted) setSnapshot({ request, listLinks, failure: listError(error) }); },
+      error => { if (!controller.signal.aborted) setSnapshot({ request, listLinks, failure: listError(error), authenticationRequired: error && typeof error === 'object' && 'status' in error && error.status === 401 }); },
     );
     return () => controller.abort();
   }, [request, listLinks, exact]);
@@ -35,7 +35,7 @@ export function useLinkPage(listLinks: ListLinks, generation: number, pageRefres
   // a different query, cursor, revision or provider is being loaded.
   const result = snapshot?.request === request && snapshot.listLinks === listLinks ? snapshot : null;
   return {
-    ...request, target, exact, page: result?.page, failure: result?.failure, loading: !result,
+    ...request, target, exact, page: result?.page, failure: result?.failure, authenticationRequired: result?.authenticationRequired, loading: !result,
     reset: (filters: ListQuery, keepExact = exact && filters.q === request.filters.q) =>
       setRequest({ filters, cursors: [], generation, pageRefresh, exact:keepExact }),
     moreMatches: () => setRequest({ ...request, after:result?.page?.searchAfter }),

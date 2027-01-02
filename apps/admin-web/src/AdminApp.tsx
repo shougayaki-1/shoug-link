@@ -7,7 +7,7 @@ import { ThemeProvider } from '@mui/material/styles';
 import { theme } from './ui/theme.ts';
 import { Viewport } from './ui/Viewport.tsx';
 import { Header } from './ui/Header.tsx';
-import { LinkList } from './features/links/list/LinkList.tsx';
+import { LinkList, type CreationFolder } from './features/links/list/LinkList.tsx';
 import { ManagementNavigation } from './features/links/list/Navigation.tsx';
 import type { ListLinks } from './features/links/list/model.ts';
 import { TextImport } from './features/links/TextImport.tsx';
@@ -54,11 +54,12 @@ function Links({ createLink: issue, listLinks, writeClipboard }: Props) {
   const [review, setReview] = useState(needsCreateReview);
   const [generation, setGeneration] = useState(0);
   const [importing, setImporting] = useState<boolean>();
+  const [importFolder, setImportFolder] = useState<CreationFolder>();
   const destination = useRef<HTMLInputElement>(null);
   const refresh = () => setGeneration(value => value + 1);
-  const importLinks = createLink && !review ? () => setImporting(true) : undefined;
+  const importLinks = createLink && !review ? (folder?: CreationFolder) => { setImportFolder(folder); setImporting(true); } : undefined;
 
-  const create = (openCreated?: OpenCreated, canRead = false, publication?: CreatedPublication) => review && createLink ? <Alert severity="warning">
+  const create = (openCreated?: OpenCreated, canRead = false, publication?: CreatedPublication, folder?: CreationFolder) => review && createLink ? <Alert severity="warning">
     <strong>前回の作成結果を確認してください</strong>
     <div>短縮URLが発行済みの可能性があります。重複を防ぐため、一覧で登録状況を確認してください。</div>
     <Button onClick={() => {
@@ -67,17 +68,17 @@ function Links({ createLink: issue, listLinks, writeClipboard }: Props) {
       setReview(false);
     }}>一覧を確認しました</Button>
   </Alert> : <QuickCreate destination={destination} createLink={createLink} writeClipboard={writeClipboard}
-    onCreated={refresh} onUnconfirmed={refreshCurrent} openCreated={openCreated} canRead={canRead} publication={publication} />;
+    onCreated={refresh} onUnconfirmed={refreshCurrent} openCreated={openCreated} canRead={canRead} publication={publication} folder={folder} />;
 
   return <>
     {listLinks ? <LinkList generation={generation} listLinks={listLinks} writeClipboard={writeClipboard}
       destination={createLink && !review ? destination : undefined} create={create} importLinks={importLinks}
       pageRefresh={pageRefresh} onLinkChange={invalidateMatch} /> : <>
-      <Header importLinks={importLinks} creation={!!createLink && !review} />
+      <Header importLinks={importLinks && (()=>importLinks())} creation={!!createLink && !review} />
       <Container component="main" maxWidth="md" className="sl-standalone"><h1>リンクを短縮</h1>{create()}</Container>
     </>}
     {issue && !review && importing !== undefined && <TextImport open={importing} close={() => setImporting(false)}
-      creating={creating} createLink={issue} listLinks={listLinks} generation={otherChanges} writeClipboard={writeClipboard} onChange={refreshCurrent} />}
+      folder={importFolder} creating={creating} createLink={issue} listLinks={listLinks} generation={otherChanges} writeClipboard={writeClipboard} onChange={refreshCurrent} />}
   </>;
 }
 
