@@ -8,6 +8,8 @@ struct HomeView: View {
     let browser: @MainActor @Sendable (URL) async throws -> URL
     let copy: (URL) -> Void
     @State private var connection: Connection?
+    @State private var keepWorkspace = false
+    @State private var temporarilyUnavailable = false
     @State private var busy = false
     @State private var reloading = false
     @State private var error = ""
@@ -22,25 +24,33 @@ struct HomeView: View {
     var body: some View {
         Group {
             if let client {
-                if connection == .connected {
-                    TabView(selection: $page) {
-                        Tab("短縮", systemImage: "link", value: Page.create) {
-                            NavigationStack {
-                                ComposeView(client: client, form: form, sharing: false, copy: copy, showRecent: {
-                                    // An old query, favorites filter or detail must not hide a new link.
-                                    searchSession = UUID()
-                                    page = .search
-                                })
+                let usable = connection == .connected && !temporarilyUnavailable
+                if usable || keepWorkspace {
+                    ZStack {
+                        TabView(selection: $page) {
+                            Tab("短縮", systemImage: "link", value: Page.create) {
+                                NavigationStack {
+                                    ComposeView(client: client, form: form, sharing: false, copy: copy, showRecent: {
+                                        // An old query, favorites filter or detail must not hide a new link.
+                                        searchSession = UUID()
+                                        page = .search
+                                    })
+                                }
+                            }
+                            Tab("検索", systemImage: "magnifyingglass", value: Page.search) {
+                                NavigationStack { SearchView(client: client, copy: copy, recentChange: recentChange) }
+                                    .id(searchSession)
+                            }
+                            Tab("接続", systemImage: "person.crop.circle", value: Page.account) {
+                                NavigationStack { account(client) }
                             }
                         }
-                        Tab("検索", systemImage: "magnifyingglass", value: Page.search) {
-                            NavigationStack { SearchView(client: client, copy: copy, recentChange: recentChange) }
-                                .id(searchSession)
-                        }
-                        Tab("接続", systemImage: "person.crop.circle", value: Page.account) {
-                            NavigationStack { account(client) }
-                        }
-                    }.disabled(busy || reloading)
+                        .disabled(!usable || busy || reloading)
+                        .allowsHitTesting(usable)
+                        .accessibilityHidden(!usable)
+                        .opacity(usable ? 1 : 0)
+                        if !usable { NavigationStack { account(client) } }
+                    }
                 } else {
                     NavigationStack { account(client) }
                 }
@@ -83,7 +93,11 @@ struct HomeView: View {
                         run { try await client.signIn(using: browser) }
                     }.accessibilityIdentifier("signIn")
                 } else {
-                    if connection == .expired {
+                    if temporarilyUnavailable {
+                        Label("一時的に接続できません。再確認すると作業を再開できます。", systemImage: "wifi.exclamationmark")
+                        Button("接続を確認") { Task { await reload() } }
+                            .accessibilityIdentifier("checkConnection")
+                    } else if connection == .expired {
                         Text("認証の有効期限が切れています。更新できない場合はログアウトして再接続してください。")
                         Button("接続を更新") { run { try await client.restoreConnection() } }
                             .accessibilityIdentifier("renew")
@@ -92,7 +106,7 @@ struct HomeView: View {
                         Label("接続済み", systemImage: "checkmark.circle")
                         Link("管理画面を開く", destination: client.managementURL)
                     }
-                    if connection == nil && !error.isEmpty {
+                    if !temporarilyUnavailable && connection == nil && !error.isEmpty {
                         Button("接続を確認") { run {} }.accessibilityIdentifier("checkConnection")
                     }
                     if connection != nil || !error.isEmpty {
@@ -109,7 +123,7 @@ struct HomeView: View {
         }.navigationTitle("接続")
     }
 
-    private func reload(automaticallyRenew: Bool = true) async {
+    private func reload(automaticallyRenew: Bool = true, preserveActionError: Bool = false) async {
         guard !reloading else { return }
         reloading = true
         defer { reloading = false }
@@ -119,17 +133,30 @@ struct HomeView: View {
             if automaticallyRenew { local = try await client?.prepareForForeground() }
             if local == .connected { try await client?.confirmConnection() }
             connection = local
+            temporarilyUnavailable = false
+            keepWorkspace = local == .connected
+            if !preserveActionError { self.error = "" }
             if connection == .signedOut {
                 form = CreationForm()
                 page = .create
             }
+        } catch {
+            let failure = error as? LinkError
+            // Keep a previously verified workspace mounted only for a temporary
+            // failure. Hide and disable it until a new server confirmation succeeds.
+            temporarilyUnavailable = (failure == .unavailable || failure == .limited)
+                && (local == .connected || local == .expired)
+            if !temporarilyUnavailable { keepWorkspace = false }
+            connection = local == .expired ? .expired : nil
+            self.error = LinkError.message(error)
         }
-        catch { connection = local == .expired ? .expired : nil; self.error = LinkError.message(error) }
     }
 
     private func signOut(_ client: LinkClient) {
         guard !form.sending else { return }
         run {
+            keepWorkspace = false
+            temporarilyUnavailable = false
             form = CreationForm()
             let revoked = try await client.signOut()
             if !revoked { warning = "端末から削除しました。サーバーでの失効は未確認です。" }
@@ -142,10 +169,11 @@ struct HomeView: View {
         error = ""
         warning = ""
         Task {
+            var actionFailed = false
             do { try await action() }
-            catch { self.error = LinkError.message(error) }
+            catch { self.error = LinkError.message(error); actionFailed = true }
             // A user-triggered action that already attempted renewal must not repeat it.
-            await reload(automaticallyRenew: false)
+            await reload(automaticallyRenew: false, preserveActionError: actionFailed)
             busy = false
         }
     }

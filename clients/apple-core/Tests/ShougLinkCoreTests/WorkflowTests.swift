@@ -1105,3 +1105,23 @@ private let nativeGrant = #"{"access_token":"synthetic:grant:access","refresh_to
     try await client.confirmConnection()
     #expect(await transport.requests.count == 1)
 }
+
+@Test func nativeRefreshDistinguishesTemporaryFailureFromRejectedGrant() async throws {
+    let profile = try PublicClient(nativeMetadata)
+    let prior = Credentials(access: "sample:old:token", refresh: "sample:granted:refresh",
+                            expires: Date().addingTimeInterval(-30))
+    for (status, expected) in [(503, LinkError.unavailable), (429, LinkError.limited), (400, LinkError.authentication)] {
+        let store = Memory(prior)
+        let transport = Fixture { _ in json("{}", status: status) }
+        let client = LinkClient(profile: profile, role: .app, store: store, transport: transport)
+        await #expect(throws: expected) { try await client.prepareForForeground() }
+        #expect(store.read() == prior)
+        #expect(await transport.requests.count == 1)
+    }
+    let store = Memory(prior)
+    let network = Fixture { _ in throw LinkError.unavailable }
+    let client = LinkClient(profile: profile, role: .app, store: store, transport: network)
+    await #expect(throws: LinkError.unavailable) { try await client.prepareForForeground() }
+    #expect(store.read() == prior)
+    #expect(await network.requests.count == 1)
+}

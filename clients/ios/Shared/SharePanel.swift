@@ -9,6 +9,8 @@ struct SharePanel: View {
     @State private var form: CreationForm?
     @State private var originalDestination: String?
     @State private var message = ""
+    @State private var connected = false
+    @State private var checking = false
     @State private var confirmClose = false
 
     var body: some View {
@@ -16,9 +18,24 @@ struct SharePanel: View {
             Group {
                 if !message.isEmpty {
                     ContentUnavailableView("短縮できません", systemImage: "lock.shield", description: Text(message))
-                } else if let form, let client {
+                } else if let form, let client, connected {
                     ComposeView(client: client, form: form, sharing: true, copy: copy,
                                 originalDestination: originalDestination, finishAfterCopy: finish)
+                } else if let destination = originalDestination, let client {
+                    Form {
+                        Section("共有されたURL") {
+                            Text(destination).textSelection(.enabled)
+                        }
+                        Section {
+                            Label("接続を確認してください", systemImage: "lock.shield")
+                            Text(client.automaticSessionRefresh
+                                ? "本体を一度開くと、有効期間内は自動更新されます。この画面に戻れた場合は接続を確認できます。閉じた場合はもう一度共有してください。"
+                                : "本体で接続を確認してください。閉じた場合はもう一度共有してください。")
+                            Button("接続を確認") { Task { await checkConnection(client) } }
+                                .disabled(checking)
+                                .accessibilityIdentifier("retryShareConnection")
+                        }
+                    }.navigationTitle("接続を確認")
                 } else {
                     ProgressView("共有されたリンクを確認中")
                 }
@@ -41,12 +58,6 @@ struct SharePanel: View {
         }
         .task {
             guard let client else { message = LinkError.unconfigured.localizedDescription; return }
-            guard (try? await client.connection()) == .connected else {
-                message = client.automaticSessionRefresh
-                    ? "shoug-link 本体を一度開いてから、もう一度共有してください。有効期間内なら自動更新され、再ログインは不要です。"
-                    : "shoug-link 本体で接続を確認し、もう一度共有してください。"
-                return
-            }
             guard form == nil else { return }
             guard let value = await receive(), let input = try? CreateLink(destination: value.absoluteString) else {
                 message = "HTTP または HTTPS のリンクを1件共有してください。"
@@ -54,6 +65,14 @@ struct SharePanel: View {
             }
             originalDestination = input.destinationUrl
             form = CreationForm(input)
+            await checkConnection(client)
         }
+    }
+
+    private func checkConnection(_ client: LinkClient) async {
+        guard !checking else { return }
+        checking = true
+        defer { checking = false }
+        connected = (try? await client.connection()) == .connected
     }
 }
