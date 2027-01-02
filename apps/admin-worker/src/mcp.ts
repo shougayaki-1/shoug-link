@@ -3,6 +3,8 @@ import {accessOwnerCurrent,type AccessOwner} from '@shoug-link/access/owner';
 import {mcpAccess,mcpManagementResource,type McpSettings} from '@shoug-link/access/mcp';
 import {allowedTool,isApprovalTool,isMetadataTool,invocation,providerConsent,providerInvocation,providerProof,parseCommand,toolOutputs,type McpGrantValidator,type Command,type Failure,type McpReply} from '@shoug-link/admin-contract/mcp';
 import {isAnalyticsTool,type AnalyticsCommand} from '@shoug-link/admin-contract/mcp-analytics';
+import {primaryUrlForLookup} from '@shoug-link/admin-contract/links';
+import {filterFingerprint,parsePagePosition,pagePosition,type Position} from './page-cursor.js';
 import {evaluateRules,savedRules} from '@shoug-link/admin-contract/rules';
 import {CoreError,CoreLinks,uuidV7} from '@shoug-link/core-db';
 import {RULES_JSON} from '@shoug-link/core-db/rules';
@@ -76,19 +78,37 @@ async function execute(db:AdminD1,owner:AccessOwner,actorId:string,requestId:str
   const guard=`EXISTS(SELECT 1 FROM principals a WHERE a.id=? AND ${verified} AND ${granted})`;
   const proof=[actorId,owner.issuer,owner.subject,owner.expiresAtSeconds,'links:read'];
   const limit='limit' in command.args?command.args.limit??10:10;
-  async function page<T>(sql:string,values:(string|number)[],map:(row:T)=>unknown) {
+  async function page<T>(sql:string,values:(string|number)[],map:(row:T)=>unknown,toPosition:(row:T)=>Position,fingerprint:string) {
     const result=await db.prepare(sql).bind(...values,limit+1).all<T>();
     if (!result.success || result.results.length>limit+1) return fail('unavailable');
-    return {ok:true as const,data:{items:result.results.slice(0,limit).map(map),more:result.results.length>limit}};
+    const rows=result.results.slice(0,limit);
+    const more=result.results.length>limit;
+    return {ok:true as const,data:{items:rows.map(map),more,...(more?{nextCursor:pagePosition(toPosition(rows.at(-1)!),fingerprint)}:{})}};
   }
   switch (command.tool) {
     case 'search_links':
     case 'list_recent_links':{
       const query=command.tool==='search_links'?command.args.query.trim():'';
-      // Searching raw destinations would expose a membership oracle for private query strings.
+      const exact=primaryUrlForLookup(query);
+      const {folderId,favorite,status,cursor}=command.args;
+      const tags=[...(command.args.tagIds??[])].sort();
+      const fingerprint=await filterFingerprint(['mcp',command.tool,query,folderId===undefined?'all':folderId,favorite??null,status??null,tags]);
+      const position=parsePagePosition(cursor,fingerprint);if(position===null)return fail('invalid');
+      const classification=[
+        ...(folderId===null?['AND l.folder_id IS NULL']:folderId?['AND l.folder_id=?']:[]),
+        ...tags.map(()=>'AND l.id IN (SELECT link_id FROM link_tags WHERE tag_id=?)'),
+      ].join(' ');
+      // Search only titles, public slugs and exact canonical short URLs.
+      // Do not search the raw destination or private notes as the Web can.
+      const search=exact?'AND p.normalized_slug=? AND d.hostname=?':query?'AND (instr(lower(l.title),lower(?))>0 OR instr(p.normalized_slug,lower(?))>0)':'';
+      const searchValues=exact?[exact.slug,new URL(exact.shortUrl).hostname]:query?[query,query]:[];
       return page<PublicRow>(`SELECT ${publicFields} ${visible} AND ${guard}
-        AND (instr(lower(l.title),lower(?))>0 OR instr(p.normalized_slug,lower(?))>0)
-        ORDER BY l.created_at DESC,l.id DESC LIMIT ?`,[...proof,query,query],summary);
+        ${search} ${classification}
+        ${favorite===undefined?'':'AND l.is_favorite=?'} ${status===undefined?'':'AND l.status=?'}
+        ${position?'AND (l.created_at,l.id)<(?,?)':''}
+        ORDER BY l.created_at DESC,l.id DESC LIMIT ?`,[...proof,...searchValues,...(folderId?[folderId]:[]),...tags,
+          ...(favorite===undefined?[]:[Number(favorite)]),...(status===undefined?[]:[status]),...(position?[position.value,position.id]:[])],summary,
+          row=>({value:row.created_at,id:row.id}),fingerprint);
     }
     case 'get_link':
     case 'generate_qr_code':{
@@ -100,19 +120,38 @@ async function execute(db:AdminD1,owner:AccessOwner,actorId:string,requestId:str
     }
     case 'list_folders':
     case 'list_tags':{
-      const table=command.tool==='list_folders'?'folders':'tags';
-      return page<{id:string;name:string}>(`SELECT id,name FROM ${table} WHERE ${guard}
-        ORDER BY normalized_name,id LIMIT ?`,proof,row=>({id:row.id,name:row.name}));
+      const folders=command.tool==='list_folders';
+      const table=folders?'folders':'tags';
+      const query=command.args.query?.trim()??'';
+      const parentId=command.tool==='list_folders'?command.args.parentId:undefined;
+      const fingerprint=await filterFingerprint(['mcp',command.tool,query,parentId===undefined?'all':parentId]);
+      const position=parsePagePosition(command.args.cursor,fingerprint);
+      if(position===null||position&&position.value!==0)return fail('invalid');
+      // The Web also uses keyset continuation. Preserve the alphabetical
+      // MCP sort without exposing the normalized name in a cursor.
+      const conditions=`${query?'AND instr(lower(name),lower(?))>0':''} ${parentId===null?'AND parent_id IS NULL':parentId?'AND parent_id=?':''}`;
+      const filters=[...(query?[query]:[]),...(parentId?[parentId]:[])];
+      const anchor=position?await db.prepare(`SELECT normalized_name FROM ${table} WHERE id=? AND ${guard} ${conditions}`)
+        .bind(position.id,...proof,...filters).first<{normalized_name:string}>():null;
+      if(position&&!anchor)return fail('invalid');
+      return page<{id:string;name:string;parent_id?:string|null}>(`SELECT id,name${folders?',parent_id':''} FROM ${table} WHERE ${guard}
+        ${conditions} ${position?'AND (normalized_name,id)>(?,?)':''} ORDER BY normalized_name,id LIMIT ?`,
+        [...proof,...filters,...(position&&anchor?[anchor.normalized_name,position.id]:[])],
+        row=>({id:row.id,name:row.name,...(folders?{parentId:row.parent_id??null}:{})}),row=>({value:0,id:row.id}),fingerprint);
     }
     case 'get_link_history':{
+      const {id,cursor}=command.args;
+      const fingerprint=await filterFingerprint(['mcp',command.tool,id]);
+      const position=parsePagePosition(cursor,fingerprint);
+      if(position===null||position&&(position.id!==id||position.value<1))return fail('invalid');
       const rows=await page<{version:number;change_type:string;created_at:number;restored_from_version:number|null}>(
         `SELECT v.version,v.change_type,v.created_at,v.restored_from_version
           FROM link_versions v WHERE v.link_id=? AND ${guard}
-          AND EXISTS(SELECT 1 ${visible} AND l.id=v.link_id)
-          ORDER BY v.version DESC LIMIT ?`,[command.args.id,...proof],r=>({
+          AND EXISTS(SELECT 1 ${visible} AND l.id=v.link_id) ${position?'AND v.version<?':''}
+          ORDER BY v.version DESC LIMIT ?`,[id,...proof,...(position?[position.value]:[])],r=>({
           version:r.version,changeType:r.change_type,createdAt:new Date(r.created_at).toISOString(),
           restoredFromVersion:r.restored_from_version,
-        }));
+        }),row=>({value:row.version,id}),fingerprint);
       return rows.ok && !rows.data.items.length?fail('missing'):rows;
     }
     case 'evaluate_redirect_rules':{
@@ -158,7 +197,7 @@ async function execute(db:AdminD1,owner:AccessOwner,actorId:string,requestId:str
       }
     }
     case 'get_link_settings':return getMcpSettings(db,owner,actorId,command.args.id);
-    case 'list_trash':return listMcpTrash(db,owner,actorId,command.args.limit??10);
+    case 'list_trash':return listMcpTrash(db,owner,actorId,command.args);
     case 'propose_link_change':return proposeLinkChange(db,owner,actorId,config,command.args);
     case 'get_pending_action':return pendingStatus(db,owner,actorId,config,command.args.actionId);
     case 'get_pending_action_preview':return executeMcpApprovalPreview(db,owner,actorId,config,command.args.actionId);

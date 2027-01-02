@@ -22,3 +22,17 @@ workspace型・build・回帰441/441。公式OAuth Provider＋隔離Miniflare＋
 既存 `/mcp` のChatGPT接続は分析・検索専用の匿名静的schema 11件と既存OAuth scopeを維持する。管理操作は同じ公式OAuth Provider/KVに別の正規resource `/mcp/manage` を追加し、専用 `MCP_CHATGPT_MANAGEMENT_ENABLED` 両Workerフラグ（一致、未設定はOFF）で制御する。匿名は静的schemaのみ、tools/call/resources/read/resources/listは本人OAuth必須。ChatGPTは固定callback・PKCE S256、別resourceのgrantでread/create/propose/metadata/analytics/明示offline_accessの必要scopeのみ選択。旧grantは新resourceで利用できず、管理grantは旧 `/mcp` やnativeに流用できない。Admin RPCも独立に検証。提案行resourceは実grantのcanonical resourceへ固定、管理Webは設定から導出した二resourceのどちらかだけを扱い、保存済みresourceを一回消費する原子的承認の条件に使用する。
 
 名前・お気に入り・既存フォルダ/タグassignの直接編集は別scope。転送先、公開期間、停止/再開、論理ゴミ箱移動/復元は本人Web承認。主URL/slug変更は現製品仕様で不可（予約identity不変）で、今回の範囲外。完全削除、パスワード、複雑転送ルールも対象外。チャットカードは正規Web承認への導線と状態読戻しに限り、カード面のクリック・MCP工具での直接承認は提供しない。
+
+## 日常操作の到達性・不明結果の改善（#24 / #28 実用性）
+
+既存ツール名・既存リクエスト・scope・件数上限を維持する。追加の読み取り専用入力/出力は次の通り。呼出先ごとの権限検査は従来通りで、cursor は権限を与えるものではない。
+
+- `search_links` / `list_recent_links`：`cursor`、任意の `folderId`（null は未分類）、`tagIds`（指定タグすべて）、`favorite`、`status`。検索はタイトル/slug部分一致、正規の公開短縮URLはホスト＋slugの完全一致。転送先・私的メモは検索しない。
+- `list_folders`：任意の名前 `query`、`parentId`（null はルート）、`cursor`。結果に `parentId` を追加。親から子へ辿れる。既存の名前順を維持。
+- `list_tags`：任意の名前 `query` と `cursor`。
+- `get_link_history`：同じリンクIDで `cursor`。過去版の概要を読むだけ。
+- `list_trash`：任意の名前/slug/公開短縮URL `query` と `cursor`。古い削除済み対象の正確なID/版を既存の復元提案へ渡せる。
+- `more: true` のページにだけ `nextCursor` を返す。同じツール・同じフィルターを指定し続ける。cursor は改変不可の識別子ではなく、固定の選択条件指紋と順序座標から構成する。フィルター変更/分類アンカー消失は対象を改めて検索する。件数上限20を引き上げず、必要な時だけ続きを取得。
+- 一括発行は既存の独立した行の冪等性を再利用する。通信不明や途中拒否、結果形状不一致では未発行と断定しない。権限失効後に成功分を返さない境界は維持し、再接続・権限確認後も元の行/元のidempotencyKeyを使用する。別キーを発行して盲目的に再送しない。通常の成功/競合の結果は従来通り行順で返す。新しいDB・権限・本番設定は不要。
+
+合成テスト：公式MCP SDKの呼出＋既存のインメモリーSQLite/Admin RPCで20件を超える分類・リンク検索（22件）、階層/正規URL/フィルター、同一条件cursor、旧履歴、古いごみ箱と正しい版の復元申請（未適用）を確認する。失効後の一括結果は開示せず、正当な権限の回復後に同じキーで既存発行と新規行を一度ずつ確認する。正式Web承認そのものの試験は従来の統合Provider試験を維持する。

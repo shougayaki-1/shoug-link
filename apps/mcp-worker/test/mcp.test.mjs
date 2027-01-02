@@ -224,9 +224,8 @@ test('2026 discovery supports bounded redacted history, lists, simulation and a 
   assert.equal((await read('search_links',{query:'dEmO'})).items[0].id,id);
   assert.equal((await read('search_links',{query:'synthetic-private-value'})).items.length,0);
   assert.equal((await read('get_link_history',{id})).items[0].changeType,'create');
-  for(const name of ['list_folders','list_tags']) {
-    assert.deepEqual((await read(name)).items,[{id:category,name:'Work'}]);
-  }
+  assert.deepEqual((await read('list_folders')).items,[{id:category,name:'Work',parentId:null}]);
+  assert.deepEqual((await read('list_tags')).items,[{id:category,name:'Work'}]);
   const context={instant:'2026-01-01T00:00:00.000Z',bucket:5};
   assert.deepEqual(await read('evaluate_redirect_rules',{id,context}),{index:null,hostname:'example.test',revision:1});
   assert.deepEqual(await read('evaluate_redirect_rules',{id,context:{...context,os:'ios'}}),
@@ -287,8 +286,109 @@ test('a valid reply for a different ID, custom slug or incomplete batch is never
     env.MCP_ADMIN.invoke=()=>({ok:true,data});
     const result=await call(tool,args);
     assert.equal(result.isError,true,tool);
-    assert.deepEqual(result.content,[{type:'text',text:'{"error":"unavailable"}'}]);
+    assert.deepEqual(result.content[0],{type:'text',text:'{"error":"unavailable"}'});
+    if(tool==='create_short_links')assert.match(result.content[1].text,/未発行とは断定せず.*同じ冪等キー/);
+    else assert.equal(result.content.length,1);
   }
+});
+
+test('paged searches, exact public URLs, folder hierarchy, tags and old trash use only the authorized projection',async t=>{
+  const f=app(t,{...writes,MCP_APPROVALS_ENABLED:'true'},{permissions:['links:read','links:create','links:update','links:delete','links:restore']});
+  const {call}=await connect(t,f.env);
+  const uuid=n=>'00000000-0000-7000-8000-'+String(n).padStart(12,'0');
+  const root=uuid(100),other=uuid(101);
+  const folder=f.db.prepare('INSERT INTO folders VALUES (?,?,?,?,0,123,123)');
+  const tag=f.db.prepare('INSERT INTO tags VALUES (?,?,?,NULL,123)');
+  folder.run(root,null,'Parent','parent');folder.run(other,null,'Other','other');
+  folder.run(uuid(102),other,'Target','target');
+  for(let i=0;i<22;i++){
+    folder.run(uuid(110+i),root,'Target '+String(i).padStart(2,'0'),'target '+String(i).padStart(2,'0'));
+    tag.run(uuid(210+i),'Tag '+String(i).padStart(2,'0'),'tag '+String(i).padStart(2,'0'));
+  }
+  const inputs=Array.from({length:22},(_,i)=>({...item,title:'Archive '+i,slug:'archive-'+i,idempotencyKey:'paging-'+String(i).padStart(4,'0')}));
+  const created=[];
+  for(let i=0;i<inputs.length;i+=10){
+    const response=await call('create_short_links',{items:inputs.slice(i,i+10)});
+    assert.ok(!response.isError);created.push(...response.structuredContent.items.map(x=>x.link));
+  }
+  // Duplicate timestamps exercise deterministic ID tie-breakers.
+  f.db.prepare('UPDATE links SET folder_id=?,is_favorite=1 WHERE id=?').run(uuid(131),created[0].id);
+  f.db.prepare('INSERT INTO link_tags VALUES (?,?,123)').run(created[0].id,uuid(231));
+  async function read(tool,args){
+    const r=await call(tool,args);assert.ok(!r.isError,tool);
+    assert.doesNotMatch(JSON.stringify(r),/synthetic-private-value|destinationUrl|description/);
+    return r.structuredContent;
+  }
+  for(const [tool,filters] of [['search_links',{query:'Archive'}],['list_recent_links',{}],['list_folders',{parentId:root}],['list_tags',{query:'Tag'}]]){
+    const first=await read(tool,{...filters,limit:20});assert.equal(first.items.length,20);assert.equal(first.more,true);assert.ok(first.nextCursor);
+    const second=await read(tool,{...filters,limit:20,cursor:first.nextCursor});assert.equal(second.more,false);assert.equal(second.items.length,2);
+    assert.equal(new Set([...first.items,...second.items].map(x=>x.id)).size,22);
+  }
+  const folders=await read('list_folders',{query:'Target',parentId:other});
+  assert.deepEqual(folders.items,[{id:uuid(102),name:'Target',parentId:other}]);
+  const first=await read('list_folders',{parentId:root,limit:20});
+  assert.equal((await call('list_folders',{parentId:other,cursor:first.nextCursor})).isError,true);
+  assert.equal((await call('list_tags',{cursor:first.nextCursor})).isError,true);
+  const exact=await read('search_links',{query:created[0].shortUrl});
+  assert.deepEqual(exact.items.map(x=>x.id),[created[0].id]);
+  const byClass=await read('list_recent_links',{folderId:uuid(131),tagIds:[uuid(231)],favorite:true});
+  assert.deepEqual(byClass.items.map(x=>x.id),[created[0].id]);
+  const edited=await f.patch(created[0].id,{title:'Archive revised'},{'If-Match':'"sl-'+created[0].id+'-v1"','Idempotency-Key':'paging-revised-0001'});
+  assert.equal(edited.status,200);
+  const newest=await read('get_link_history',{id:created[0].id,limit:1});
+  assert.equal(newest.items[0].version,2);assert.ok(newest.nextCursor);
+  const earlier=await read('get_link_history',{id:created[0].id,limit:1,cursor:newest.nextCursor});
+  assert.equal(earlier.items[0].version,1);assert.equal(earlier.more,false);
+  assert.equal((await call('get_link_history',{id:created[1].id,cursor:newest.nextCursor})).isError,true);
+
+  // Ordinary Web deletes the synthetic links. MCP can then locate and propose
+  // restoration of a previously unreachable older item with its exact revision.
+  for(const [i,link] of created.entries()){
+    const result=await f.changeState(link.id,'delete',{'If-Match':'"sl-'+link.id+'-v'+(i===0?2:1)+'"','Idempotency-Key':'paging-delete-'+i});
+    assert.equal(result.status,200);
+  }
+  const proof={issuer:config.issuer,subject:config.ownerSubject,resource:url,
+    expiresAtSeconds:Math.floor(Date.now()/1000)+120,scopes:['mcp:read','mcp:propose']};
+  const admin={...f.admin,MCP_AUTH_MODE:'oauth-provider',MCP_GRANTS:{validate:async()=>proof}};
+  async function trash(args){const r=await invokeMcp(admin,{oauthToken:'synthetic:proof',tool:'list_trash',args},getKey);assert.ok(r.ok);return r.data;}
+  const trashFirst=await trash({limit:20});assert.equal(trashFirst.items.length,20);assert.ok(trashFirst.nextCursor);
+  const trashNext=await trash({limit:20,cursor:trashFirst.nextCursor});assert.equal(trashNext.items.length,2);
+  const oldest=trashNext.items.at(-1);
+  assert.deepEqual((await trash({query:oldest.shortUrl})).items.map(x=>x.id),[oldest.id]);
+  assert.equal(oldest.revision,oldest.id===created[0].id?3:2);
+  const proposal=await invokeMcp(admin,{oauthToken:'synthetic:proof',tool:'propose_link_change',args:{
+    id:oldest.id,revision:oldest.revision,idempotencyKey:'paging-oldest-restore',change:{kind:'restore'},
+  }},getKey);
+  assert.ok(proposal.ok);assert.equal(proposal.data.linkId,oldest.id);assert.equal(proposal.data.status,'pending');
+  assert.equal(f.db.prepare('SELECT status FROM links WHERE id=?').get(oldest.id).status,'deleted');
+  assert.equal((await call('get_link',{id:oldest.id})).isError,true);
+  f.db.exec("DELETE FROM principal_permissions WHERE permission='links:read'");
+  assert.equal((await call('list_folders',{parentId:root,cursor:first.nextCursor})).isError,true);
+  assert.deepEqual(await invokeMcp(admin,{oauthToken:'synthetic:proof',tool:'list_trash',args:{cursor:trashFirst.nextCursor}},getKey),{ok:false,reason:'denied'});
+});
+
+test('a stopped bulk operation reports uncertain results without disclosing after revocation and the original keys safely recover',async t=>{
+  let interrupt=true;
+  const f=app(t,writes,{beforeBatch:db=>{
+    if(interrupt&&db.prepare('SELECT count(*) n FROM links').get().n===1){
+      interrupt=false;db.exec("DELETE FROM principal_permissions WHERE permission='links:create'");
+    }
+  }});
+  const {call}=await connect(t,f.env);
+  const rows={items:[item,{...item,slug:'second',idempotencyKey:'demo-0002'}]};
+  const stopped=await call('create_short_links',rows);
+  assert.equal(stopped.isError,true);
+  assert.equal(stopped.structuredContent,undefined);
+  assert.match(stopped.content[1].text,/すでに発行済み.*未発行とは断定せず.*同じ冪等キー/);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM links').get().n,1);
+  f.db.exec("INSERT INTO principal_permissions VALUES ('synthetic-principal','links:create',123)");
+  const recovered=await call('create_short_links',rows);
+  assert.equal(recovered.isError,undefined);
+  assert.equal(recovered.structuredContent.items.length,2);
+  assert.ok(recovered.structuredContent.items.every(x=>x.ok));
+  assert.equal(f.db.prepare('SELECT count(*) n FROM links').get().n,2);
+  assert.deepEqual((await call('create_short_links',rows)).structuredContent,recovered.structuredContent);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM links').get().n,2);
 });
 
 test('provider mode independently checks canonical resource, owner, expiry and scope; legacy and provider credentials cannot mix',async t=>{

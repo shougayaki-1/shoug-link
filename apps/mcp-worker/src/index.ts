@@ -32,19 +32,19 @@ const titles:Record<ToolName,string>={
   get_analytics_overview:'アクセス分析の概要',get_link_analytics:'リンクごとのアクセス分析',get_top_links:'アクセス上位リンク',
 };
 const descriptions:Record<ToolName,string>={
-  search_links:'Search titles and public slugs. Destination query strings and private notes are excluded.',
+  search_links:'Search titles, public slugs or the exact public short URL; optionally filter by folder, tags, favorite or status. If more is true, pass nextCursor with the same filters to continue. Destination query strings and private notes are excluded.',
   get_link:'Get one link by ID, with its public URL, current status and revision.',
-  list_recent_links:'List recent active and paused links. At most twenty items.',
-  list_folders:'List up to twenty folder names and IDs.',
-  list_tags:'List up to twenty tag names and IDs.',
-  get_link_history:'Read revision summaries without snapshots, secrets or usage counts.',
+  list_recent_links:'List recent active and paused links, optionally with folder, tag, favorite or status filters. Use nextCursor with the same filters for the next page (max twenty per page).',
+  list_folders:'List folder names, IDs and parentId. Select parentId=null for roots, or a folder ID for children; query matches the name. Use nextCursor with the same filters for the next page (max twenty per page).',
+  list_tags:'List tag names and IDs, optionally matching a name. Use nextCursor with the same query for the next page (max twenty per page).',
+  get_link_history:'Read revision summaries without snapshots, secrets or usage counts. Use nextCursor with the same link ID for older revisions.',
   evaluate_redirect_rules:'Simulate routing for the stored rules without visiting the link. Returns the selected hostname only.',
   generate_qr_code:'Render a PNG QR code for an existing public short URL. Does not open the destination.',
   create_short_link:'Only on explicit request, publish a new short link. Reuse the same idempotencyKey on retries.',
-  create_short_links:'Only on explicit request, publish up to ten links. Supply a distinct stable idempotencyKey for each row. Check every result.',
+  create_short_links:'明示依頼のある最大10件を発行します。各行に異なる固定idempotencyKeyを指定し、入力順の結果を確認してください。処理停止、通信不明、unavailable、deniedは未発行の証明ではありません。現在の権限を確認後も元の行・同じキーを保持し再照会し、別キーで再発行しないでください。',
   update_link_metadata:'Only on an explicit owner request, change the name, favorite flag, folder or tags at the current revision. Reuse the same idempotencyKey on retries. Never changes public routing, URL, dates, status or deletion; propose those operations instead.',
   get_link_settings:'Read the current revision, classification, publication period and destination hostname only. No destination URL query or private notes.',
-  list_trash:'List up to twenty logically deleted links, including the revision required for a restore proposal. Never permanently deletes links.',
+  list_trash:'List logically deleted links, optionally matching title, public slug or exact public short URL, with the revision for restore proposals. Use nextCursor with the same query for older items. Never permanently deletes links.',
   propose_link_change:'Only on an explicit owner request, propose one ordinary edit, pause/resume, move to trash or restore at the current revision. This does not change the link. Return the approval URL to the owner; only the authenticated owner can approve in the management Web. Never claim applied before the receipt is applied.',
   get_pending_action:'Read the status of a proposed change. This cannot approve or execute it.',
   get_pending_action_preview:'Read a bounded safe before/after preview of an existing pending action. It cannot approve or execute. Destination details stay in the authenticated Web.',
@@ -52,8 +52,10 @@ const descriptions:Record<ToolName,string>={
   get_link_analytics:'Read bounded JST aggregate counts for one link. No visitors, raw destinations or private URLs.',
   get_top_links:'Read the top twenty or fewer links by estimated redirects in a bounded JST period. Preserve quality and truncation.',
 };
-const failure=(reason:string):CallToolResult=>({
-  isError:true,content:[{type:'text',text:JSON.stringify({error:reason})}],
+const bulkUncertain='一括発行の結果を確認できません。すでに発行済みの行がある可能性があります。未発行とは断定せず、現在の接続・権限を確認してから、同じ行・同じ冪等キーで結果を確認してください。別のキーで再発行しないでください。';
+const failure=(reason:string,bulk=false):CallToolResult=>({
+  isError:true,content:[{type:'text',text:JSON.stringify({error:reason})},
+    ...(bulk?[{type:'text' as const,text:bulkUncertain}]:[])],
 });
 
 // Schema validation alone cannot establish which link an RPC reply belongs
@@ -107,16 +109,19 @@ function serverFor(env:McpEnv,service:AdminService|undefined,credential:Invocati
         // at the Admin boundary only in the explicit provider mode.
         const payload={...command,...credential};
         const reply=await service.invoke('oauthToken' in credential?providerInvocation.parse(payload):invocation.parse(payload));
-        if (!reply.ok) return failure(failedReply.parse(reply).reason);
+        if (!reply.ok) return failure(failedReply.parse(reply).reason,tool==='create_short_links');
         const data=toolOutputs[tool].parse(reply.data);
-        if (!matches(command,data,env)) return failure('unavailable');
+        if (!matches(command,data,env)) return failure('unavailable',tool==='create_short_links');
         const content:CallToolResult['content']=[{type:'text',text:JSON.stringify(data)}];
+        if (tool==='create_short_links'&&toolOutputs.create_short_links.parse(data).items.some(row=>!row.ok&&(row.reason==='unavailable'||row.reason==='denied'))) {
+          content.push({type:'text',text:'結果不明の行があります。未発行とは断定せず、該当行の元の冪等キーで再確認してください。'});
+        }
         if (tool==='generate_qr_code') {
           const link=toolOutputs.generate_qr_code.parse(data);
           content.push({type:'image',mimeType:'image/png',data:await qrPng(link.shortUrl)});
         }
         return {content,structuredContent:data};
-      } catch {return failure('unavailable');}
+      } catch {return failure('unavailable',tool==='create_short_links');}
     }
     const scopes=['mcp:read',...(write?['mcp:create']:[]),...(metadata?['mcp:metadata']:[]),
       ...(isApprovalTool(tool)?['mcp:propose']:[]),...(isAnalyticsTool(tool)?['mcp:analytics']:[])];

@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {mcpPageFields} from './mcp-page.js';
 import {isPublicShortUrl,linkId,updateInput} from './links.js';
 
 export const mcpRevision=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -40,7 +41,7 @@ const publicSettings=short.safeExtend({title,revision:mcpRevision,status:z.enum(
 export const mcpSettings=publicSettings;
 export const trashItem=short.safeExtend({title,revision:mcpRevision,status:z.literal('deleted'),
   deletedAt:z.iso.datetime(),priorStatus:z.enum(['active','paused'])});
-export const trashPage=z.strictObject({items:trashItem.array().max(20),more:z.boolean()});
+export const trashPage=z.strictObject({items:trashItem.array().max(20),...mcpPageFields});
 
 // This detailed projection is exclusively for the existing authenticated Web
 // approval route. MCP never receives the exact destination or notes.
