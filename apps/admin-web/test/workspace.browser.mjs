@@ -692,6 +692,10 @@ async function issueReceipt(page, items, ambiguous = false) {
   await page.route('**/internal/api/links', async route => {
     const req = route.request();
     if (req.method() !== 'POST') return route.fallback();
+    // This helper creates an intentionally unclassified link. Folder-scoped
+    // creation now defaults to the active folder, so callers that require an
+    // off-list receipt must explicitly clear that assignment.
+    assert.equal(req.postDataJSON().folderId, undefined);
     attempts.push(req.headers()['idempotency-key']);
     if (attempts.length === 1) items.unshift(created);
     return route.fulfill({ status: 201, headers: ambiguous && attempts.length === 1 ? {} : { etag: created.etag },
@@ -959,6 +963,19 @@ test('created details keep an off-list draft while toggling favorites under a fo
   const empty = page.getByText('条件に合うリンクがありません。');
   await empty.waitFor();
   const before = page.url();
+  const create = page.getByRole('region', { name: 'リンクを短縮' });
+  // Preserve the original off-list scenario even when the favorite changes:
+  // the link intentionally belongs to no folder, not to the active filter.
+  // The inherited folder is now the normal default, but the explicit
+  // unclassified choice must take precedence.
+  await button(create, '作成オプション').tap();
+  const options = page.getByRole('dialog', { name: '作成オプション' });
+  const folderChoice = options.getByRole('combobox', { name: 'フォルダ' });
+  await folderChoice.waitFor();
+  assert.equal(await folderChoice.inputValue(), folder.id);
+  await folderChoice.selectOption('');
+  await button(options, '下書きに戻る').tap();
+  await create.getByText('保存先：フォルダなし', { exact: true }).waitFor();
   const { created, open } = await issueLink(page, items);
   await open.tap();
   const editor = pane(page);

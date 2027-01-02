@@ -8,7 +8,8 @@ import { preview, type ImportFormat, type Row } from './model.ts';
 
 export const emptyDraft = { format:'text' as ImportFormat, text:'', includeTitle:false };
 
-export function ImportFields({ draft, change, review }: {
+export function ImportFields({ draft, change, review, disabled = false }: {
+  disabled?: boolean;
   draft: typeof emptyDraft;
   change: (value: typeof emptyDraft) => void;
   review: (rows: Row[]) => void;
@@ -79,7 +80,7 @@ export function ImportFields({ draft, change, review }: {
       {fileError && ' 別のファイルを選ぶか、入力欄を編集してください。'}
     </Typography>}
     {count && <Typography role="status" variant="body2">全{count}件です。入力全体で重複を除きます。次の範囲を自動で公開することはありません。</Typography>}
-    <Button variant="contained" disabled={reading || fileError} onClick={() => {
+    <Button variant="contained" disabled={reading || fileError || disabled} onClick={() => {
       if (text.length > 82000) return setNotice('入力は82,000文字以内にしてください。');
       const items = preview(text,format,includeTitle,!!count);
       if (!items.length) return setNotice('転送先URLを1件以上入力してください。');

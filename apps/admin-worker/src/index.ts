@@ -2,6 +2,7 @@ import '@shoug-link/admin-contract/no-eval';
 import { passwordKey, registerPasswordRoutes, type PasswordConfig } from './password.js';
 import { registerUsageRoutes } from './usage.js';
 import { registerRules } from './rules.js';
+import {filterFingerprint} from './page-cursor.js';
 import { registerAliasRoutes } from './aliases.js';
 
 import {updateFolderInput,updateTagInput,classificationReceipt} from '@shoug-link/admin-contract/links';
@@ -152,10 +153,6 @@ function parseRevision(value:string,id:string) {
   const match=/^"sl-([a-f0-9-]{36})-v([1-9][0-9]*)"$/.exec(value);
   const revision=Number(match?.[2]);
   return match?.[1]===id&&Number.isSafeInteger(revision)&&revision<Number.MAX_SAFE_INTEGER?revision:null;
-}
-async function filterFingerprint(value:unknown) {
-  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)));
-  return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
 }
 const principalFilter = `a.type='owner' AND a.enabled=1 AND a.external_issuer=? AND a.external_subject=?
   AND CAST(strftime('%s','now') AS INTEGER) < ?

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createInput,isPublicShortUrl,linkId,versionSummary } from './links.js';
+import {mcpCursor,mcpPageFields} from './mcp-page.js';
 import { ruleContext } from './rules.js';
 import {approvalReceipt,mcpSettings,proposalInput,trashPage,mcpEditPatch,mcpRevision} from './mcp-approval.js';
 import {approvalPreviewInput,approvalPreview} from './mcp-approval-preview.js';
@@ -18,7 +19,11 @@ const create=createInput.pick({destinationUrl:true,slug:true,title:true}).extend
   title:safeText.optional(),
 });
 const key=z.string().regex(/^[A-Za-z0-9._:-]{8,80}$/);
-const recent=z.strictObject({limit});
+const recent=z.strictObject({limit,cursor:mcpCursor.optional()});
+const categoryQuery=safeText.min(1).max(128).refine(v=>v.trim().length>0).optional();
+const linkFilters={folderId:linkId.nullable().optional(),tagIds:linkId.array().max(10).refine(ids=>new Set(ids).size===ids.length).optional(),
+  favorite:z.boolean().optional(),status:z.enum(['active','paused']).optional()};
+const linkPageInput=recent.extend(linkFilters);
 const oneCreate=create.extend({idempotencyKey:key});
 // Direct writes deliberately contain no field that changes public routing,
 // URL identity, publication status or period. This schema rejects mixed
@@ -30,12 +35,12 @@ const metadataPatch=z.strictObject({
 const metadataInput=z.strictObject({id:linkId,revision:mcpRevision.max(Number.MAX_SAFE_INTEGER-1),
   idempotencyKey:key,patch:metadataPatch});
 export const toolInputs={
-  search_links:z.strictObject({query:safeText.min(1).max(128).refine(v=>v.trim().length>0),limit}),
+  search_links:linkPageInput.extend({query:safeText.min(1).max(326).refine(v=>v.trim().length>0)}),
   get_link:byId,
-  list_recent_links:recent,
-  list_folders:recent,
-  list_tags:recent,
-  get_link_history:byId.extend({limit}),
+  list_recent_links:linkPageInput,
+  list_folders:recent.extend({query:categoryQuery,parentId:linkId.nullable().optional()}),
+  list_tags:recent.extend({query:categoryQuery}),
+  get_link_history:byId.extend({limit,cursor:mcpCursor.optional()}),
   evaluate_redirect_rules:byId.extend({context:ruleContext}),
   generate_qr_code:byId,
   create_short_link:oneCreate,
@@ -43,7 +48,7 @@ export const toolInputs={
     .refine(rows=>new Set(rows.map(row=>row.idempotencyKey)).size===rows.length)}),
   update_link_metadata:metadataInput,
   get_link_settings:byId,
-  list_trash:recent,
+  list_trash:recent.extend({query:safeText.min(1).max(326).refine(v=>v.trim().length>0).optional()}),
   propose_link_change:proposalInput,
   get_pending_action:z.strictObject({actionId:linkId}),
   get_pending_action_preview:approvalPreviewInput,
@@ -114,13 +119,14 @@ const summary=short.safeExtend({
   revision:z.number().int().positive(),title:safeText,status:z.enum(['active','paused']),
   isFavorite:z.boolean(),createdAt:z.iso.datetime(),
 });
-const links=z.strictObject({items:summary.array().max(20),more:z.boolean()});
-const categories=z.strictObject({items:idName.array().max(20),more:z.boolean()});
+const links=z.strictObject({items:summary.array().max(20),...mcpPageFields});
+const categories=z.strictObject({items:idName.array().max(20),...mcpPageFields});
+const folders=z.strictObject({items:idName.extend({parentId:linkId.nullable().optional()}).array().max(20),...mcpPageFields});
 const failed=z.strictObject({ok:z.literal(false),reason:z.enum(['invalid','conflict','denied','missing','unavailable'])});
 const created=z.strictObject({ok:z.literal(true),link:short});
 export const toolOutputs={
-  search_links:links,get_link:summary,list_recent_links:links,list_folders:categories,list_tags:categories,
-  get_link_history:z.strictObject({items:versionSummary.array().max(20),more:z.boolean()}),
+  search_links:links,get_link:summary,list_recent_links:links,list_folders:folders,list_tags:categories,
+  get_link_history:z.strictObject({items:versionSummary.array().max(20),...mcpPageFields}),
   evaluate_redirect_rules:z.strictObject({index:z.number().int().min(0).max(11).nullable(),revision:z.number().int().positive(),
     hostname:z.string().min(1).max(253).regex(/^[a-z0-9.:\[\]-]+$/)}),
   generate_qr_code:short,

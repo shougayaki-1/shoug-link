@@ -65,7 +65,7 @@ export function ImportSelection({ rows, offset, later, scan, creating, listLinks
       sx={{ overflowY:'auto', overscrollBehavior:'contain', minHeight:112, px:0.5 }}>
       <Typography variant="subtitle1" component="h3">登録する行を選択</Typography>
       {grouped && <Typography variant="body2">全{offset+rows.length+later.length}件のうち、{offset+1}〜{offset+rows.length}件目だけを確認します。</Typography>}
-      <Typography variant="body2">省略部分を含むURLで新しいリンクを公開します。元の短縮名・保護・回数制限・分類は引き継ぎません。</Typography>
+      <Typography variant="body2">省略部分を含むURLで新しいリンクを公開します。元の短縮名・保護・回数制限・分類は引き継ぎません。指定した保存先に登録します。</Typography>
       {listLinks && candidates > 0 && <Stack spacing={1}>
         {!matches && <Typography variant="body2" color="text.secondary">
           ゴミ箱以外の最大10,000件と照合し、URL全体が一致する行を除外できます。

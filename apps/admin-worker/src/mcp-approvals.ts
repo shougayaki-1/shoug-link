@@ -1,7 +1,8 @@
 import {Hono,type Context} from 'hono';
 import {CoreError,CoreLinks,normalizeDestination,uuidV7,accessOwnerCurrent,type AccessOwner} from '@shoug-link/core-db';
 import {pendingChange,approvalReceipt,approvalDetails,approvalSettings,mcpSettings,trashPage,type ProposalInput,type PendingChange,type ApprovalReceipt,type ApprovalDetails} from '@shoug-link/admin-contract/mcp-approval';
-import {linkId} from '@shoug-link/admin-contract/links';
+import {filterFingerprint,parsePagePosition,pagePosition} from './page-cursor.js';
+import {primaryUrlForLookup,linkId} from '@shoug-link/admin-contract/links';
 import type {McpReply} from '@shoug-link/admin-contract/mcp';
 import type {AdminD1,ApiContext} from './index.js';
 
@@ -113,14 +114,24 @@ export async function getMcpSettings(db:AdminD1,o:AccessOwner,actorId:string,id:
     folderId:row.folder_id,tagIds:JSON.parse(row.tag_ids),startsAt:msDate(row.starts_at),expiresAt:msDate(row.expires_at),isFavorite:row.is_favorite===1,
     destinationHostname:new URL(row.destination_url).hostname})};
 }
-export async function listMcpTrash(db:AdminD1,o:AccessOwner,actorId:string,limit:number):Promise<McpReply> {
+export async function listMcpTrash(db:AdminD1,o:AccessOwner,actorId:string,args:{limit?:number;query?:string;cursor?:string}):Promise<McpReply> {
+  const limit=args.limit??10,query=args.query?.trim()??'';
+  const fingerprint=await filterFingerprint(['mcp','list_trash',query]);
+  const position=parsePagePosition(args.cursor,fingerprint);if(position===null)return fail('invalid');
+  const exact=primaryUrlForLookup(query);
+  const search=exact?'AND p.normalized_slug=? AND d.hostname=?':query?'AND (instr(lower(l.title),lower(?))>0 OR instr(p.normalized_slug,lower(?))>0)':'';
+  const searchValues=exact?[exact.slug,new URL(exact.shortUrl).hostname]:query?[query,query]:[];
   const result=await db.prepare(`SELECT l.id,p.normalized_slug AS slug,d.hostname,l.title,l.revision,l.deleted_at,l.deleted_from_status ${settingsFrom}
     WHERE l.status='deleted' AND p.enabled=0 AND p.deleted_at=l.deleted_at AND l.deleted_at IS NOT NULL
-    AND EXISTS(SELECT 1 FROM principals a WHERE ${guard}) ORDER BY l.deleted_at DESC,l.id DESC LIMIT ?`)
-    .bind(...bind(o,actorId),limit+1).all<{id:string;slug:string;hostname:string;title:string;revision:number;deleted_at:number;deleted_from_status:'active'|'paused'}>();
-  if(!result.success||!accessOwnerCurrent(o))return fail('unavailable');
-  return {ok:true,data:trashPage.parse({items:result.results.slice(0,limit).map(r=>({id:r.id,slug:r.slug,shortUrl:'https://'+r.hostname+'/'+r.slug,
-    title:clean(r.title),revision:r.revision,status:'deleted',deletedAt:new Date(r.deleted_at).toISOString(),priorStatus:r.deleted_from_status})),more:result.results.length>limit})};
+    AND EXISTS(SELECT 1 FROM principals a WHERE ${guard}) ${search} ${position?'AND (l.deleted_at,l.id)<(?,?)':''}
+    ORDER BY l.deleted_at DESC,l.id DESC LIMIT ?`)
+    .bind(...bind(o,actorId),...searchValues,...(position?[position.value,position.id]:[]),limit+1)
+    .all<{id:string;slug:string;hostname:string;title:string;revision:number;deleted_at:number;deleted_from_status:'active'|'paused'}>();
+  if(!result.success||result.results.length>limit+1||!accessOwnerCurrent(o))return fail('unavailable');
+  const rows=result.results.slice(0,limit),more=result.results.length>limit,last=rows.at(-1);
+  return {ok:true,data:trashPage.parse({items:rows.map(r=>({id:r.id,slug:r.slug,shortUrl:'https://'+r.hostname+'/'+r.slug,
+    title:clean(r.title),revision:r.revision,status:'deleted',deletedAt:new Date(r.deleted_at).toISOString(),priorStatus:r.deleted_from_status})),more,
+    ...(more&&last?{nextCursor:pagePosition({value:last.deleted_at,id:last.id},fingerprint)}:{})})};
 }
 
 async function details(db:AdminD1,o:AccessOwner,config:ApprovalConfig,row:PendingRow):Promise<ApprovalDetails> {

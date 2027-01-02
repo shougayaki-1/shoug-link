@@ -109,3 +109,49 @@ test('WebKit phone dark mode: unknown is not zero, no horizontal overflow, host 
     assert.deepEqual(unknown.requests,[]);await unknown.page.close();
   }finally{await browser.close();}
 });
+
+test('custom period works in a scripts-only sandbox without form submission',async t=>{
+  for(const [engine,width] of [[chromium,1280],[webkit,390]])await t.test(String(width),async()=>{
+    const browser=await engine.launch();
+    try{
+      const {page,view,requests}=await setup(browser,{width,theme:width===390?'dark':'light'});
+      await view.getByRole('button',{name:/welcome-2027 の分析を表示/}).waitFor();
+      const through=await view.locator('#through').inputValue();
+      const before=(offset)=>new Date(Date.parse(through)-offset*86400000).toISOString().slice(0,10);
+      // Select a non-preset three-day period in the current all-link dashboard.
+      await view.getByText('期間を指定',{exact:true}).click();
+      await view.locator('#from').fill(before(5));
+      await view.locator('#through').fill(before(3));
+      await view.getByRole('button',{name:'表示',exact:true}).click();
+      await page.waitForFunction(args=>window.callLog.some(c=>c.name==='get_analytics_overview'&&c.args.from===args.from&&c.args.through===args.through),{from:before(5),through:before(3)},{timeout:2000});
+      await view.getByRole('button',{name:/welcome-2027 の分析を表示/}).waitFor();
+      assert.equal(await view.locator('#daily tr').count(),3);
+      // A selected link stays selected when its custom period changes.
+      await view.getByRole('button',{name:/welcome-2027 の分析を表示/}).click();
+      await view.locator('#target').filter({hasText:'/welcome-2027'}).waitFor();
+      await view.locator('#from').fill(before(10));
+      await view.locator('#through').fill(before(7));
+      await view.getByRole('button',{name:'表示',exact:true}).focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(args=>window.callLog.some(c=>c.name==='get_link_analytics'&&c.args.from===args.from&&c.args.through===args.through&&c.args.id==='00000000-0000-7000-8000-000000000001'),{from:before(10),through:before(7)},{timeout:2000});
+      await view.locator('#target').filter({hasText:'/welcome-2027'}).waitFor();
+      assert.equal(await view.locator('#daily tr').count(),4);
+      const calls=await page.evaluate(()=>window.callLog.length);
+      for(const [from,to] of [[before(1),before(2)],[before(90),through],[through,before(-1)],['',through]]){
+        await view.locator('#from').fill(from);
+        await view.locator('#through').fill(to);
+        await view.getByRole('button',{name:'表示',exact:true}).click();
+        await view.locator('#message').filter({hasText:'期間は今日までの90日以内で指定してください。'}).waitFor();
+        assert.equal(await page.evaluate(()=>window.callLog.length),calls);
+        assert.equal(await view.locator('#daily tr').count(),4);
+      }
+      await view.getByRole('button',{name:'今日',exact:true}).click();
+      await view.getByRole('button',{name:'今日',exact:true,pressed:true}).waitFor();
+      await view.locator('#target').filter({hasText:'/welcome-2027'}).waitFor();
+      assert.equal(await view.locator('#daily tr').count(),1);
+      assert.deepEqual((await page.evaluate(()=>window.callLog)).at(-1),{name:'get_link_analytics',args:{id:'00000000-0000-7000-8000-000000000001',from:through,through}});
+      assert.deepEqual(requests,[]);
+      if(screenshotDir)await page.locator('iframe').screenshot({path:join(screenshotDir,'shoug-analytics-custom-'+width+'.png')});
+    }finally{await browser.close();}
+  });
+});

@@ -189,6 +189,8 @@ struct OAuth: Sendable {
             var body = fields
             body["resource"] = client.resource
             let reply = try await post(client.token, body)
+            if reply.status == 429 { throw LinkError.limited }
+            if (500...599).contains(reply.status) { throw LinkError.unavailable }
             guard reply.status == 200, reply.data.count <= 32768 else { throw LinkError.authentication }
             let value = try reply.decode(Grant.self)
             guard value.token_type.lowercased() == "bearer", (1...86400).contains(value.expires_in),
@@ -204,6 +206,8 @@ struct OAuth: Sendable {
                                      expires: start.addingTimeInterval(TimeInterval(value.expires_in)))
             guard result.valid(for: client) else { throw LinkError.authentication }
             return result
+        } catch let failure as LinkError where failure == .unavailable || failure == .limited {
+            throw failure
         } catch { throw LinkError.authentication }
     }
 

@@ -1,3 +1,4 @@
+import type { CreationFolder } from '../list/LinkList.tsx';
 import { markCreateReview } from './review.ts';
 import { PasswordField, takePassword } from '../password/PasswordField.tsx';
 import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from 'react';
@@ -8,6 +9,7 @@ import { CreatedDetailButton } from './CreatedDetailButton.tsx';
 import type { OpenCreated } from './created-detail.ts';
 import type { CreatedPublication } from './useCreatedPublication.ts';
 import { PublicationNotice, usePublicationWarning } from '../list/PublicationStatus.tsx';
+import { ReauthenticateButton } from '../../../ui/ReauthenticateButton.tsx';
 import { Icon, IconButton } from '../../../ui/Icon.tsx';
 import { LinkQrDialog } from '../qr/ShortUrlQr.tsx';
 import Alert from '@mui/material/Alert';
@@ -30,6 +32,7 @@ type Props = {
   canRead: boolean;
   openCreated?: OpenCreated;
   publication?: CreatedPublication;
+  folder?: CreationFolder;
   destination: RefObject<HTMLInputElement | null>;
   createLink?: CreateLink;
   writeClipboard?: (text: string) => Promise<void>;
@@ -60,10 +63,19 @@ function subscribeToNetwork(update: () => void) {
   };
 }
 
-export function QuickCreate({ destination: input, createLink, onCreated, onUnconfirmed, openCreated, canRead, publication, writeClipboard }: Props) {
+export function QuickCreate({ destination: input, createLink, onCreated, onUnconfirmed, openCreated, canRead, publication, folder, writeClipboard }: Props) {
   const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine);
   const [value, setValue] = useState('');
-  const [options, setOptions] = useState(defaults);
+  const [selectedOptions, setOptions] = useState<Options>();
+  // An empty form follows its current folder. Once editing starts, the
+  // assignment is part of the draft and never changes on navigation/retry.
+  const inherited: Options = folder
+    ? { ...defaults, folderId:folder.id, folderName:folder.name, classificationRevision:folder.revision }
+    : defaults;
+  const options = selectedOptions?.folderId && !selectedOptions.folderName
+    && selectedOptions.folderId === folder?.id && folder?.name && selectedOptions.classificationRevision === folder.revision
+    ? { ...selectedOptions, folderName:folder.name }
+    : selectedOptions ?? inherited;
   const [unavailable, setUnavailable] = useState<UnavailableSetting>();
   const [configuring, setConfiguring] = useState(false);
   const [resuming, setResuming] = useState(false);
@@ -102,7 +114,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
   const changedCatalog = options.classificationRevision !== undefined && options.classificationRevision !== revision;
   const checkSelection = !attempt && changedCatalog;
   const catalog = useClassificationChoices(checkSelection && canRead);
-  const needsReview = (!!unavailable && (!attempt || unavailable === 'renamedDomain'))
+  const needsReview = (!attempt && !!folderId && !folderName) || (!!unavailable && (!attempt || unavailable === 'renamedDomain'))
     || (checkSelection && !sameClassification(catalog.choices, options));
 
   const form = useRef<HTMLFormElement>(null);
@@ -131,7 +143,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
     focusDraft.current = undefined;
     input.current?.focus();
   });
-  const unsent = !attempt && !!(value || title || slug || additional || protect || oneUse);
+  const unsent = !attempt && !!(value || title || slug || selectedOptions && additional || protect || oneUse);
   const hasDraft = Boolean(unsent || parked || pending.current.size);
   const recoverable = [...pending.current.values()].flatMap(entry =>
     entry !== 'expired' && entry !== attempt ? [entry.draft] : []).reverse();
@@ -161,7 +173,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
   }
 
   function startAnother() {
-    if (!copying.current) showInput({ value:'', options:defaults });
+    if (!copying.current) { showInput({ value:'', options:inherited }); setOptions(undefined); }
   }
 
   function restore(draft: CreationDraft) {
@@ -243,7 +255,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
           publication?.track(receipt);
           setState({ kind: 'success', receipt, sentTitle:intent.title,
             summary: (oneUse ? '（1回限定）' : '') + (protect ? '（パスワード保護）' : '') });
-          setOptions(defaults);
+          setOptions(undefined);
           setUnavailable(undefined);
           setValue('');
           setInvalidPassword(false);
@@ -288,7 +300,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
 
   const busy = state.kind === 'submitting';
   const address = domain && domain.hostname + (slug ? '/' + slug : '');
-  const summary = [title, !domain && slug && '/' + slug, description && '説明あり', folderName, tagIds?.length && 'タグ' + tagIds.length + '件',
+  const summary = [title, !domain && slug && '/' + slug, description && '説明あり', folderId ? '保存先：' + (folderName ?? 'フォルダ確認中') : folder ? '保存先：フォルダなし' : undefined, tagIds?.length && 'タグ' + tagIds.length + '件',
     oneUse && '1回限定', protect && 'パスワード保護'].filter(Boolean).join(' ・ ');
   return <section className="sl-create" aria-label="リンクを短縮">
     {!createLink && <Alert severity="info">管理APIは未接続です。この画面では実際の短縮URLを発行できません。</Alert>}
@@ -307,6 +319,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
             disabled={!createLink} aria-invalid={!!fieldError} aria-describedby={fieldError ? 'create-error' : undefined}
             onChange={event => {
               if (state.kind === 'success') publication?.track();
+              if (!selectedOptions && event.target.value) setOptions(options);
               setValue(event.target.value);
               setFieldError('');
               clearCopy();
@@ -335,7 +348,7 @@ export function QuickCreate({ destination: input, createLink, onCreated, onUncon
         再試行期限を過ぎました。重複発行を防ぐため、再送していません。リンク一覧でリンク先URLを検索し、登録状況を確認してください。
       </Alert>}
       {(state.kind === 'unknown' || state.kind === 'error') &&
-        <Alert severity="error">{state.kind === 'unknown' ? createErrors.unknown : state.text}</Alert>}
+        <Alert severity="error" action={state.kind === 'error' && state.text === createErrors.auth ? <ReauthenticateButton /> : undefined}>{state.kind === 'unknown' ? createErrors.unknown : state.text}</Alert>}
       {requiresRead && <Alert severity="warning" role="status">{createErrors.read}</Alert>}
       {needsReview && !requiresRead && <Alert severity="warning">
         {checkSelection && !catalog.choices

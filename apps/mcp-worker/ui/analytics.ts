@@ -129,8 +129,10 @@ const observer=new ResizeObserver(()=>{if(rendered&&!closed&&Math.abs(svg.client
 app.onteardown=async()=>{closed=true;request++;observer.disconnect();blank();return {};};
 for(const b of document.querySelectorAll<HTMLButtonElement>('[data-days]'))b.addEventListener('click',()=>{if(current)void refresh({...preset(Number(b.dataset.days)),...(current.id?{id:current.id}:{})});});
 el('all-links').addEventListener('click',()=>{if(current)void refresh({from:current.from,through:current.through});});
-el('period').addEventListener('submit',event=>{
-  event.preventDefault();if(current)void refresh({from:el<HTMLInputElement>('from').value,through:el<HTMLInputElement>('through').value,...(current.id?{id:current.id}:{})});
+// MCP Apps renders in a scripts-only sandbox. Native form submission is
+// blocked by both the host and the resource CSP; use an explicit UI action.
+el('apply-period').addEventListener('click',()=>{
+  if(current)void refresh({from:el<HTMLInputElement>('from').value,through:el<HTMLInputElement>('through').value,...(current.id?{id:current.id}:{})});
 });
 app.connect(undefined,{timeout:10000}).then(()=>{
   ready=true;theme(app.getHostContext());

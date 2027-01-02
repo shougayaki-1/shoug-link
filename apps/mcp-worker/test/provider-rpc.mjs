@@ -269,6 +269,9 @@ try {
   assert.equal(result.structuredContent.items.length,1);
   const id=result.structuredContent.items[0].id;
   const detail=await rw.call('get_link',{id});
+  assert.equal((await rw.call('search_links',{query:detail.structuredContent.shortUrl})).structuredContent.items[0].id,id);
+  const folders=await rw.call('list_folders',{parentId:null,query:'Synthetic folder'});
+  assert.deepEqual(folders.structuredContent.items,[{id:folderId,name:'Synthetic folder',parentId:null}]);
   const qr=await rw.call('generate_qr_code',{id});
   assert.equal(decodeQR(qr.content.find(x=>x.type==='image')),detail.structuredContent.shortUrl);
   const hop=await r.fetch(detail.structuredContent.shortUrl,{redirect:'manual'});
@@ -357,7 +360,7 @@ try {
     assert.equal((await current()).revision,3);assert.equal((await current()).title,edit.patch.title);
     const trash=await propose('approval-trash-001',3,{kind:'trash'});
     assert.equal((await (await webPost(trash.actionId,'approve')).json()).status,'applied');
-    const trashed=(await managed.call('list_trash',{})).structuredContent.items.find(x=>x.id===id);
+    const trashed=(await managed.call('list_trash',{query:detail.structuredContent.shortUrl})).structuredContent.items.find(x=>x.id===id);
     assert.equal(trashed.status,'deleted');assert.equal(trashed.revision,4);assert.equal(trashed.priorStatus,'paused');
     assert.ok((await rw.call('get_link',{id})).isError);
     const restore=await propose('approval-restore-001',4,{kind:'restore'});

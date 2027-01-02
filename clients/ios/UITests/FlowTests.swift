@@ -36,7 +36,11 @@ final class FlowTests: XCTestCase {
     func testShortenSearchAndShare() throws {
         let app = launch()
         tap(app.buttons["shareFixture"])
-        XCTAssertTrue(app.staticTexts["短縮できません"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["retryShareConnection"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["https://source.test/shared"].exists)
+        XCTAssertFalse(app.buttons["shareCreate"].exists)
+        tap(app.buttons["retryShareConnection"])
+        XCTAssertFalse(app.buttons["shareCreate"].exists)
         tap(app.buttons["finishShare"])
         capture("Signed out", in: app)
         tap(app.buttons["signIn"])
@@ -50,6 +54,12 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["送信した名前"].exists)
         XCTAssertFalse(app.staticTexts["fullName"].exists)
         tap(app.buttons["copy"])
+        XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/demo01")
+        tap(app.descendants(matching: .any)["linkAnalytics"])
+        XCTAssertEqual(app.staticTexts["openedWebAddress"].label,
+                       "https://link-dev.shoug.org/links/01940000-0000-7000-8000-000000000001/analytics")
+        tap(app.buttons["manageWithCopy"])
+        XCTAssertEqual(app.staticTexts["openedWebAddress"].label, "https://link-dev.shoug.org")
         XCTAssertEqual(app.staticTexts["clipboard"].label, "https://short.test/demo01")
         tap(app.buttons["showQR"])
         XCTAssertTrue(app.images["qr"].waitForExistence(timeout: 10))
@@ -108,6 +118,23 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(connected.staticTexts["shortURL"].label, "https://short.test/demo01")
         tap(connected.buttons["copy"])
         XCTAssertEqual(connected.staticTexts["clipboard"].label, "https://short.test/demo01")
+    }
+
+    @MainActor
+    func testTemporarySessionFailurePreservesDraftUntilServerConfirmsAgain() {
+        let app = launch("--native-provider-temporary-session")
+        tap(app.buttons["signIn"])
+        let input = app.descendants(matching: .any)["destination"]
+        tap(input)
+        input.typeText("https://source.test/draft")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.buttons["checkConnection"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["create"].isHittable)
+        tap(app.buttons["checkConnection"])
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertEqual(input.value as? String, "https://source.test/draft")
+        XCTAssertFalse(app.staticTexts["一時的に接続できません。再確認すると作業を再開できます。"].exists)
     }
 
     @MainActor

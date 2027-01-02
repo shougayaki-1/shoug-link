@@ -18,6 +18,7 @@
 <section id="controls" hidden aria-label="集計期間">
  <div class="row">
    <div id="presets" class="segmented" aria-label="集計期間">
+     <button type="button" data-days="1">今日</button>
      <button type="button" data-days="7">7日</button>
      <button type="button" data-days="30">30日</button>
      <button type="button" data-days="90">90日</button>
@@ -27,11 +28,11 @@
  <p id="range" class="muted"></p>
  <details id="custom">
   <summary>期間を指定</summary>
-  <form id="period">
+  <div id="period" role="group" aria-label="任意の集計期間">
    <label>開始日<input id="from" type="date" required></label>
    <label>終了日<input id="through" type="date" required></label>
-   <button type="submit">表示</button>
-  </form>
+   <button id="apply-period" type="button">表示</button>
+  </div>
  </details>
 </section>
 <section id="report" hidden>

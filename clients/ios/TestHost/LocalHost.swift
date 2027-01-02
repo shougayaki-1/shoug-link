@@ -44,6 +44,7 @@ private actor OfflineAPI: HTTPTransport {
     private var entries: [Entry] = []
     private let lostWriteCount: Int
     private var failSecondPage = false
+    private var sessionChecks = 0
     private let windows = ProcessInfo.processInfo.arguments.contains("--windows")
     private let addresses = ProcessInfo.processInfo.arguments.contains("--addresses")
 
@@ -95,6 +96,10 @@ private actor OfflineAPI: HTTPTransport {
         }
         if url.path == "/api/v1/session" {
             guard request.value(forHTTPHeaderField: "Authorization") == "Bearer local:grant:token" else { throw LinkError.refused }
+            sessionChecks += 1
+            if ProcessInfo.processInfo.arguments.contains("--native-provider-temporary-session") && sessionChecks == 2 {
+                return try json([:], status: 503)
+            }
             return try json(["ok":!ProcessInfo.processInfo.arguments.contains("--native-provider-reject-session")])
         }
         if url.path == "/token" {
@@ -170,10 +175,12 @@ struct LocalHost: App {
     private let reader: LinkClient
     @State private var showingShare = false
     @State private var copied: URL?
+    @State private var opened: URL?
 
     init() {
         let native = ProcessInfo.processInfo.arguments.contains("--native-provider") ||
-            ProcessInfo.processInfo.arguments.contains("--native-provider-reject-session")
+            ProcessInfo.processInfo.arguments.contains("--native-provider-reject-session") ||
+            ProcessInfo.processInfo.arguments.contains("--native-provider-temporary-session")
         let profile = try! PublicClient(native ? [
             "authMode":"native-provider","issuerHost":"mcp-dev.link.shoug.org","resourcePath":"/api/v1","clientID":"synthetic",
             "authorizationPath":"/authorize","tokenPath":"/oauth/token","revocationPath":"/oauth/token",
@@ -194,6 +201,7 @@ struct LocalHost: App {
                     Text("合成テスト").font(.caption)
                     Button("共有を試す") { showingShare = true }.accessibilityIdentifier("shareFixture")
                     if let copied { Text(copied.absoluteString).font(.caption).accessibilityIdentifier("clipboard") }
+                    if let opened { Text(opened.absoluteString).font(.caption).accessibilityIdentifier("openedWebAddress") }
                 }
                 HomeView(client: owner, browser: { url in
                     let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
@@ -211,7 +219,7 @@ struct LocalHost: App {
                 },
                            copy: { copied = $0 }, finish: { showingShare = false })
             }
-            .environment(\.openURL, OpenURLAction { _ in .discarded })
+            .environment(\.openURL, OpenURLAction { url in opened = url; return .handled })
         }
     }
 }

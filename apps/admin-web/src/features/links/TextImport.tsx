@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Button from '@mui/material/Button';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
+import { ReauthenticateButton } from '../../ui/ReauthenticateButton.tsx';
 import { Panel } from '../../ui/Panel.tsx';
 import { CreatedUrls } from './import/CreatedUrls.tsx';
 import { emptyDraft, ImportFields } from './import/ImportFields.tsx';
@@ -11,23 +12,38 @@ import { ImportSelection, type PriorSelection } from './import/ImportSelection.t
 import { selectRows, type Matches } from './import/matches.ts';
 import { batchSize, type Row } from './import/model.ts';
 import type { ListLinks } from './list/model.ts';
+import type { CreationFolder } from './list/LinkList.tsx';
+import { useClassificationChoices } from './list/useClassificationChoices.ts';
 import { useLinkScan } from './list/useLinkScan.ts';
 import { markCreateReview } from './quick-create/review.ts';
 import { canRetryCreate, parseShortUrl, type CreateLink } from './quick-create/model.ts';
 
 const eligible = (row:Row) => row.state === 'ready' || row.state === 'retry';
 
-export function TextImport({ open, close, creating, createLink, listLinks, generation, writeClipboard, onChange }: {
+export function TextImport({ open, close, creating, createLink, listLinks, generation, writeClipboard, onChange, folder }: {
   open: boolean; close: () => void; creating: boolean; createLink: CreateLink; listLinks?: ListLinks;
+  folder?: CreationFolder;
   generation: number; writeClipboard?: (text:string) => Promise<void>; onChange: () => void;
 }) {
   const [draft, setDraft] = useState(emptyDraft);
+  // A common assignment is local to this import. Preserve it across every
+  // range, dismissal and ambiguous retry; never infer it again from the list.
+  const [assignment, setAssignment] = useState<CreationFolder | null>();
+  const target = assignment === undefined ? folder : assignment ?? undefined;
+  const [choosingFolder, chooseFolder] = useState(false);
+  const foldersEnabled = !!listLinks && import.meta.env.VITE_WEB_API_ENABLED === 'true';
+  const catalog = useClassificationChoices(open && foldersEnabled && (choosingFolder || !!target), false);
+  const folderName = catalog.choices?.folders.find(item=>item.id===target?.id)?.name;
+  const validFolder = !target || (foldersEnabled && !!folderName && (!target.name || target.name === folderName));
+  const confirmedFolder = target && validFolder ? { ...target, name:folderName } : undefined;
+  useEffect(() => { if (open) catalog.invalidate(); }, [open]);
   const [rows, setRows] = useState<Row[]>([]);
   const [done, setDone] = useState<Row[]>([]);
   const [later, setLater] = useState<Row[]>([]);
   const scan = useLinkScan<Matches>();
   const { cancel } = scan;
   const [notice, setNotice] = useState('');
+  const [authenticationRequired, setAuthenticationRequired] = useState(false);
   const [started, setStarted] = useState<{ epoch:number; elapsed:number }|'expired'>();
   const [prior, setPrior] = useState<PriorSelection>();
   const [matchedLines, setMatchedLines] = useState(new Set<number>());
@@ -105,6 +121,7 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
       : rows.some(row => row.state === 'ready') ? '未送信分に登録済みの転送先はありません。' : '');
   }
   function review(input: Row[]) {
+    if (assignment === undefined || (!assignment?.name && confirmedFolder)) setAssignment(confirmedFolder ?? target ?? null);
     setRows(input.slice(0,batchSize));
     setLater(input.slice(batchSize));
   }
@@ -120,6 +137,10 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
   async function submit(queue: Row[], matched = false) {
     if (creating || running.current || started==='expired' || !queue.length || queue.length > batchSize) return;
     if (stale && !retry) return;
+    if (!validFolder && !retry && queue.some(eligible)) {
+      setNotice('保存先フォルダを確認できません。入力に戻って選び直してください。');
+      return;
+    }
     const sending = queue.some(eligible);
     if (!sending && !grouped) return;
     if (sending && !navigator.onLine) return setNotice('接続を確認してから再試行してください。');
@@ -131,10 +152,15 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
     setStarted(firstAttempt);
     setRows(queue);
     setNotice('');
+    setAuthenticationRequired(false);
     let refresh = false;
     try {
       for (const [i,row] of queue.entries()) {
         if (!eligible(row)) continue;
+        if (!validFolder && row.state === 'ready') {
+          setNotice('保存先フォルダを確認できないため未送信の行を停止しました。入力に戻って選び直してください。');
+          return;
+        }
         if (stale && row.state === 'ready') {
           setNotice('再試行した行を確認しました。未送信の行は再確認してください。');
           return;
@@ -152,7 +178,7 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
         setCurrent(row.key);
         markCreateReview(true,'import');
         const outcome = await createLink({
-          destinationUrl:row.url, idempotencyKey:row.key, ...(row.title && { title:row.title }),
+          destinationUrl:row.url, idempotencyKey:row.key, ...(row.title && { title:row.title }), ...(target && { folderId:target.id }),
         }).catch(() => ({kind:'unknown'} as const));
         const result = outcome.kind === 'created' && parseShortUrl(outcome.shortUrl);
         if (result && !next.some(other => other.result === result) && !done.some(other => other.result === result)) {
@@ -165,6 +191,7 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
           refresh = true;
           next[i] = { ...row, state:'retry' };
           setRows([...next]);
+          setAuthenticationRequired(outcome.kind === 'rejected' && outcome.reason === 'auth');
           setNotice('登録を中断しました。' + row.line + '行目の結果が不明です。' +
             (outcome.kind === 'rejected' ? 'ログイン状態と接続を確認してください。' : ''));
           return;
@@ -193,6 +220,8 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
     if (started !== undefined || done.length) {
       markCreateReview(false,'import');
       setDraft(emptyDraft);
+      setAssignment(undefined);
+      chooseFolder(false);
       setMatchedLines(new Set());
     }
     cancel();
@@ -203,6 +232,7 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
     setPrior(!done.length && choices ? { ...choices, skippedLines:new Set([...choices.skippedLines,...matchedLines]) } : undefined);
     setRows([]);
     setNotice('');
+    setAuthenticationRequired(false);
   }
 
   return <Panel title="インポート" open={open} close={closeOrStop} keepMounted>
@@ -210,7 +240,27 @@ export function TextImport({ open, close, creating, createLink, listLinks, gener
       sx={{ minWidth:0,overflowWrap:'anywhere',outline:'none',
         ...(reviewing && started===undefined ? { minHeight:0 } : { p:1 }) }}>
       {notice && <Typography role="status">{notice}</Typography>}
-      {!reviewing ? <ImportFields draft={draft} change={next => {
+      {authenticationRequired && <ReauthenticateButton />}
+      {foldersEnabled && <Typography variant="body2">保存先：{target?.name || folderName || (target ? 'フォルダ確認中' : 'フォルダなし')}</Typography>}
+      {reviewing && !validFolder && <Typography role="alert" variant="body2">保存先を確認できません。未送信行は登録できません。</Typography>}
+      {foldersEnabled && !reviewing && <>
+        <Button size="small" onClick={()=>chooseFolder(value=>!value)}>{choosingFolder?'選択を閉じる':'保存先を変更'}</Button>
+        {(choosingFolder || !validFolder) && <label className="sl-select-field">フォルダ
+          <select aria-label="インポート先フォルダ" value={target?.id ?? ''} onChange={event=>{
+            const id = event.target.value;
+            const choice = catalog.choices?.folders.find(item=>item.id===id);
+            setAssignment(choice ? {id:choice.id, name:choice.name, revision:catalog.revision} : null);
+          }}>
+            <option value="">フォルダなし</option>
+            {target && !catalog.choices?.folders.some(candidate=>candidate.id===target.id) && <option value={target.id} disabled>確認できないフォルダ</option>}
+            {catalog.choices?.folders.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>}
+        {!validFolder && <Typography role="alert" variant="body2">保存先を確認できません。別のフォルダを選ぶか再取得してください。
+          {catalog.failed && <Button onClick={catalog.retry}>再試行</Button>}</Typography>}
+      </>}
+      {!reviewing ? <ImportFields disabled={!validFolder} draft={draft} change={next => {
+        if (assignment === undefined && next.text) setAssignment(confirmedFolder ?? target ?? null);
         if (next.text !== draft.text || next.format !== draft.format) {
           setPrior(undefined);
           setMatchedLines(new Set());

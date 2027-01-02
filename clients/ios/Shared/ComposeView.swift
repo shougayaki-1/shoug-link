@@ -211,6 +211,7 @@ struct ResultSections: View {
     let managementURL: URL
     var name = Name.saved
     var finishAfterCopy: (() -> Void)?
+    @Environment(\.openURL) private var openURL
     @State private var copied = false
     @State private var qrCopied = false
     @State private var code: Code?
@@ -249,7 +250,17 @@ struct ResultSections: View {
             }
             if !sharing {
                 ShareLink(item: item.shortURL) { Label("共有", systemImage: "square.and.arrow.up") }
-                Link("管理画面を開く", destination: managementURL)
+                Link("このリンクのアクセス分析", destination: managementURL.appending(path: "links").appending(path: item.id).appending(path: "analytics"))
+                    .accessibilityIdentifier("linkAnalytics")
+                Button {
+                    copy(item.shortURL)
+                    openURL(managementURL)
+                } label: {
+                    Label("短縮URLをコピーして管理画面を開く", systemImage: "square.and.arrow.up")
+                }
+                .accessibilityIdentifier("manageWithCopy")
+                Text("管理画面の検索欄に貼り付けると、このリンクを探せます。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
         if case .saved = name, !item.title.isEmpty {

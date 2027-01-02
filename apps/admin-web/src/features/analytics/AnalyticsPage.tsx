@@ -13,6 +13,7 @@ import { Comparison, type ComparisonSelection } from './Comparison.tsx';
 import { errorText, invalidPeriod, japanDate, labels, loadAnalytics, type CheckAccess,
   preceding, query, readFilters, type Filters } from './model.ts';
 import { Overview, Results, controls } from './Results.tsx';
+import { ReauthenticateButton } from '../../ui/ReauthenticateButton.tsx';
 import { Disclosure } from './Disclosure.tsx';
 import { useReportUrl } from './ReportUrl.tsx';
 
@@ -95,7 +96,7 @@ function Report({id,filters,navigation}:{id?:string;filters:Filters;navigation:P
   if (error) return <>
     <Box>
       <Alert severity="warning">{error}</Alert>
-      <Button onClick={()=>setAttempt(n=>n+1)}>再試行</Button>
+      {error===errorText({status:401}) ? <ReauthenticateButton /> : <Button onClick={()=>setAttempt(n=>n+1)}>再試行</Button>}
     </Box>
   </>;
   if (!result) return <Typography role="status">集計を読み込んでいます。</Typography>;
