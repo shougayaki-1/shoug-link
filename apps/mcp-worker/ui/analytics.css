@@ -23,7 +23,7 @@ button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid
 #message[data-error="yes"]{color:var(--warn)}
 #custom{margin-top:6px;font-size:13px}
 summary{cursor:pointer;padding:8px 0;color:var(--muted)}
-form{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;padding:6px 0}
+#period{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;padding:6px 0}
 label{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 125px}
 input{min-height:42px;border:1px solid var(--line);border-radius:8px;background:var(--bg);max-width:100%;min-width:0;padding:4px 6px}
 .hero{padding:18px 0 22px}
