@@ -245,4 +245,4 @@ Context7 の月間上限のため、Apple の [SwiftUI のモデルと表示](ht
 
 Apple共通の合成試験50件成功（期限更新の503/429/400/通信障害を区別し、失敗後の資格ストアは変化しないことを追加）。
 署名なしiOS Release と既定設定検査成功。合成UI試験には未接続の受信URL確認、管理/個別分析遷移、
-一時接続失敗からの復帰を追加。既存のiOS 27.2 Simulator runtimeは利用不能であり、UI実行、実端末・実本番・配布は未検証。
+一時接続失敗からの復帰を追加し、OfflineUITestsの署名なし build-for-testing に成功。既存のiOS 27.2 Simulator runtimeは利用不能であり、UI実行、実端末・実本番・配布は未検証。
